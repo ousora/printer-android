@@ -27,7 +27,7 @@
 |---|---|---|
 | 语言 | **Kotlin**（全模块） | 唯一合理选择；原型是 Python，但目标平台是 Android |
 | JDK | **21**（Arch `jdk21-openjdk` 21.0.13） | AGP 9.x 要求 JDK 17+；21 是当前 LTS 甜点 |
-| Gradle | **wrapper 锁 9.x**（Arch `gradle` 9.9.0 可作引导） | 版本以 wrapper 为准，不用系统 gradle 构建，避免 AGP/Gradle 兼容性漂移 |
+| Gradle | **wrapper 锁 8.14.2（S1-P0 r2 实钉，见 gradle/wrapper/gradle-wrapper.properties；系统里另装着 gradle 9.9.3，但 verify.sh 优先 ./gradlew，不参与 gate）**（Arch `gradle` 9.9.0 可作引导） | 版本以 wrapper 为准，不用系统 gradle 构建，避免 AGP/Gradle 兼容性漂移 |
 | AGP | **9.1.x** | 2026 年当前稳定线；**内置 Kotlin 支持**，不再需要单独 `kotlin-android` 插件 |
 | Kotlin | **2.4.x**（Arch 仓库 2.4.21） | Compose 编译器与 Kotlin 同版本（自 2.0 起） |
 | Compose BOM | **2026.11.01**（Compose 1.13） | 需 Kotlin ≥2.2 与 `compileSdk 37.1` |
@@ -147,7 +147,7 @@ data class SourcePage(
 data class Ctm(val a: Double, val b: Double, val c: Double,
                val d: Double, val e: Double, val f: Double)   // PDF cm 六元组
 
-data class Placement(val page: SourcePage, val slot: Int, val scale: Double,
+data class Placement(val page: SourcePage, val indexInGroup: Int, val slot: Int, val scale: Double,
                      val rotateCw: Int, val rect: RectPt, val ctm: Ctm)
 data class Sheet(val widthPt: Double, val heightPt: Double,
                  val cols: Int, val rows: Int, val landscape: Boolean,
@@ -172,7 +172,7 @@ data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
 | I3 | `scale ≤ 1.0`，除非 `allowUpscale`。裁白边后格子比内容大时会冲到 240% | FR-205c |
 | I4 | 目标函数优先级：**方向保真 > 缩放最大化**。纯最大化缩放会把 16:9 幻灯片全转成竖条 | FR-222 |
 | I5 | **`/Rotate` 必须手动乘进矩阵**——pypdf 和 PDFBox 都不会在把页当 XObject 合并时自动应用它 | 原型验证 |
-| I6 | 页序映射：`slot = f(indexInGroup, cols, rows, order)`，横排=行优先，竖排=列优先；末版不回填、不重排 | 原型验证 |
+| I6 | 页序映射：页序序号 `indexInGroup` → **物理格号** `slot = r*cols + c`（row-major，从左上数）；`across` 行优先、`down` 列优先。**两种序号不许混**（layout-spec §2.1）。末版不回填、不重排 | S1-P0 r1 起由 verify.sh 的 order_case + rect_slot_formula 机械执行 |
 | I7 | 4/6 页版在 `orientation=AUTO` 时**自动切横向纸**（纵 A4 格子只给 29.8%，横向 42.7%/35.3%——可读与不可读的差别） | §3.6 |
 
 ---
@@ -199,7 +199,7 @@ data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
 | G3 | 5 页 4 页版 | 末版只放 1 页、不重排 |
 | G4 | 16:9 幻灯片 960×540，4 页版 | **自动切横向纸**（I7）、scale=42.7% |
 | G5 | 同上 6 页版 | 3×2 横排、scale=35.3% |
-| G6 | 混合尺寸（A4 + Letter + 横版） | 统一缩放比例取最小、不裁剪 |
+| G6 | 混合尺寸（A4+Letter+横版），**每版独立求解**（2026-12-03 裁定：原型即 per-sheet，「统一比例取最小」无基准） | 三版 `minScale` 互不相同且各自 `fitsInCell`；跨版比例**不做**统一断言，待 FR-207 真实现后再补基准 |
 | G7 | 含 `/Rotate 90` 页 | I5：几何转横向、内容顺时针 |
 | G8 | 发票 + `--trim` | scale=71.3%、ctm 含原点偏移（I2） |
 | G9 | 发票 + `--trim` + 2 页版 | scale≈99.6%（不越 100%，I3） |

@@ -115,7 +115,7 @@ if (stage === "recon") {
     label: "实施 sprint 增量（唯一写者）",
     agent: "worker",
     model: LOCAL,
-    output: rep("impl"),
+    output: rep(round ? "impl.r" + round : "impl"),
     outputMode: "file-only",
     outputSchema: IMPL,
     task: [

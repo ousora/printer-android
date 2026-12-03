@@ -137,6 +137,10 @@ data class SourcePage(
 | `across`（默认） | `c = i % cols`，`r = i / cols`（整除） | →↓ 先横后竖 |
 | `down` | `c = i / rows`，`r = i % rows` | ↓→ 先竖后横 |
 
+**退化情形**：`rows = 1` 或 `cols = 1` 时两种 order 给出同一组 `(c, r)`（公式的退化性质，不是 bug）。
+因此单行/单列档位（含 `--up 2` 的 2×1、`--up 1` 的 1×1）**不得用来测页序**；
+基准里负责测 order 的是 G1（2×1 的 across，与 G2 形成对照）与 G2（2×2 的 down）。
+
 格子矩形（版面坐标，原点左下、y 向上）：
 
 ```
@@ -419,11 +423,15 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 - 实测期望：2 版；每版 `2列×1行`、`landscape = true`、`841.890×595.276` pt、cell `409.606×572.599` pt、
   `scale = 0.680`（68.0%，§15.1 A4/2 档）；slot 0/1 的 `pageIndex = 0/1`
 
-### G2 — 同 G1，`order = down`
+### G2 — 4 页 A4 纵，**4 页版** + `order = down`
 
-- 输入：`tmp/a4doc.pdf --pages 1-4 --up 2 --order down`
-- 断言重点：slot 映射与 G1 **不同**（`down` 时 `c = i / rows`、`r = i % rows`）
-- 实测期望：几何与 G1 完全相同（2×1 横、68.0%），差别只在 slot→(c,r) 映射
+- 输入：`tmp/a4doc.pdf --pages 1-4 --up 4 --order down`
+- 背景：原表写的是"同 G1（2 页版）+ down"，但 `rows = 1` 时 `across` 与 `down` 给出**完全相同**的 `(c, r)`
+  → 断言不存在（2026-12-03 裁定改为 4 页版；`implementation-plan.md` §3 的 G2 行已回填该偏离）
+- 断言重点：slot 映射与 G1 **不同**（`down` 时 `c = i / rows`、`r = i % rows`，列主序）
+- 实测期望：1 版 `2×2 纵`（`595.276×841.890`）、cell `286.299×409.606`、`scale = 0.481`；
+  **按版面阅读顺序（先上后下、先左后右）页号 = `[1, 3, 2, 4]`**，而 G1 是 `[1, 2, 3, 4]`
+  （`verify.sh` 的 `order_case` 就是断言这两个序列且要求它们不同）
 
 ### G3 — 5 页 4 页版（末版不回填、不重排）
 
@@ -596,7 +604,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 3. `I3`：`allowUpscale = false` ⇒ 所有 `scale ≤ 1.0`；G10 ⇒ `scale == 1.0`。
 4. `I4`：G4 全部 `rotateCw == 0` 且 `landscape == true`。
 5. `I5`：G7 全部 `rotateCw == 90`，且 `ctm` 六元组与 `placeMatrix(90, s, tx, ty)` 一致。
-6. `I6`：G1/G2 的 slot→(c,r) 映射、G3 末版只有 1 个 placement。
+6. `I6`：G1/G2 的 slot→(c,r) 映射（按阅读顺序 G1 = `[1,2,3,4]`、G2 = `[1,3,2,4]`）、G3 末版只有 1 个 placement。
 7. `I7`：G4/G5 的 `landscape == true`。
 8. `G6`：三版 `minScale` 互不相同，且每版每 placement 的 `scale ≤ min(cellW/ew, cellH/eh)`、`fitsInCell == true`。
 9. `G11`：`warnings` 非空且所有 `scale == 1.0`。
@@ -614,3 +622,5 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 3. G1/G2/G3 的 slot 映射在 S1 只有 schema 级检查，真正的数值断言在 S2（`verify.sh` 的 golden 比对）。
 4. `gradle_skeleton` 在 JDK 未装时记 `skipped`，S1 结束时"Gradle 骨架能跑"可能仍是未验证项。
 5. `Warning` 的 UI 呈现与 `no-layout` 的产生路径（`Plan` 失败还是异常）留给 S2 决定，本文只定 code/字段。
+6. `rows = 1` 或 `cols = 1` 时 `across` 与 `down` 重合（§2.1），所以任何单行/单列档位都不得用来测页序——
+   给 S2 写 Kotlin 的人防"顺手加个 2 页版的 order 变体"：那是一条永远为真的断言。

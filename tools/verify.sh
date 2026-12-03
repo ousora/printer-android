@@ -131,6 +131,20 @@ def scales(doc):
     return [p["scale"] for s in doc["sheets"] for p in s["placements"]]
 
 
+def reading_pages(doc):
+    """把每版的 placement 按“版面阅读顺序”（先上后下、先左后右）展成 1-based 页号序列。
+    cells[] 里的 x/y 是版面坐标，因此阅读序可机械推导（不依赖 slot 的编号约定）。"""
+    seq = []
+    for s in sorted(doc["sheets"], key=lambda s: s["sheetIndex"]):
+        cells_sorted = sorted(s["cells"], key=lambda c: (-c["y"], c["x"]))
+        reading_of_slot = {c["slot"]: k for k, c in enumerate(cells_sorted)}
+        row = [None] * len(cells_sorted)
+        for p in s["placements"]:
+            row[reading_of_slot[p["slot"]]] = p["pageIndex"] + 1
+        seq.extend(row)
+    return seq
+
+
 # ---- golden_count：恰好 12 个 JSON + 每个 schema 合法
 files = sorted(glob.glob(os.path.join(golden_dir, "*.json")))
 cases = [os.path.splitext(os.path.basename(f))[0] for f in files]
@@ -194,6 +208,23 @@ else:
     detail = " ".join(f"{s['widthPt']}x{s['heightPt']}/rotateCw="
                       f"{sorted({p['rotateCw'] for p in s['placements']})}" for s in doc["sheets"])
     check("rotate_case", bool(hits), f"横向且有非零 rotateCw 的版数={len(hits)}；{detail}")
+
+# ---- order_case（brief §6 2026-12-03 新增）：G01 across = [1,2,3,4]，G02 down = [1,3,2,4]，且两者不同
+EXPECT_ORDER = {"G01": [1, 2, 3, 4], "G02": [1, 3, 2, 4]}
+orders = {c: reading_pages(docs[c]) for c in EXPECT_ORDER if c in docs}
+missing = [c for c in EXPECT_ORDER if c not in orders]
+if missing:
+    check("order_case", False, f"缺 {' '.join(missing)}")
+else:
+    bad = [f"{c}={orders[c]}≠{EXPECT_ORDER[c]}" for c in EXPECT_ORDER
+           if orders[c] != EXPECT_ORDER[c]]
+    if orders["G01"] == orders["G02"]:
+        bad.append("G01 与 G02 的 slot→pageIndex 相同（order 没被验到）")
+    if bad:
+        check("order_case", False, "; ".join(bad))
+    else:
+        check("order_case", True,
+              f"G01={orders['G01']} G02={orders['G02']}（按版面阅读顺序）")
 
 # ---- g6_per_sheet_solve（decisions.md 2026-12-03 裁定）：不裁剪 + 每版 scale ≤ 各格上限 + 允许版间不同
 doc = docs.get("G06")

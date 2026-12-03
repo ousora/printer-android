@@ -41,7 +41,7 @@ gen() {
 }
 
 gen G01 tmp/a4doc.pdf  --pages 1-4 --up 2                      # cell 尺寸 + 页序 across
-gen G02 tmp/a4doc.pdf  --pages 1-4 --up 2 --order down          # slot 映射（down）
+gen G02 tmp/a4doc.pdf  --pages 1-4 --up 4 --order down          # slot 映射（down，2x2 才可观测）
 gen G03 tmp/a4doc.pdf  --pages 1-5 --up 4                       # 末版不回填、不重排
 gen G04 tmp/slides.pdf --up 4                                   # 自动切横向 + 42.7%
 gen G05 tmp/slides.pdf --up 6                                   # 2x3 横 + 35.3%

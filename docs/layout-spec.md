@@ -80,7 +80,7 @@ y' = b·x + d·y + f
 | **eff 尺寸** | 应用 `/Rotate` 之后的显示尺寸：`effW = rot∈{90,270} ? rawH : rawW`，`effH = rot∈{90,270} ? rawW : rawH` |
 | **版 / sheet** | 一张输出纸；`sheetW × sheetH` |
 | **格 / cell** | 版面里的一个等分矩形，`cellW = (sheetW − 2·margin − (cols−1)·gutter) / cols`（高同理） |
-| **slot** | 格子序号 `0 … cols·rows−1`，由页序映射得到（§2.1） |
+| **slot** | **物理格号** `r·cols + c`（row-major，从左上数，`0 … cols·rows−1`）；页序另用 `pageIndex` 表（§2.1） |
 | **placement** | 一个"源页→格子"的摆放决定：`slot / scale / rotateCw / rect / ctm` |
 | **rect** | 源页摆放后在版面坐标下的**包围盒**（含原点偏移的效果），不是目标格子 |
 | **group** | 一次求解的源页集合（最多 `up` 页），`up` = 档位（1/2/4/6/9） |
@@ -130,25 +130,53 @@ data class SourcePage(
 
 ### 2.1 slot 映射（`grid_positions` + `cell_box`）
 
-`grid_positions(cols, rows, order)` 返回每个 slot 的 `(c, r)`，`r` 从**顶部**数：
+两个不同的序号，**不许混**（2026-12-03 裁定的核心）：
+
+| 名字 | 定义 | 用在哪 |
+|---|---|---|
+| **页序序号 `i`** | 页在组内的位置 `0 … group−1`（即 `indexInGroup`） | 只做 `grid_positions` 的入参；基准里用 `pageIndex` 溯源 |
+| **物理格号 `slot`** | `slot = r·cols + c`（row-major，从左上数） | **黄金 JSON 的 `cells[].slot` 与 `placements[].slot` 一律是这个** |
+
+`grid_positions(cols, rows, order)` 返回**第 `i` 页要占的格子** `(c, r)`，`r` 从**顶部**数：
 
 | order | 公式 | 直觉 |
 |---|---|---|
 | `across`（默认） | `c = i % cols`，`r = i / cols`（整除） | →↓ 先横后竖 |
 | `down` | `c = i / rows`，`r = i % rows` | ↓→ 先竖后横 |
 
+于是页序 → 格号：
+
+```
+across：slot(i) = i                       // r·cols + c = (i/cols)·cols + (i%cols)
+down  ：slot(i) = (i % rows)·cols + (i / rows)
+```
+
+2×2 的具体值（G1 与 G2 的断言就是这张表）：
+
+| order | 页 `i = 0,1,2,3` 落在的格号 | 按格号升序读到的页序 |
+|---|---|---|
+| `across` | `[0,1,2,3]` | `[0,1,2,3]` |
+| `down` | `[0,2,1,3]` | `[0,2,1,3]` |
+
+**为什么基准必须导出格号而不是页序序号**：页序序号恒等于 `0 … up−1`、与 `order` 无关，
+那样的 `slot` 是个装饰字段——I6 的 `down` 分支在字段层零覆盖，Kotlin 把公式写错也能对基准全绿。
+
 **退化情形**：`rows = 1` 或 `cols = 1` 时两种 order 给出同一组 `(c, r)`（公式的退化性质，不是 bug）。
 因此单行/单列档位（含 `--up 2` 的 2×1、`--up 1` 的 1×1）**不得用来测页序**；
-基准里负责测 order 的是 G1（2×1 的 across，与 G2 形成对照）与 G2（2×2 的 down）。
+基准里负责测 order 的是 G1（2×1 的 across，只作 G2 的对照组）与 G2（2×2 的 down）。
 
-格子矩形（版面坐标，原点左下、y 向上）：
+格子矩形（版面坐标，原点左下、y 向上）。用格号表达时 `c = slot % cols`、`r = ⌊slot / cols⌋`：
 
 ```
 cellW = (sheetW − 2·margin − (cols − 1)·gutter) / cols
 cellH = (sheetH − 2·margin − (rows − 1)·gutter) / rows
-x = margin + c · (cellW + gutter)
-y = sheetH − margin − (r + 1) · cellH        // 第 0 行在顶部
+x = margin + (slot % cols) · (cellW + gutter)
+y = sheetH − margin − (⌊slot / cols⌋ + 1) · cellH      // 第 0 行在顶部
 ```
+
+**这条公式本身是判据**：`verify.sh` 的 `rect_slot_formula` 对每个 `cell` 与每个 `placement.cell`
+都重算上面两式（容差 `1e-5`，见 §11），并要求 `cells[k].slot == k`、`placement.cell.slot == placement.slot`。
+它防的是“`slot` 与 `x/y` 各自错、但互相自洽”——只有 `order_case` 是不够的。
 
 参考值（`margin = 4mm`、`gutter = 0`、A4）：
 
@@ -363,9 +391,12 @@ rotCw = (page.rotate + extra) % 360          // extra 来自 §3.2 的 extras
 
 ### I6 页序映射与末版
 
-`slot = f(indexInGroup, cols, rows, order)`（§2.1）。**末版不回填、不重排**。
-断言：G1 vs G2 的 slot 映射不同且可预测；G3 的第二版只有 1 个 placement、其 `pageIndex == 4`（0-based），
-其余格子为空（不许从别的版借页）。
+`slot = f(indexInGroup, cols, rows, order) = r·cols + c`（§2.1 的**物理格号**）。**末版不回填、不重排**。
+断言（S1 已由 `verify.sh` 机械执行；S2 在 `:core` 单测里重做同一套，不许重新发明）：
+
+- `order_case`：按格号升序读 `placements[].pageIndex`，G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`，且两者必须不同；
+- `rect_slot_formula`：每个 `cells[k]` 与每个 `placement.cell` 的 `(x, y, w, h)` 满足 §2.1 的格号公式；
+- G3 的第二版只有 1 个 placement、其 `slot == 0`、`pageIndex == 4`（0-based），其余格子为空（不许从别的版借页）。
 
 ### I7 4/6 页版在 `orientation = AUTO` 时自动切横向纸
 
@@ -421,17 +452,19 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 - 输入：`tmp/a4doc.pdf --pages 1-4 --up 2`
 - 断言重点：**cell 尺寸** + 页序 `across`（I6/I1）
 - 实测期望：2 版；每版 `2列×1行`、`landscape = true`、`841.890×595.276` pt、cell `409.606×572.599` pt、
-  `scale = 0.680`（68.0%，§15.1 A4/2 档）；slot 0/1 的 `pageIndex = 0/1`
+  `scale = 0.680`（68.0%，§15.1 A4/2 档）；每版 `cells[].slot = [0,1]`，slot 0/1 的 `pageIndex = 0/1`（版2 是 2/3）
+  → 按格号升序读 `pageIndex` 得 `[0,1,2,3]`
 
 ### G2 — 4 页 A4 纵，**4 页版** + `order = down`
 
 - 输入：`tmp/a4doc.pdf --pages 1-4 --up 4 --order down`
 - 背景：原表写的是"同 G1（2 页版）+ down"，但 `rows = 1` 时 `across` 与 `down` 给出**完全相同**的 `(c, r)`
   → 断言不存在（2026-12-03 裁定改为 4 页版；`implementation-plan.md` §3 的 G2 行已回填该偏离）
-- 断言重点：slot 映射与 G1 **不同**（`down` 时 `c = i / rows`、`r = i % rows`，列主序）
+- 断言重点：slot 映射与 G1 **不同**（`down` 时 `c = i / rows`、`r = i % rows`，列主序 → 格号 `slot = r·cols + c`）
 - 实测期望：1 版 `2×2 纵`（`595.276×841.890`）、cell `286.299×409.606`、`scale = 0.481`；
-  **按版面阅读顺序（先上后下、先左后右）页号 = `[1, 3, 2, 4]`**，而 G1 是 `[1, 2, 3, 4]`
-  （`verify.sh` 的 `order_case` 就是断言这两个序列且要求它们不同）
+  页 `i = 0,1,2,3` 分别落在格号 **`[0,2,1,3]`**（格号 1 = 右上、格号 2 = 左下），
+  即**按格号升序读 `pageIndex` = `[0,2,1,3]`**（1-based 页号 `[1,3,2,4]`），而 G1 是 `[0,1,2,3]`
+  （`verify.sh` 的 `order_case` 直读 `slot` 断言这两个序列，并要求它们不同）
 
 ### G3 — 5 页 4 页版（末版不回填、不重排）
 
@@ -538,7 +571,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 | `cols/rows/up` | 网格；`up = cols·rows` |
 | `landscape` | `widthPt > heightPt` |
 | `cellWPt/cellHPt` | 格子尺寸（同版各格相同） |
-| `cells` | **长度 = cols·rows**，每格 `{slot,x,y,w,h}`（含空格子） |
+| `cells` | **长度 = cols·rows**，**按物理格号升序**（`cells[k].slot == k`，含空格子），每格 `{slot,x,y,w,h}` |
 | `minScale` | 本版最小 `scale`（目标函数 `key`） |
 | `placements` | §9.4，长度 ≤ `up`（末版可少） |
 
@@ -546,7 +579,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 | 字段 | 说明 |
 |---|---|
-| `slot` | 0-based 格号（§2.1 的映射结果） |
+| `slot` | **物理格号** `r·cols + c`（row-major，从左上数；§2.1）。**不是页序序号**：`order = down` 时组内第 2 页（`i = 1`）落在格号 2 |
 | `docIndex/pageIndex/srcLabel` | 溯源（G12/G11 断言用） |
 | `srcWidthPt/srcHeightPt` | 摆放矩形 raw 尺寸（trim 后是墨迹盒+inset） |
 | `srcOriginXpt/srcOriginYpt` | 摆放矩形原点（**I2 断言用**） |
@@ -554,7 +587,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 | `effWidthPt/effHeightPt` | 应用 `pageRotate` 后的显示尺寸（求解器比较用） |
 | `scale` | 6 位小数；I3 断言用 |
 | `rotateCw` | `pageRotate + extra`（mod 360） |
-| `cell` | 该 placement 目标格 `{slot,x,y,w,h}` |
+| `cell` | 该 placement 目标格 `{slot,x,y,w,h}`；`cell.slot` 必须等于本 placement 的 `slot` |
 | `rect` | 摆放后的包围盒 `{x,y,w,h}`（版面坐标） |
 | `ctm` | **长度 6 的数组** `[a,b,c,d,e,f]` |
 | `fitsInCell` | `rect` 是否完整落在 `cell` 内（G6 的"不裁剪"判据） |
@@ -585,7 +618,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 | 规格小节 | `nup.py` | Kotlin（`:core`，plan §2.1） |
 |---|---|---|
 | §1 输入模型 | `load_sources()` / `SrcPage` | `SourcePage`（墨迹盒由 `:pdfbox`/`:app` 侧测量后传入） |
-| §2.1 slot/格子 | `grid_positions()` / `cell_box()` | `LayoutEngine.cellsFor(cols,rows,order,sheet,margin,gutter)` |
+| §2.1 slot/格子 | `grid_positions()` / `cell_box()` / `physical_slot()`（导出时把页序序号换成格号） | `LayoutEngine.cellsFor(cols,rows,order,sheet,margin,gutter)` |
 | §2.2 分组 | `build()` 的 `pages[i:i+up]` | `LayoutEngine.plan()` |
 | §3.1 候选枚举 | `layout_options()` | `layoutOptions(up, paper, allowOrientation)` |
 | §3.2/3.3 求解 | `solve_sheet()` 前半 | `solveSheet(...)` |
@@ -604,7 +637,9 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 3. `I3`：`allowUpscale = false` ⇒ 所有 `scale ≤ 1.0`；G10 ⇒ `scale == 1.0`。
 4. `I4`：G4 全部 `rotateCw == 0` 且 `landscape == true`。
 5. `I5`：G7 全部 `rotateCw == 90`，且 `ctm` 六元组与 `placeMatrix(90, s, tx, ty)` 一致。
-6. `I6`：G1/G2 的 slot→(c,r) 映射（按阅读顺序 G1 = `[1,2,3,4]`、G2 = `[1,3,2,4]`）、G3 末版只有 1 个 placement。
+6. `I6`：按格号升序读 `placements[].pageIndex` —— G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`；
+   每个 `cells[k]` 与 `placement.cell` 的 `(x, y)` 满足 §2.1 的格号公式（`rect_slot_formula`）；
+   G3 末版只有 1 个 placement。
 7. `I7`：G4/G5 的 `landscape == true`。
 8. `G6`：三版 `minScale` 互不相同，且每版每 placement 的 `scale ≤ min(cellW/ew, cellH/eh)`、`fitsInCell == true`。
 9. `G11`：`warnings` 非空且所有 `scale == 1.0`。
@@ -619,8 +654,10 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    规格完备性由 review 段的 verdict 兜。
 2. `golden_deterministic` 只证明**可重跑一致**，不证明基准**正确**；基准正确性靠
    `requirements.md` §13.1/§15.1 的实测记录 + 本文"实测期望"数值复现。
-3. G1/G2/G3 的 slot 映射在 S1 只有 schema 级检查，真正的数值断言在 S2（`verify.sh` 的 golden 比对）。
+3. G1/G2/G3 的 slot 映射在 S1 已有两条机械断言：`order_case`（**直读 `slot`** 的格号→页序序列）与
+   `rect_slot_formula`（slot↔几何一致）。S2 的 `:core` 单测必须重做同一套断言，而不是只比 `scale`。
 4. `gradle_skeleton` 在 JDK 未装时记 `skipped`，S1 结束时"Gradle 骨架能跑"可能仍是未验证项。
 5. `Warning` 的 UI 呈现与 `no-layout` 的产生路径（`Plan` 失败还是异常）留给 S2 决定，本文只定 code/字段。
 6. `rows = 1` 或 `cols = 1` 时 `across` 与 `down` 重合（§2.1），所以任何单行/单列档位都不得用来测页序——
-   给 S2 写 Kotlin 的人防"顺手加个 2 页版的 order 变体"：那是一条永远为真的断言。
+   给 S2 写 Kotlin 的人防“顺手加个 2 页版的 order 变体”：那是一条永远为真的断言。
+   `order_case` 里 G1（2×1 横）只作为 G2（2×2 纵 down）的对照组，它自己两种 order 给出同一组格号。

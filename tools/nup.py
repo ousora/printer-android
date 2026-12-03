@@ -71,7 +71,8 @@ class SrcPage:
 @dataclass
 class Placement:
     page: SrcPage
-    slot: int             # 0..N-1，格子里的序号（已按 order 排好）
+    slot: int             # 组内**枚举序号**（= 页序，0..up-1）：cell_box(i, order) 用它。
+                          # 黄金基准导出的 slot 是**物理格号**，见 physical_slot()。
     scale: float
     rot_cw: int           # 源页 /Rotate + 额外旋转，顺时针度
     x: float = 0.0        # 摆放后的版面坐标（pt，原点左下）
@@ -494,21 +495,36 @@ def solve_sheet_for_golden(group: list[SrcPage], up: int, paper, margin: float,
         return sheet
 
 
+def physical_slot(cols: int, rows: int, i: int, order: str) -> int:
+    """组内枚举序号 i（页序）→ **物理格号** `r*cols + c`（row-major，从左上数）。
+
+    layout-spec §2.1：基准 JSON 的 `slot` 必须是格号而不是页序序号，否则 `order`
+    在字段层不可断言（slot 恒等于 0..up-1，down 分支零覆盖）。"""
+    c, r = grid_positions(cols, rows, order)[i]
+    return r * cols + c
+
+
 def sheet_to_json(sheet: Sheet, order: str, margin: float, gutter: float,
                   sheet_no: int) -> dict:
     n = sheet.cols * sheet.rows
-    raw_cells = [cell_box(sheet.cols, sheet.rows, i, order,
-                          sheet.sheet_w, sheet.sheet_h, margin, gutter) for i in range(n)]
-    cells = [{"slot": i, "x": r6(c[0]), "y": r6(c[1]), "w": r6(c[2]), "h": r6(c[3])}
-             for i, c in enumerate(raw_cells)]
+    # cell_at[k] = 物理格号 k 的格子矩形（含空格子）；与 order 无关，所以 cells[] 恒按格号升序。
+    cell_at: list = [None] * n
+    for i in range(n):
+        c, r = grid_positions(sheet.cols, sheet.rows, order)[i]
+        cell_at[r * sheet.cols + c] = cell_box(sheet.cols, sheet.rows, i, order,
+                                               sheet.sheet_w, sheet.sheet_h,
+                                               margin, gutter)
+    cells = [{"slot": k, "x": r6(c[0]), "y": r6(c[1]), "w": r6(c[2]), "h": r6(c[3])}
+             for k, c in enumerate(cell_at)]
     placements = []
     for pl in sheet.placements:
-        cx, cy, cw, ch = raw_cells[pl.slot]
+        slot = physical_slot(sheet.cols, sheet.rows, pl.slot, order)
+        cx, cy, cw, ch = cell_at[slot]
         fits = (pl.x >= cx - 1e-9 and pl.y >= cy - 1e-9
                 and pl.x + pl.w <= cx + cw + 1e-9
                 and pl.y + pl.h <= cy + ch + 1e-9)
         placements.append({
-            "slot": pl.slot,
+            "slot": slot,
             "docIndex": pl.page.doc_id,
             "pageIndex": pl.page.index,
             "srcLabel": pl.page.label,
@@ -521,7 +537,7 @@ def sheet_to_json(sheet: Sheet, order: str, margin: float, gutter: float,
             "effHeightPt": r6(pl.page.eff_h),
             "scale": r6(pl.scale),
             "rotateCw": pl.rot_cw,
-            "cell": {"slot": pl.slot, "x": r6(cx), "y": r6(cy), "w": r6(cw), "h": r6(ch)},
+            "cell": {"slot": slot, "x": r6(cx), "y": r6(cy), "w": r6(cw), "h": r6(ch)},
             "rect": {"x": r6(pl.x), "y": r6(pl.y), "w": r6(pl.w), "h": r6(pl.h)},
             "ctm": [r6(v) for v in pl.ctm],
             "fitsInCell": fits,
@@ -534,8 +550,8 @@ def sheet_to_json(sheet: Sheet, order: str, margin: float, gutter: float,
         "rows": sheet.rows,
         "up": sheet.up,
         "landscape": sheet.sheet_w > sheet.sheet_h,
-        "cellWPt": r6(raw_cells[0][2]),
-        "cellHPt": r6(raw_cells[0][3]),
+        "cellWPt": r6(cell_at[0][2]),
+        "cellHPt": r6(cell_at[0][3]),
         "cells": cells,
         "minScale": r6(min(p["scale"] for p in placements)) if placements else None,
         "placements": placements,

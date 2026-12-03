@@ -131,17 +131,14 @@ def scales(doc):
     return [p["scale"] for s in doc["sheets"] for p in s["placements"]]
 
 
-def reading_pages(doc):
-    """把每版的 placement 按“版面阅读顺序”（先上后下、先左后右）展成 1-based 页号序列。
-    cells[] 里的 x/y 是版面坐标，因此阅读序可机械推导（不依赖 slot 的编号约定）。"""
+def slot_page_seq(doc):
+    """每版按**物理格号升序**读出 placement 的 pageIndex（0-based），再按版序拼接。
+
+    slot 本身就是物理格号（layout-spec §2.1），所以这里不需要从 x/y 反推阅读顺序：
+    order 的差异直接落在字段上（G01 across = [0,1,2,3]，G02 down = [0,2,1,3]）。"""
     seq = []
     for s in sorted(doc["sheets"], key=lambda s: s["sheetIndex"]):
-        cells_sorted = sorted(s["cells"], key=lambda c: (-c["y"], c["x"]))
-        reading_of_slot = {c["slot"]: k for k, c in enumerate(cells_sorted)}
-        row = [None] * len(cells_sorted)
-        for p in s["placements"]:
-            row[reading_of_slot[p["slot"]]] = p["pageIndex"] + 1
-        seq.extend(row)
+        seq.extend(p["pageIndex"] for p in sorted(s["placements"], key=lambda p: p["slot"]))
     return seq
 
 
@@ -209,9 +206,10 @@ else:
                       f"{sorted({p['rotateCw'] for p in s['placements']})}" for s in doc["sheets"])
     check("rotate_case", bool(hits), f"横向且有非零 rotateCw 的版数={len(hits)}；{detail}")
 
-# ---- order_case（brief §6 2026-12-03 新增）：G01 across = [1,2,3,4]，G02 down = [1,3,2,4]，且两者不同
-EXPECT_ORDER = {"G01": [1, 2, 3, 4], "G02": [1, 3, 2, 4]}
-orders = {c: reading_pages(docs[c]) for c in EXPECT_ORDER if c in docs}
+# ---- order_case（brief §6 2026-12-03 新增，同日裁定改为直读 slot）：
+#      G01 across 的 slot→pageIndex = [0,1,2,3]，G02 down = [0,2,1,3]，且两者必须不同
+EXPECT_ORDER = {"G01": [0, 1, 2, 3], "G02": [0, 2, 1, 3]}
+orders = {c: slot_page_seq(docs[c]) for c in EXPECT_ORDER if c in docs}
 missing = [c for c in EXPECT_ORDER if c not in orders]
 if missing:
     check("order_case", False, f"缺 {' '.join(missing)}")
@@ -221,10 +219,11 @@ else:
     if orders["G01"] == orders["G02"]:
         bad.append("G01 与 G02 的 slot→pageIndex 相同（order 没被验到）")
     if bad:
-        check("order_case", False, "; ".join(bad))
+        check("order_case", False, "slot→pageIndex（按格号升序） " + "; ".join(bad))
     else:
         check("order_case", True,
-              f"G01={orders['G01']} G02={orders['G02']}（按版面阅读顺序）")
+              f"slot→pageIndex G01={orders['G01']} G02={orders['G02']}"
+              "（直读 slot，格号升序；G02 是列主序）")
 
 # ---- g6_per_sheet_solve（decisions.md 2026-12-03 裁定）：不裁剪 + 每版 scale ≤ 各格上限 + 允许版间不同
 doc = docs.get("G06")
@@ -252,6 +251,69 @@ else:
     else:
         check("g6_per_sheet_solve", False,
               f"minScale={mins} 互不相同数={distinct}；问题：{problems or '无'}")
+
+# ---- rect_slot_formula（2026-12-03 裁定新增）：slot 与格子几何必须互相锁死，
+#      防止“slot 与 x/y 各自错但互相自洽”。对每个 sheet / 每个 placement：
+#        cellW = (sheetW − 2·margin − (cols−1)·gutter)/cols（cellH 同理）
+#        x = margin + (slot % cols)·(cellW + gutter)
+#        y = sheetH − margin − (⌊slot/cols⌋ + 1)·cellH
+MM = 72.0 / 25.4                      # layout-spec §0.1
+TOL = 1e-5                            # r6 量化是 5e-7；x 累加 cols 次，留 1e-5
+if len(docs) != 12:
+    check("rect_slot_formula", False, f"基准不全（{len(docs)}/12），无法检查 slot↔几何")
+else:
+    problems, placements_checked, cells_checked = [], 0, 0
+    for case in want:
+        doc = docs[case]
+        margin = doc["marginMm"] * MM
+        gutter = doc["gutterMm"] * MM
+        for s in doc["sheets"]:
+            cols, rows, si = s["cols"], s["rows"], s["sheetIndex"]
+            n = cols * rows
+            cellW = (s["widthPt"] - 2 * margin - (cols - 1) * gutter) / cols
+            cellH = (s["heightPt"] - 2 * margin - (rows - 1) * gutter) / rows
+            if abs(s["cellWPt"] - cellW) > TOL or abs(s["cellHPt"] - cellH) > TOL:
+                problems.append(f"{case} 版{si}: cellWPt/HPt="
+                                f"{s['cellWPt']}x{s['cellHPt']} ≠ 公式 {cellW:.6f}x{cellH:.6f}")
+            seen = set()
+            for k, c in enumerate(s["cells"]):
+                cells_checked += 1
+                if c["slot"] != k:
+                    problems.append(f"{case} 版{si}: cells[{k}].slot={c['slot']}（应为物理格号 {k}）")
+                seen.add(c["slot"])
+                ex = margin + (k % cols) * (cellW + gutter)
+                ey = s["heightPt"] - margin - (k // cols + 1) * cellH
+                if (abs(c["x"] - ex) > TOL or abs(c["y"] - ey) > TOL
+                        or abs(c["w"] - cellW) > TOL or abs(c["h"] - cellH) > TOL):
+                    problems.append(f"{case} 版{si} cells[{k}]: (x,y,w,h)="
+                                    f"({c['x']}, {c['y']}, {c['w']}, {c['h']}) ≠ 公式 "
+                                    f"({ex:.6f}, {ey:.6f}, {cellW:.6f}, {cellH:.6f})")
+            if seen != set(range(n)):
+                problems.append(f"{case} 版{si}: cells 的 slot 不是 0..{n - 1}（{sorted(seen)}）")
+            for p in s["placements"]:
+                slot = p["slot"]
+                placements_checked += 1
+                if not isinstance(slot, int) or not 0 <= slot < n:
+                    problems.append(f"{case} 版{si}: placement slot={slot} 不在 0..{n - 1}")
+                    continue
+                ex = margin + (slot % cols) * (cellW + gutter)
+                ey = s["heightPt"] - margin - (slot // cols + 1) * cellH
+                cell = p["cell"]
+                if cell["slot"] != slot:
+                    problems.append(f"{case} 版{si}: slot{slot} 的 cell.slot={cell['slot']}")
+                if (abs(cell["x"] - ex) > TOL or abs(cell["y"] - ey) > TOL
+                        or abs(cell["w"] - cellW) > TOL or abs(cell["h"] - cellH) > TOL):
+                    problems.append(f"{case} 版{si} slot{slot}: cell=("
+                                    f"{cell['x']}, {cell['y']}, {cell['w']}, {cell['h']}) ≠ 公式 "
+                                    f"({ex:.6f}, {ey:.6f}, {cellW:.6f}, {cellH:.6f})")
+    if problems:
+        check("rect_slot_formula", False,
+              f"{len(problems)} 处不符：" + "; ".join(problems[:5]))
+    else:
+        check("rect_slot_formula", True,
+              f"{placements_checked} 个 placement + {cells_checked} 个 cell 均满足 "
+              f"x=margin+(slot%cols)·(cellW+gutter)、y=sheetH−margin−(⌊slot/cols⌋+1)·cellH"
+              f"（容差 {TOL}）")
 
 for c in out:
     print(json.dumps(c, ensure_ascii=False))

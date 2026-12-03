@@ -13,6 +13,9 @@
 // 需要并行请改用 workflows/fanout.js（1 本地 + 1 云端），本脚本内不得出现 runs.all。
 
 const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
+// 报告必须写**绝对路径**：runs.run 的 output 传相对路径会被重定向到
+// subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
+const REPO = args.repo || "/home/colin/workspace/printer-android";
 
 const sprint = args.sprint;
 const brief = args.brief;
@@ -22,7 +25,7 @@ const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
 // （需要换目录请在 subagent 启动处传 options.cwd）
 
 function report(name) {
-  return "tmp/reports/" + sprint + "." + name + ".md";
+  return REPO + "/tmp/reports/" + sprint + "." + name + ".md";
 }
 
 const RECON_SCHEMA = {
@@ -82,6 +85,7 @@ const COMMON = [
   "本步骤属于 sprint：" + sprint + "，brief：" + brief,
   "纸张：只用 brief 第 7 节预授权的额度（见 docs/paper-budget.md）；额度内直接打并记台账，超额度就跳过真打改用渲图核验并在报告里写明，不要中途请示。",
   "约束：不得派 subagent，不得提议工作流；只做分给你的这一步。",
+  '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次、白烧一轮）。'
   "需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。"
 ].join("\n");
 

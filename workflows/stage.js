@@ -12,6 +12,9 @@
 // 仍然只有 1 个 child（C2），模型仍是本地 llama.cpp（C3）。
 
 const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
+// 报告必须写**绝对路径**：runs.run 的 output 传相对路径会被重定向到
+// subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
+const REPO = args.repo || "/home/colin/workspace/printer-android";
 
 const sprint = args.sprint;
 const brief = args.brief;
@@ -19,7 +22,7 @@ const stage = args.stage || "recon";
 const round = args.round === undefined ? 0 : args.round;
 const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
 const rep = function (name) {
-  return "tmp/reports/" + sprint + "." + name + ".md";
+  return REPO + "/tmp/reports/" + sprint + "." + name + ".md";
 };
 
 const COMMON = [
@@ -27,7 +30,8 @@ const COMMON = [
   "先读 docs/workflow.md（执行协议）与 brief 全文，再动手；只看与本轮 relevant 的文档小节。",
   "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文真实上限 256k（自动压缩见 §10）。",
   "需要拍板时用 contact_supervisor({reason:'need_decision'})：主会话按 docs/workflow.md §11 授权表当场答复并记 docs/decisions.md，**不要停等用户输入**。",
-  "不得派 subagent。"
+  "不得派 subagent。",
+  '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次、白烧一轮）。'
 ].join("\n");
 
 const RECON = {

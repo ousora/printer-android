@@ -415,12 +415,21 @@ rotCw = (page.rotate + extra) % 360          // extra 来自 §3.2 的 extras
 得到的是 `[0,2,1,3]` —— 恰好与 G2 的正确值同名：两条断言互相抵消，`order_case` 看起来还在跑、其实已经测不到 `order`。
 正确值 `[0,1,2,3]` 只能由“每版内排序、再按版拼接”得到（`verify.sh: slot_page_seq()` 就是这么写的）。
 
-断言（S1 已由 `verify.sh` 机械执行：`order_case` / `rect_slot_formula` / `last_sheet_no_backfill`；
-S2 在 `:core` 单测里重做同一套，不许重新发明）：
+断言（S1 已由 `verify.sh` 机械执行，**每条都在两条轨上各跑一次**；下表逐条标注效力类型——
+不是“部分执行”，也不是“计划中”。S2 在 `:core` 单测里按这张表复用，不许照抄笼统话）：
 
-- `order_case`：每版内按格号升序读 `placements[].pageIndex`、再按 `sheetIndex` 拼接 → G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`，且两者必须不同；
-- `rect_slot_formula`：每个 `cells[k]` 与每个 `placement.cell` 的 `(x, y, w, h)` 满足 §2.1 的格号公式；
-- `last_sheet_no_backfill`（G3）：第二版**只有 1 个** placement、其 `slot == 0`、`pageIndex == 4`（0-based），其余 3 格为空；各版 `pageIndex` 互不相交、并集 = `0..4`（不许从别的版借页、不许回填）。
+| 判据（断言内容） | 入库轨 `tests/golden/`（判据名裸，brief §6 契约名） | 重生成轨 `tmp/golden.regen/`（判据名加 `@regen`，由当前 `nup.py` 当场生成） | 基准层守卫 |
+|---|---|---|---|
+| `order_case`：每版内按格号升序读 `placements[].pageIndex`、再按 `sheetIndex` 拼接 → G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`，且两者必须不同 | **锁基准语义**（S2 的 Kotlin 必须复现这份 slot→页序映射） | **锁引擎行为**（原型今天的页序映射仍是这两个序列，不是上一轮磁盘遗留物的回声） | `golden_baseline_hash`：**锁基准未被编辑** |
+| `rect_slot_formula`：每个 `cells[k]` 与每个 `placement.cell` 的 `(x, y, w, h)` 满足 §2.1 的格号公式 | **锁基准语义** | **锁引擎行为** | 同上：`golden_baseline_hash` |
+| `last_sheet_no_backfill`（G3）：第二版**只有 1 个** placement、其 `slot == 0`、`pageIndex == 4`（0-based），其余 3 格为空；各版 `pageIndex` 互不相交、并集 = `0..4`（不许从别的版借页、不许回填） | **锁基准语义** | **锁引擎行为** | 同上：`golden_baseline_hash` |
+
+为什么必须分两轨（2026-12-04 裁定，`tmp/reports/S1-P0.verify.2.md` §2）：只读入库文件的判据是**基准快照的一致性
+检查**，不是**引擎的行为检查**——引擎回归要等下一轮重生成才能落到它们身上（红是“借来的”），而脏基准能被重生成洗成
+自证一致。两轨跑完后由 `golden_semantic_dual_track` 归因：红只在 `@regen` 轨 = 当前引擎行为变了而基准未动；
+红只在裸名轨 = 基准被编辑或与引擎不一致；两轨同红 = 基准与引擎一起坏。
+**「锁引擎行为」这一轨今天锁的是原型 `nup.py`**（Kotlin 引擎还不存在）：S2 复用这张表时不许把它读成“Kotlin 已被这些判据锁住”，
+那是 S2 自己要用 `:core` 单测重建的东西（§11）。
 
 ### I7 4/6 页版在 `orientation = AUTO` 时自动切横向纸
 
@@ -632,6 +641,13 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    —— 这就是"警告而不是静默缩放"的目标行为；`fitsInCell` 会是 `false`，基准如实记录。
 3. `verify.sh` 对 G11 的判据（`one_to_one_case`）：`oneToOne == true`、`warnings` 非空、
    且**不存在 `scale ≠ 1.0` 的 placement**（每条 warning 还必须带 §7.2 的字段）。
+   这条判据跑两轨，效力按轨而定（同 §6 I6 的表，不许读成“已证明引擎不会静默缩放”的一句话）：
+   - `one_to_one_case`（入库轨，读 `tests/golden/G11.json`）= **锁基准语义**：S2 的 Kotlin 必须复现“放不下 → 强制 1.0 + warning”；
+   - `one_to_one_case@regen`（重生成轨，读 `tmp/golden.regen/G11.json`，由当前 `nup.py` 当场生成）= **锁引擎行为**：原型今天确实不静默缩放；
+   - `golden_baseline_hash` = **锁基准未被编辑**：`cat tests/golden/G??.json | sha256sum` 必须等于 `tools/verify.sh` 里写死的常量
+     `bdc49f87…`（锚点提交 `714a942`，时间线早于该判据，workflow.md §9.y）。
+   三件事不是一件事：脏引擎能当场把 `scale=0.9` 写进入库基准、并把“重跑一致”洗成自证一致（verify r2 §2.2 run6），
+   只有常量锚点能拒绝这种“新基准”。
 4. `--golden` 与 `-o/--output` **互斥**：两者同时出现时 `argparse` 报错退出（exit 2）。
    `-o` 的默认值仍是 `None`（只导出基准时可省略），但用户显式给了 `-o` 就不许静默丢掉（review P2-9）。
    导出侧同理：`argv` 回放只写非默认的 flag（包括 `--trim-inset`），所以拿 JSON 里的 `argv` 重跑就能重现该 JSON。
@@ -641,6 +657,9 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 - 数值一律 `round(v, 6)`；JSON 用 `sort_keys=True`、固定缩进、结尾换行；
   不许出现时间戳、mtime、绝对路径、临时目录、随机数。
 - 输入一律现生成（§0.7），`argv` 里只写相对路径。
+- `golden_deterministic`（r2 起）比的是**入库基准**与**隔离重生产物**（`GOLDEN_DIR=tmp/golden.regen bash tools/gen_golden.sh`）
+  的字节：**gate 不再就地覆盖 `tests/golden/`**（旧写法把“基准已被污染”洗成自证一致，verify r2 §2.2 run6）。
+  它只证明“当前引擎逐字节复现基准”；“基准就是那份基准”由 `golden_baseline_hash` 的常量锚点证明（brief §6.1）。
 - `--trim` 用例（G8/G9/G10）依赖 `gs -sDEVICE=bbox` 的输出：换 Ghostscript 大版本可能改变墨迹盒 →
   基准必须和 `gen_golden.sh` 一起重跑生成，不许手工编辑 JSON。
 
@@ -686,10 +705,12 @@ slot ↔ 几何一致性用 **1e-5**（`rect_slot_formula`，因 `x` 要累加 `
 
 1. `spec_sections` 机械检查只能证明 **I1–I7 / G1–G12 的标记存在**，不能证明规格无歧义；
    规格完备性由 review 段的 verdict 兜。
-2. `golden_deterministic` 只证明**可重跑一致**，不证明基准**正确**；基准正确性靠
-   `requirements.md` §13.1/§15.1 的实测记录 + 本文"实测期望"数值复现。
+2. `golden_deterministic` 只证明**当前引擎逐字节复现入库基准**，不证明基准**正确**，也不证明基准**未被改过**
+   （后者由 `golden_baseline_hash` 的常量锚点证明，§9.6）；基准正确性靠
+   `requirements.md` §13.1/§15.1 的实测记录 + 本文“实测期望”数值复现。
 3. G1/G2/G3 的 slot 映射在 S1 已有三条机械断言：`order_case`（**直读 `slot`** 的格号→页序序列，每版内排序、按版拼接）、
    `rect_slot_formula`（slot↔几何一致）与 `last_sheet_no_backfill`（末版不回填、不借页）。
+   每条都在**入库轨与重生成轨各跑一次**，效力类型见 §6 I6 的表。
    S2 的 `:core` 单测必须重做同一套断言，而不是只比 `scale`。
 4. `gradle_skeleton` 现在**只验构建配置，不验代码**（review P2-10）：
    - r2 起它是真跑的：`./gradlew`（wrapper 8.14.2）+ `--rerun-tasks`，日志里有一条不带后缀的

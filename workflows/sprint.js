@@ -18,7 +18,8 @@ const sprint = args.sprint;
 const brief = args.brief;
 const maxFixRounds = args.maxFixRounds || 2;
 const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
-const cwd = args.cwd;
+// 不再传 cwd：runs.run 拒绝 undefined，child 一律继承本工作流的 cwd
+// （需要换目录请在 subagent 启动处传 options.cwd）
 
 function report(name) {
   return "tmp/reports/" + sprint + "." + name + ".md";
@@ -90,7 +91,6 @@ const recon = await runs.run(sprint + ".recon", {
   label: "检查 DoR 并产出执行清单",
   agent: "scout",
   model: LOCAL,
-  cwd: cwd,
   output: report("recon"),
   outputMode: "file-only",
   outputSchema: RECON_SCHEMA,
@@ -123,7 +123,6 @@ const impl = await runs.run(sprint + ".impl", {
   label: "实施 sprint 增量",
   agent: "worker",
   model: LOCAL,
-  cwd: cwd,
   output: report("impl"),
   outputMode: "file-only",
   outputSchema: IMPL_SCHEMA,
@@ -168,7 +167,6 @@ while (round <= maxFixRounds) {
     label: "机械验收 gate",
     agent: "scout",
     model: LOCAL,
-    cwd: cwd,
     gate: { command: verifyCmd, output: "json" },
     task: [
       COMMON,
@@ -192,7 +190,6 @@ while (round <= maxFixRounds) {
       label: "修复失败的验收项",
       agent: "worker",
       model: LOCAL,
-      cwd: cwd,
       outputSchema: IMPL_SCHEMA,
       task: [
         COMMON,
@@ -214,7 +211,6 @@ while (round <= maxFixRounds) {
     label: "独立评审本 sprint 增量",
     agent: "reviewer",
     model: LOCAL,
-    cwd: cwd,
     output: report("review." + round),
     outputMode: "file-only",
     outputSchema: REVIEW_SCHEMA,
@@ -255,7 +251,6 @@ while (round <= maxFixRounds) {
     label: "只修 blocker",
     agent: "worker",
     model: LOCAL,
-    cwd: cwd,
     outputSchema: IMPL_SCHEMA,
     task: [
       COMMON,
@@ -276,7 +271,6 @@ const retro = await runs.run(sprint + ".retro", {
   label: "产出回填条目与下轮调整",
   agent: "scout",
   model: LOCAL,
-  cwd: cwd,
   output: report("retro"),
   outputMode: "file-only",
   outputSchema: RETRO_SCHEMA,

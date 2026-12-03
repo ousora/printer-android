@@ -56,7 +56,6 @@ const results = await runs.all(angles.map(function (angle, index) {
     agent: "reviewer",
     // 第一道走本地（唯一 slot），第二道强制云端 —— 两路本地会被服务端串行，纯负收益
     model: index === 0 ? LOCAL : CLOUD,
-    cwd: args.cwd,
     outputSchema: CONTRACT,
     task: [
       "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint,

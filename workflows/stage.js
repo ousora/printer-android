@@ -15,6 +15,9 @@ const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
 // 报告必须写**绝对路径**：runs.run 的 output 传相对路径会被重定向到
 // subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
 const REPO = args.repo || "/home/colin/workspace/printer-android";
+// 子级超时：留 5 分钟余量给收尾落盘；下限 10 分钟。父级启动时须给 CH + 余量，
+// 否则父级 timeoutMs 会把子级期限压到剩余时间内（docs/workflows.md:186）。
+const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
 
 const sprint = args.sprint;
 const brief = args.brief;
@@ -36,10 +39,17 @@ const COMMON = [
 
 // 主会话补充裁定：逐段模式下我在上一段之后可能又裁了新事，必须能注入，
 // 否则 child 只能看到旧报告（本次就是：G6 断言在 recon 报告成稿之后才被否证）。
+// 韧性（2026-12-04 教训）：父 workflow 超时会连坐停掉子进程，44 分钟的复核成果只剩一个桩。
+// 所以报告必须边做边写，且先落盘再收尾。
+const RESILIENT = "\n\n【边做边写（硬性）】上面指定的报告绝对路径**先创建、每完成一项就覆盖重写一次**，" +
+  "不要留到最后一次性写。父级 workflow 超时会把子进程一起停掉（docs/workflows.md:186），" +
+  "只有已经落盘的部分能在超时后存活。若你时间不够：**先写已完成部分的报告，再结束**，" +
+  "并在报告里标明哪些复核项未做完。";
+
 const NOTES = args.notes
   ? "\n【主会话补充裁定 —— 优先级高于你自己的判断，不要再请示】\n" + String(args.notes)
   : "";
-const BRIEFING = COMMON + NOTES;
+const BRIEFING = COMMON + NOTES + RESILIENT;
 
 const RECON = {
   type: "object",
@@ -100,6 +110,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("recon"),
     outputMode: "file-only",
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
     outputSchema: RECON,
     task: [
       BRIEFING,
@@ -117,6 +128,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep(round ? "impl.r" + round : "impl"),
     outputMode: "file-only",
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
     outputSchema: IMPL,
     task: [
       BRIEFING,
@@ -151,6 +163,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("review." + round),
     outputMode: "file-only",
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
     outputSchema: REVIEW,
     task: [
       BRIEFING,
@@ -169,6 +182,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("fix." + round),
     outputMode: "file-only",
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
     outputSchema: IMPL,
     task: [
       BRIEFING,
@@ -186,6 +200,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("retro"),
     outputMode: "file-only",
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
     outputSchema: RETRO,
     task: [
       BRIEFING,

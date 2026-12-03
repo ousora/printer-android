@@ -16,6 +16,9 @@ const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
 // 报告必须写**绝对路径**：runs.run 的 output 传相对路径会被重定向到
 // subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
 const REPO = args.repo || "/home/colin/workspace/printer-android";
+// 子级超时：留 5 分钟余量给收尾落盘；下限 10 分钟。父级启动时须给 CH + 余量，
+// 否则父级 timeoutMs 会把子级期限压到剩余时间内（docs/workflows.md:186）。
+const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
 
 const sprint = args.sprint;
 const brief = args.brief;

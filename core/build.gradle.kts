@@ -1,12 +1,29 @@
 // :core —— 纯 Kotlin JVM：版面模型、求解器、页序、约束（零 PDF 依赖、零 Android 依赖）。
-// S1-P0 只到骨架 + 一个测试；LayoutEngine 的实现与 G1–G12 数值断言是 S2 的交付物。
+// S2-P0 交付 LayoutEngine + 12 个基准的 JVM 断言 runner（docs/briefs/S2-P0.md §6.1）。
 plugins {
     alias(libs.plugins.kotlin.jvm)
 }
 
 dependencies {
+    // 只有 test 侧的 JUnit（S1 已声明）。**main 侧零依赖**：brief §6.1 / §8 Q3 裁定
+    // 语义门禁走无依赖的 main() runner，不把判据压在「JUnit artifact 恰好在这台机器的缓存里」。
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
+}
+
+// 语义门禁的载体（brief §6.1）：`./gradlew :core:runGoldenRunner --args="--fixtures ... --golden ... --json ..."`
+// 参数走 --args（命令行）而不是写死在这里：写死后 verify.sh 就无法把目录指到 tmp/ 的隔离副本。
+// outputs.upToDateWhen { false }：同 :core:test 的理由（workflow.md §9.y「缓存假绿」）——
+// verify.sh 另外传 --rerun-tasks，并在日志里要求一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的执行行。
+tasks.register<JavaExec>("runGoldenRunner") {
+    group = "verification"
+    description = "12 个黄金基准的纯 JVM 断言 runner（S2-P0 的主判据，无测试框架依赖）"
+    mainClass.set("com.networkprint.core.GoldenRunnerKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    // JavaExec 的默认 workingDir 是 **模块目录**（core/），而 --args 里的路径是仓库相对路径
+    // （brief §6.1 的命令就是在仓库根跑的）；不钉这一条，runner 会去 core/tests/fixtures 找文件。
+    workingDir = rootDir
+    outputs.upToDateWhen { false }
 }
 
 tasks.test {

@@ -21,7 +21,27 @@
 | `MM` | `72 / 25.4 = 2.834645669291339` pt/mm | 所有对外参数（margin/gutter/paper）用 **mm**，内部几何一律用 **pt** |
 | A4 纵 | `595.276 × 841.890` pt | `210 × 297 mm` |
 | A4 横 | `841.890 × 595.276` pt | 由纵向交换得到，不是另一个常量 |
-| Letter | `612 × 792` pt | |
+| Letter | `612 × 792` pt | `215.9 × 279.4 mm` |
+
+**纸名表（闭集，2026-12-04 补）**——均按**纵向**定义，横向由交换得到。本表是规范字面量：
+实现里出现表外纸名即为错，表内任一数值改动即为基准变更（判据 `paper_table_literals`，见 §2.1 效力表）：
+
+| 纸名 | 宽 pt | 高 pt | 毫米 | 备注 |
+|---|---|---|---|---|
+| `a4` | `595.276` | `841.890` | 210 × 297 | 基准 12 用例唯一用到的纸 |
+| `a5` | `419.528` | `595.276` | 148 × 210 | |
+| `a6` | `297.638` | `419.528` | 105 × 148 | |
+| `b5` | `515.906` | `728.504` | 182 × 257 | **JIS** B5，不是 ISO B5（ISO B5 = 176×250） |
+| `b6` | `362.268` | `515.906` | 128 × 182 | JIS B6 |
+| `letter` | `612.0` | `792.0` | 215.9 × 279.4 | |
+| `legal` | `612.0` | `1008.0` | 215.9 × 355.6 | |
+| `executive` | `540.0` | `720.0` | 190.5 × 254 | |
+| `16k` | `185 × MM` | `260 × MM` | 185 × 260 | 国产 16 开；写法必须是 `毫米 × MM` |
+
+注意 `a4` 与 `16k` 在 `nup.py` / `LayoutModel.kt` 里**必须保持 `595.276 * MM / MM`、`185 * MM` 这种写法**
+而不是直接写小数：基准的 `sheets[].widthPt/heightPt` 就是这些表达式算出来的，
+换写法会在 I1 的 1e-9 档上抖位。
+
 | `PRINTER_MAX` | `216 × 355.6` mm | 目标机上限（`requirements.md` §3.2），本规格不参与几何计算，只做输入校验 |
 
 规则：**用户输入 mm → 立刻换算成 pt**，之后所有几何、比较、输出都用 pt。
@@ -226,18 +246,36 @@ y = sheetH − margin − (⌊slot / cols⌋ + 1) · cellH      // 第 0 行在�
 ### 3.1 候选版面枚举（`layout_options`）
 
 ```
-sizes = orientation == AUTO ? [ (paperW, paperH), (paperH, paperW) ]
-                            : [ (paperW, paperH) ]
-for (sheetW, sheetH) in sizes:              // 纵向先、横向后
-    if orientation == PORTRAIT  and sheetW >  sheetH: continue
-    if orientation == LANDSCAPE and sheetH >  sheetW: continue
+// 强制方向＝直接选定纸张尺寸，不是「先给纵向再过滤」（那样会让 LANDSCAPE 候选恒空）
+if orientation == PORTRAIT:  sizes = [ (paperW, paperH) ]
+if orientation == LANDSCAPE: sizes = [ (paperH, paperW) ]
+if orientation == AUTO:      sizes = [ (paperW, paperH), (paperH, paperW) ]   // 纵向块整体在前
+if sizes 中有两个尺寸相等（正方形纸）: 去重 ⇒ 序列长度 1
+for (sheetW, sheetH) in sizes:
     for cols in 1..up:                       // 升序
         if up % cols != 0: continue          // 只允许整除，rows = up / cols
         candidates += (cols, up / cols, sheetW, sheetH)
 ```
 
+> **2026-12-04 修正（verify r1 的 BL-7，原伪码是错的）**：本节旧版写
+> `sizes = orientation == AUTO ? [两个] : [纵向那一个]`，同时又用
+> `if orientation == LANDSCAPE and sheetH > sheetW: continue` 过滤。`paperW/paperH` 永远是
+> **纵向定义**，于是强制 `landscape` 时第二个 `continue` 把所有候选滤光 → 候选集恒空 →
+> 必然 `NoLayoutException`。`tools/nup.py` 同样坏（`--up 4 --orientation landscape` 实测报
+> 「无法为 4 页找到可用版面」rc=1，而 `--orientation portrait` rc=0）。因为 12 个基准的
+> `orientation` **全是 `auto`**，这个缺陷在端到端基准上完全不可见 —— 判据
+> `orientation_forced_literals` 就是为它加的。修正后语义：**强制方向选定尺寸，不再过滤**；
+> `auto` 的枚举序列不变 ⇒ 基准逐字节不变（这一条是 fix 轮的硬验收项）。
+
 **枚举顺序是规范的一部分**：目标函数取严格 `>`，所以**并列时先出现者胜出**。
-Kotlin 端若把横向排在前面、或 cols 降序枚举，就会在并列情形选到另一个版面 → 基准比对失败。
+Kotlin 端若把横向排在前面、或 cols 降序枚举，或在并列时用 `>=` 取后者，就会在并列情形选到
+另一个版面。**但这一点在 12 个端到端基准上不可判定**（impl 负例 ⑥：改成先横后纵 12 全绿），
+所以由 `layout_options_sequence` 与 `tie_prefers_first_candidate` 两条**单元断言**锁住，
+效力标「锁引擎行为」而**不是**「锁基准语义」。正方形去重那条用合成 `612 × 612` 输入断言。
+
+> 实现结构差异（写断言时必须知道）：`nup.py` / `LayoutEngine.kt` 的 `layoutOptions()`
+> **不含** orientation 过滤，过滤发生在 `solveSheet()` 的候选循环里。所以断言要按
+> 「`solveSheet` 实际看到的序列」写，否则强制方向用例的期望值会与规格不符。
 
 ### 3.2 每页的候选缩放与旋转
 

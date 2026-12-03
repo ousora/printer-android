@@ -390,3 +390,10 @@ child 在同一 worktree 活跃时，宿主**禁止 `git add -A` / `git add .`**
 实证：`85b107a` 把我的文档提交与 child 尚未提交的交付物（`tools/nupgeom.py`、
 `tools/gen_fixtures.sh`、`tests/fixtures/`）混在一起，历史不可改写（force push 属 §11 D 级）。
 
+### 9.u 判据只许扫跟踪文件（2026-12-04，BL-10）
+
+任何判据**不得**扫描工作树里未跟踪的文件（`grep -rl .`、`find .` 都算）。
+理由：§9.x 要求实验副本放在 `tmp/` 里，于是「遵守纪律」这个动作本身会把门禁变红——
+验证纪律与门禁互相打架，而且门禁换机不可重复。
+正确写法：`git ls-files -z` 的结果再按后缀过滤。
+

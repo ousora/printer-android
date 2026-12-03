@@ -1,0 +1,45 @@
+%!PS
+/mm { 72 25.4 div mul } def
+<< /PageSize [595.276 841.890] >> setpagedevice
+0 setgray
+/TXT (The quick brown fox jumps 0123456789 AaBbCcDd 0.123456789) def
+/Helvetica findfont 9 scalefont setfont
+15 mm 805 moveto (PROBE - print this SAME file twice: A from PC direct IPP, B from phone system print) show
+15 mm 792 moveto (Compare glyph edges and hairlines between the two sheets. 1 sheet each.) show
+15 mm 772 moveto (1. reducing font size) show
+/Helvetica findfont 12 scalefont setfont 20 mm 756 moveto (12pt:) show TXT show
+/Helvetica findfont 10 scalefont setfont 20 mm 742 moveto (10pt:) show TXT show
+/Helvetica findfont  8 scalefont setfont 20 mm 728 moveto ( 8pt:) show TXT show
+/Helvetica findfont  7 scalefont setfont 20 mm 714 moveto ( 7pt:) show TXT show
+/Helvetica findfont  6 scalefont setfont 20 mm 700 moveto ( 6pt:) show TXT show
+/Helvetica findfont  5 scalefont setfont 20 mm 686 moveto ( 5pt:) show TXT show
+/Helvetica findfont  4 scalefont setfont 20 mm 672 moveto ( 4pt:) show TXT show
+/Helvetica findfont  9 scalefont setfont
+15 mm 645 moveto (2. hairlines) show
+0.25 setlinewidth 20 mm 630 moveto 170 mm 630 lineto stroke 175 mm 628 moveto (0.25pt) show
+0.50 setlinewidth 20 mm 618 moveto 170 mm 618 lineto stroke 175 mm 616 moveto (0.50pt) show
+1.00 setlinewidth 20 mm 606 moveto 170 mm 606 lineto stroke 175 mm 604 moveto (1.00pt) show
+2.00 setlinewidth 20 mm 594 moveto 170 mm 594 lineto stroke 175 mm 592 moveto (2.00pt) show
+/Helvetica findfont 9 scalefont setfont
+15 mm 565 moveto (3. 45deg hatch: 0.3pt lines at 1mm pitch - look for moire or broken lines) show
+0.3 setlinewidth
+0 1 60 { /k exch def
+  newpath 20 mm k mm add 520 moveto  20 mm k mm add 30 mm add 550 lineto stroke
+} for
+/Helvetica findfont 9 scalefont setfont
+15 mm 490 moveto (4. line pairs per mm: 10 bars per group, pitch = 1mm / N) show
+1 1 8 { /N exch def
+  /x0 20 mm N 18 mm mul add def
+  0 1 9 { /k exch def
+    /bx x0 k 18 mm N div mul add def
+    newpath bx 400 moveto bx 0.5 mm N div add 400 lineto
+            bx 0.5 mm N div add 440 lineto bx 440 lineto closepath fill
+  } for
+  /Helvetica findfont 7 scalefont setfont
+  x0 385 moveto (1/) show N 8 string cvs show
+} for
+/Helvetica findfont 8 scalefont setfont
+15 mm 340 moveto (VERDICT: if sheet B shows moire or dots on the hatch, or 5pt/4pt text goes fuzzy while A stays crisp,) show
+15 mm 328 moveto (then the phone print path RASTERIZES the PDF -> vector N-up gains nothing via system print.) show
+showpage
+%%EOF

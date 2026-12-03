@@ -1,0 +1,23 @@
+# 中间产物一律进 tmp/（见 docs/workflow.md §7）
+tmp/
+!tmp/.gitkeep
+
+# Ghostscript / poppler 渲染残留
+*.png.tmp
+pdftoppm.*
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+.cxx/
+captures/
+
+# 子代理运行态
+.pi/subagents/
+__pycache__/
+*.pyc

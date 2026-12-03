@@ -1,0 +1,27 @@
+%!PS
+/mm { 72 25.4 div mul } def
+/W 595.276 def /H 841.890 def
+<< /PageSize [W H] >> setpagedevice
+0 setgray 0.6 setlinewidth
+/Helvetica findfont 7 scalefont setfont
+0 1 15 {
+  /i exch def
+  newpath i mm i mm moveto  W i mm sub  i mm lineto
+             W i mm sub  H i mm sub lineto  i mm  H i mm sub lineto closepath stroke
+  i 5 mod 0 eq {
+    newpath i mm H i mm sub moveto i mm H i mm sub 10 mm add lineto stroke
+    newpath i mm 2 add H i mm sub 14 mm moveto (i=) show i 12 string cvs show (mm) show
+  } if
+} for
+15 mm 45 mm moveto (SCALE BAR A = exactly 100mm : measure it on paper) show
+newpath 15 mm 38 mm moveto 115 mm 38 mm lineto stroke
+0 1 10 { /k exch def newpath 15 mm k 10 mm mul add  36 mm moveto
+                              15 mm k 10 mm mul add  40 mm lineto stroke } for
+15 mm 28 mm moveto (SCALE BAR B = exactly 150mm) show
+newpath 15 mm 21 mm moveto 165 mm 21 mm lineto stroke
+0 1 15 { /k exch def newpath 15 mm k 10 mm mul add  19 mm moveto
+                              15 mm k 10 mm mul add  23 mm lineto stroke } for
+/Helvetica-Bold findfont 10 scalefont setfont
+15 mm 60 mm moveto (MEASURE paper edge -> outermost frame on all 4 sides) show
+showpage
+%%EOF

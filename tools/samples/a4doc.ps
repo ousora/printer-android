@@ -1,0 +1,17 @@
+%!PS
+/W 595 def /H 842 def
+/Letters [(A) (B) (C) (D) (E) (F)] def
+1 1 6 {
+  /p exch def
+  << /PageSize [W H] >> setpagedevice
+  0 setgray 1 setlinewidth newpath 25 25 moveto W 25 sub 25 lineto W 25 sub H 25 sub lineto 25 H 25 sub lineto closepath stroke
+  14 setlinewidth newpath 25 H 60 sub moveto 250 H 60 sub lineto stroke
+  /Helvetica-Bold findfont 120 scalefont setfont 200 330 moveto Letters p 1 sub get show
+  /Helvetica findfont 20 scalefont setfont
+  35 H 95 sub moveto (TOPLEFT) show
+  W 150 sub H 95 sub moveto (TOPRIGHT) show
+  35 40 moveto (BOTTOMLEFT page ) show p 12 string cvs show
+  W 175 sub 40 moveto (BOTTOMRIGHT) show
+  showpage
+} for
+%%EOF

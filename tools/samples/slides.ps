@@ -1,0 +1,26 @@
+%!PS-Adobe-3.0
+/PW 960 def
+/PH 540 def
+1 1 4 {
+  /p exch def
+  << /PageSize [PW PH] /ImagingBBox null >> setpagedevice
+  0 setgray 0.75 setlinewidth
+  newpath 20 20 moveto PW 20 sub 20 lineto PW 20 sub PH 20 sub lineto 20 PH 20 sub lineto closepath stroke
+  10 setlinewidth
+  newpath 20 PH 45 sub moveto 240 PH 45 sub lineto stroke
+  /Helvetica-Bold findfont 34 scalefont setfont
+  40 430 moveto (Slide ) show p 12 string cvs show
+  /Helvetica findfont 18 scalefont setfont
+  40 385 moveto (18pt body text - the quick brown fox jumps over the lazy dog.) show
+  40 360 moveto (Second line of body text, numbers 0123456789, page ) show p 12 string cvs show
+  /Helvetica findfont 10 scalefont setfont
+  40 320 moveto (10pt fine print: invoice serial A-1234567890, footer, footnote.) show
+  /Helvetica-Bold findfont 28 scalefont setfont
+  PW 170 sub 40 moveto (p) show p 12 string cvs show
+  /Helvetica findfont 22 scalefont setfont
+  28 52 moveto (BOTTOMLEFT) show
+  28 PH 80 sub moveto (TOPLEFT) show
+  PW 130 sub PH 80 sub moveto (TOPRIGHT) show
+  showpage
+} for
+%%EOF

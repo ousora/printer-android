@@ -1,0 +1,22 @@
+%!PS
+/rect1 { newpath 4 2 roll moveto dup 0 exch rlineto exch 0 rlineto neg 0 exch rlineto closepath stroke } def
+/mm { 72 25.4 div mul } def
+/W 595 def /H 842 def
+1 1 4 {
+  /p exch def
+  << /PageSize [W H] >> setpagedevice
+  0 setgray 1 setlinewidth
+  5 mm 150 mm 200 mm 120 mm rect1
+  /Helvetica-Bold findfont 14 scalefont setfont
+  20 mm 250 mm moveto (VAT E-Invoice No.) show p 12 string cvs show
+  /Helvetica findfont 9 scalefont setfont
+  20 mm 238 mm moveto (code 033002100111   check 8f3a2b   date 2026-11-30) show
+  20 mm 228 mm moveto (buyer: Some Company Ltd.   tax id 91330...) show
+  20 mm 218 mm moveto (item: office supplies      amount CNY 123.45) show
+  20 mm 208 mm moveto (tax 12.34   total in words: ONE HUNDRED THIRTY FIVE.79) show
+  20 mm 198 mm moveto (seller: Office Co.   tax id 91110...   seal) show
+  150 mm 165 mm 45 mm 30 mm rect1
+  152 mm 178 mm moveto (QR / invoice seal area) show
+  showpage
+} for
+%%EOF

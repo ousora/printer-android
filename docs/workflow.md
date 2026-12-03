@@ -333,3 +333,20 @@ token plan 上下文 **256k**，逼近上限时 provider 容易 **429**（不是
 ```
 
 事后你只需读这一个文件 + `git log`，就能审计我替你拍的所有板。
+
+
+### 9.z 超时不是失败，是销毁证据（2026-12-04）
+
+S1-P0 verify r2：scout 跑到第 44 分钟、360 轮，父 workflow `timeoutMs:1800000` 先到期，
+**把子进程连坐停掉**，报告未落盘，只剩 80 字节输出桩。三条硬规矩：
+
+1. **父级 deadline 是子级上限**（`docs/workflows.md:186`）。`runs.run` 必须显式带
+   `timeoutMs`，且启动 workflow 时父级要给「子级 + 余量」，不能拿父级当唯一闸门。
+2. **报告边做边写**：先创建目标文件，每完成一项覆盖重写一次。一次性写 = 超时全丢。
+3. **被停止的 run 不可 resume**（`tool-reference/resume`：stopped runs remain
+   non-resumable），超时也不在可自动续跑的 stopCause 里。唯一救援是它的
+   `subagent-artifacts/<id>_scout_transcript.jsonl` — 抽成摘要喂下一棒，
+   比从零重跑省一个数量级（本次 47KB 摘要覆盖了 4 次连跑 + 注入 A/B/C 的全部证据）。
+
+推论：**单段单子的复核，优先用单发 subagent（带自己的 `options.timeoutMs`），
+不要用 workflow 包一层** —— 包一层只是多造一个能杀死它的父级期限。

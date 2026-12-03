@@ -350,3 +350,12 @@ S1-P0 verify r2：scout 跑到第 44 分钟、360 轮，父 workflow `timeoutMs:
 
 推论：**单段单子的复核，优先用单发 subagent（带自己的 `options.timeoutMs`），
 不要用 workflow 包一层** —— 包一层只是多造一个能杀死它的父级期限。
+
+### 9.w 引号嵌套是本项目的重复事故源（2026-12-04，已咬 3 次）
+
+同一 session 内三次因 **ASCII 引号嵌套**失败：shell `-m` 里放引号、Python f-string 里放
+双引号、heredoc 里的 Python 字符串用 `"..."` 定界又在内容里写 `"`。规则：
+
+- Python 脚本一律用**单引号**定界字符串，内容里的引号写 `「」` 或转义；
+- `git commit` 一律 `git commit -F - <<'MSG'`，不用 `-m`；
+- 需要在 markdown 表格单元里写竖线，用 `\|`，别为此改成双引号定界。

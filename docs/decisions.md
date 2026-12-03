@@ -37,4 +37,9 @@
 | 2026-12-04 | verify r2 被 workflow 超时连坐（44 分钟工作仅剩桩） | 修 stage.js/sprint.js：`CH=max(10min,父级-5min)` 子级显式超时 + 报告「边做边写」硬性要求；恢复走 transcript 摘要（stopped run 不可 resume）；单段复核改用单发子代理而非 workflow 包裹 |
 | 2026-12-04 | verify r2 查出基准层假绿：`golden_deterministic` 只比 before/after，**污染可自我合法化**（run6 脏基准+脏引擎→全绿）；且语义判据读上一轮磁盘状态，红是「借来的」 | 不软化措辞，改加判据：`golden_baseline_hash`（硬断言 `bdc49f87…`，来源提交 714a942 早于判据）+ `golden_semantic_dual_track`（隔离重生成目录跑第二轨，detail 标明红在哪轨）；规格「已机械执行」逐条标注效力类型（锁基准语义/锁引擎行为/锁基准未被编辑） |
 | 2026-12-04 | `requirements.md` FR-221「放不下则告警**或改为轻微缩放**」与 `layout-spec.md §9.5`（强制 1.0 + warning）矛盾，S2 照需求字面写会撞 `one_to_one_case` | **禁止自动轻微缩放**：1:1 是用户显式选择，静默缩小等于篡改意图（发票场景要求实物尺寸）；放不下保持 1.0 + warning + 披露裁掉边距，缩放须用户确认。改需求措辞，引擎语义不变 |
+| 2026-12-04 | S2-P0 侦察证伪预设：backlog A5 与 layout-spec §11 写「数值比对 1e-6」，但 `ctm[4]/ctm[5]` 实测偏差 **2.07e-4 pt**（基准 cell 几何被 `r6` 量化、ctm 全精度算完才 round 的 round-trip 误差） | **Q1＝分层容差**：`scale`/`ctm[0..3]` 1e-6、`rect`/`src*` 5e-6、cell 1e-5、`ctm[e/f]` **1e-4**，并强制 runner 同报 `devExact` / `devFromGoldenCell` 两档 + 归因规则；放宽必须配「`srcOrigin` 置零 ⇒ e/f 变化」与「ctm 作用于 (ox,oy) 落在 cell 内」两条硬断言。否掉 B（`r6→r9` 打穿基准锚点，另立段）、否掉 C（放弃 I2 覆盖）。`-0.0` 按数值比（JVM `cos(π/2)=+6.12e-17` vs 基准 `-0.0`，逐字节必假红） |
+| 2026-12-04 | 红时无法当场区分「基准错 / Kotlin 错 / 原型错」：跑 `nup.py` 需要 pypdf + gs | **Q2＝允许新增 `tools/nupgeom.py`**（只搬纯几何函数，作归因参照实现），配判据 `nupgeom_ref_only` 钉身份 + 「搬完 CLI 产物逐字节不变」防语义漂移 |
+| 2026-12-04 | JUnit 靠本机 Gradle 缓存才能 `--offline` 跑通，门禁可复现性绑在机器上 | **Q3＝语义门禁走无依赖 `main()` runner**；JUnit 降可选层，skipped 合法**仅因为它不是判据载体**（不得推广为主判据可 skipped） |
+| 2026-12-04 | 草案要求 `fixtures_deterministic` 硬编码 fixture 期望哈希 | **改掉**：fixture 权威来自 `fixtures_derivation`（逐字段等于已被 `bdc49f87…` 锚住的基准）+ 两次重跑自一致；再叠一个「从当场产物算出的常量」就是 §9.y 第三条假绿 |
+| 2026-12-04 | `tests/golden/*.json` 的 mtime（01:39）晚于 `tools/verify.sh`（01:37） | 无污染的物证：字节与 `bdc49f87…` 常量一致、与 `tmp/golden.regen/` 逐字节相同；mtime 是 fix r2 期间跑门禁时 `gen_golden` 留下的。预登记免得下一段 review 重复查 |
 

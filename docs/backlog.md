@@ -15,7 +15,7 @@
 | A2 | `nup.py --golden` 导出 12 个基准 JSON | FR-2xx | S1 | 1–2 h | 12 个 JSON 存在、schema 合法、可重跑一致 | **ready** |
 | A3 | `tools/verify.sh` 机械验收骨架 | — | S1 | 1 h | 输出契约 JSON、退出码正确 | **ready** |
 | A4 | Gradle 骨架（`:core`/`:cli`）+ version catalog | — | S1 | 1 h | `gradle :core:test` 绿（空测试也算） | blocked：需 JDK21+Gradle |
-| A5 | `LayoutEngine`（Kotlin 直译 `:core`） | FR-201~219 | S2 | 6–10 h | 黄金 12/12 数值一致（1e-6） | ready（依赖 A4） |
+| A5 | `LayoutEngine`（Kotlin 直译 `:core`） | FR-201~219 | S2 | 6–10 h | 黄金 12/12 数值一致（**分层容差**，layout-spec §2.1：`scale`/`ctm[0..3]` 1e-6、`rect`/`src*` 5e-6、cell 几何 1e-5、**`ctm[4]/ctm[5]` 1e-4**、`-0.0` 按数值比） | ready（依赖 A4） |
 | A6 | `:pdfbox` 共享源码 + `:cli` 矢量拼版 | FR-215 | S2 | 4–6 h | CLI 产物页数/页尺寸/placement 与 `nup.py` 一致 | ready（依赖 A5） |
 | A7 | 真机样张 3 张（2 页版 / 4 页版横 / 发票裁白边） | FR-205d,222 | S2 | 1 h | 纸上方向、页序、大小正确；台账记 3 张 | ready（依赖 A6） |
 | A8 | 8/16 页版 | FR-219 | — | — | — | **删除**（用户定档 1/2/4/6/9） |

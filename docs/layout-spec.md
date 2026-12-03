@@ -188,7 +188,10 @@ y = sheetH − margin − (⌊slot / cols⌋ + 1) · cellH      // 第 0 行在�
 | 容差 | 用在哪 | 为什么是这个值 |
 |---|---|---|
 | `1e-5` | `rect_slot_formula`（`verify.sh` 的 `TOL`）的 **slot ↔ 几何一致性**：重算 `cellW/cellH/x/y` | 基准里的坐标只量化到 6 位小数（`r6`，单值误差 ≤ `5e-7`），而 `x` 要按 `slot % cols` 累加 `cols` 次 `(cellW + gutter)`，误差会凑起来；给 1e-5 是为了不把“量化 + 累加”本身报成 bug |
-| `1e-6` | §8 / §11 的 **数值比对**：Kotlin 产出的 `scale` / 坐标与基准 JSON 里的值 | 基准本身只有 6 位小数，再细就没有可比精度 |
+| `1e-6` | §8 / §11 的 **数值比对**：Kotlin 产出的 `scale` / `ctm[0..3]` 与基准 JSON 里的值 | 基准本身只有 6 位小数，再细就没有可比精度 |
+| `5e-6` | `placement.rect.*`、`effWidthPt/effHeightPt`、`src*Pt` | 单步算术 + `r6` 量化；实测最大 `4.14e-6`（G02） |
+| **`1e-4`** | **`ctm[4]/ctm[5]`（I2 的原点偏移）** | 2026-12-04 裁定：ctm 是**全精度算完才 round**，而可用于重放的 cell 几何已被 `r6` 量化，round-trip 必然带进 `scale × 5e-7 × (1 + srcOrigin/rectW)` 量级的误差，实测最大 **`2.07e-4` pt ≈ 0.007 mm**，故 **1e-6 对 e/f 不可执行**。放宽必须配两条硬断言补偿：`srcOrigin` 置零 ⇒ `e/f` 必须变化；`ctm` 作用在 `(ox,oy)` 的点必须落在该 cell 矩形内 |
+| 负零 | `-0.0` 按**数值相等**比，不许因符号报红 | 基准里 `-0.0` 出现 4 次（`G08`），而 JVM `Math.cos(π/2)` 给 `+6.12e-17` → r6 后是 `+0.0`，逐字节比必假红 |
 
 参考值（`margin = 4mm`、`gutter = 0`、A4）：
 
@@ -681,6 +684,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 ---
 
+
 ## 11. Kotlin 侧的强制断言（S2 起，`:core` 单测）
 
 1. `I1`：`sheet.widthPt/heightPt` 与纸张常量严格相等（1e-9）。
@@ -696,8 +700,11 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 8. `G6`：三版 `minScale` 互不相同，且每版每 placement 的 `scale ≤ min(cellW/ew, cellH/eh)`、`fitsInCell == true`。
 9. `G11`：`oneToOne == true`、`warnings` 非空、且不存在 `scale ≠ 1.0` 的 placement（与 `verify.sh` 的 `one_to_one_case` 同一条）。
 
-比数值不比像素：**数值比对容差 1e-6**（基准 JSON 本身只有 6 位小数）；
-slot ↔ 几何一致性用 **1e-5**（`rect_slot_formula`，因 `x` 要累加 `cols` 次，见 §2.1 的容差表）。
+比数值不比像素：**容差是分层的，不是统一 1e-6**（见 §2.1 容差分工表）——
+`scale` / `ctm[0..3]` 用 **1e-6**，`rect` / `src*` 用 **5e-6**，slot ↔ 几何一致性用 **1e-5**
+（`rect_slot_formula`，因 `x` 要累加 `cols` 次），**`ctm[4]/ctm[5]` 用 1e-4**
+（基准 round-trip 实测偏差 2.07e-4 pt；须配 §2.1 那条「`srcOrigin` 置零 ⇒ e/f 必须变化」硬断言）。
+另：`-0.0` 按数值相等比，不因符号报红。
 
 ---
 

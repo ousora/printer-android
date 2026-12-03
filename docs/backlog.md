@@ -76,3 +76,12 @@
 
 **待确认（不阻塞）**：Q12 已关闭（文件用共享目录 copy 到手机，不做 App 内传输）；
 EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
+
+## S1 遗留 → S2 开工前处理（verify r2 登记，2026-12-04）
+
+| # | 事项 | 出处 | 归属 |
+|---|---|---|---|
+| 1 | `output_given` 手工嗅探 argv 有低危误报：文件名以 `-o` 开头且写在 `--golden` 之前会误判"给了 -o"（fail-loud，不产生半截基准）。改 `ap.parse_known_args()` 或只检查 `--golden` 之前的 token | `nup.py:678`；`tmp/vr3/` 探针 2 | S2 |
+| 2 | `--label slot` 打印 `slot {i+1}`（枚举序号），与 `--golden` 导出的物理格号 `r*cols+c` 不一致 | r1 裁定遗留 | S3（UI 前统一） |
+| 3 | `:cli:compileKotlin` 现为 `NO-SOURCE`（`cli/` 无源码），判据只要求该行存在；`:cli` 真写代码后自然变真执行 | verify r2 §4 | S2（无需动作） |
+| 4 | 规格效力类型表（`锁基准语义` / `锁引擎行为` / `锁基准未被编辑`）是 S2 Kotlin 单测的复用依据，照表实现，不许照抄"已机械执行"这句笼统话 | brief §6.1；layout-spec §6-I6/§9.5-3 | S2 |

@@ -18,7 +18,7 @@
 | C6 | **配额/可用性失败时报告，不换模型** | 脚本遇到 child `ok:false` 立即返回，不自动降级重试 |
 | C7 | **不许自作主张派 subagent**：只有本工作流被显式启动时才派 | 启动权在主会话；child 一律不带 `subagent` 工具 |
 | C8 | **试纸预算**：subagent 不得自行送打真机；需打印时先 `contact_supervisor` 请示 | brief 模板第 6 节 + `docs/paper-budget.md` 台账 |
-| C9 | **上下文预算**：宿主自己也是 `qwen3.8-flash`（token plan lite，200k，超限易 429）→ 压缩由**扩展自动触发**，人工 `/compact` 只是可选兜底，**绝不因此打断 sprint** | `.pi/extensions/orchestrator-compact.ts`（45% 或单轮 +24k 自动压）+ `.pi/settings.json` 的 `reserveTokens` 兜底。详见 §10 |
+| C9 | **上下文预算**：宿主自己也是 `qwen3.8-flash`（token plan lite，256k，超限易 429）→ 压缩由**扩展自动触发**，人工 `/compact` 只是可选兜底，**绝不因此打断 sprint** | `.pi/extensions/orchestrator-compact.ts`（45% 或单轮 +24k 自动压）+ `.pi/settings.json` 的 `reserveTokens` 兜底。详见 §10 |
 | C9b | **无人值守优先**：流程里不许存在"等用户按键"的步骤；子代理要决策时问主会话，**主会话按 §11 的授权表当场自己定**并记进 `docs/decisions.md` | brief 用**预授权**（§11）而非中途请示；只有物理/不可逆且超预算的动作才降级为"跳过并记录" |
 | C10 | 报告只走**文件指针**：child 一律 `outputMode:"file-only"`，宿主用 `rg -n`/`head` 定位，不把长报告读进上下文 | 已内置于 stage.js / sprint.js；§10 有读取约束 |
 
@@ -241,18 +241,22 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 ## 10. 上下文预算（C9/C10）：自动，不打断
 
 **问题不是子代理，是宿主自己。** 编排会话就跑在 `qwen-token-plan-individual-cn/qwen3.8-flash`，
-token plan 上下文 **200k**，逼近上限时 provider 直接 **429**（不是干净的 overflow 恢复）。
+token plan 上下文 **256k**，逼近上限时 provider 容易 **429**（不是干净的 overflow 恢复）。
 子代理是 fresh 上下文、独立额度，不占宿主的窗口；但每段结果的分析都落在宿主历史里。
 
 ### 三道自动闸（无需人工，sprint 不停）
 
 | 闸 | 位置 | 作用 |
 |---|---|---|
-| **A. 扩展自动压缩** | `.pi/extensions/orchestrator-compact.ts` | `turn_end` 检查占用：**≥45%（≈90k）** 或 **较上次压缩新增 ≥24k** → 自动 `ctx.compact()`；冷却 12k 防压完立刻再压；摘要指令固定为"保 sprint 状态/blocker/决策/纸张/提交号，丢报告原文" |
-| **B. pi 内置阈值压缩** | `.pi/settings.json` → `compaction.modelOverrides["qwen-token-plan-individual-cn/qwen3.8-flash"].reserveTokens = 80000` | 免费上下文跌破 80k（即用到 120k / 60%）时 pi 自己压——即使扩展没命中，也不会冲到 200k |
+| **A. 扩展自动压缩（主闸）** | `.pi/extensions/orchestrator-compact.ts` | `turn_end` 检查：**占用 ≥ 计划上限的 88%（≈225k）** 或 **较上次压缩新增 ≥60k** → 自动 `ctx.compact()`；20k 冷却防空转。判定用的是 **`PLAN_TOKEN_LIMIT = 256000`**，不信目录申报值 |
+| **B. pi 内置阈值压缩（兜底）** | `.pi/settings.json` → `compaction.modelOverrides[...].reserveTokens = 30000` | 公式是 `tokens > contextWindow − reserveTokens`，而该模型**申报** `contextWindow = 1,000,000` → 这条要精确生效得先把真实 256k 写进 `~/.pi/agent/models.json`（未写，见 `docs/decisions.md`）；没写时它是远处的保险丝，主闸仍是 A |
+| **A'. provider 真溢出** | pi 自身 | 真撞超限 429/overflow 时 pi 会**压缩后重试一次**——所以阈值可以贴着上限放，不必提前留大额空 |
 | **C. 输出纪律** | 脚本内建（C10） | child 一律 `outputMode:"file-only"`，返回体只有 verdict/blockers/指针；宿主用 `rg -n` 定位再读局部行区间，不整份 cat |
 
-所以 `stage.js` 返回体里的 `compact` 字段**只是信息提示**，不是要你按键；
+**阈值为什么放这么高**：256k 不是硬失败线（超了还能靠 overflow 恢复救回来），
+提前卡在 90k/120k 只是白白把可用上下文砍掉一半，还多烧摘要请求。默认 90k 是错的，已改成贴上限。
+
+所以 `stage.js` 返回体里的 `context` 字段**只是信息提示**，不是要你按键；
 `/compact-now`（扩展提供的命令）和 `/compact` 是**可选兜底**，不出现就等于流程卡住。
 
 ### 状态靠文件，不靠记忆
@@ -269,8 +273,16 @@ token plan 上下文 **200k**，逼近上限时 provider 直接 **429**（不是
 
 ### 为什么不做成"每段都压"
 
-压缩自身要发一次摘要请求（同一个 200k 云端模型）。六段全压 = 六次额外请求，
-既慢又自己制造限流。所以按**增量+占用**触发：通常一个 sprint 压 1–2 次。
+压缩自身要发一次摘要请求（同一个云端模型，输入≈当前全部上下文）。六段全压 = 六次额外请求，
+既慢又自己制造限流。所以按**贴上限 + 增量**触发：一个 sprint 通常压 0–1 次。
+
+### 申报窗口是 1M，真实是 256k（踩过的坑）
+
+`models-store.json` 里 `qwen3.8-flash` 的 `contextWindow` = **1,000,000**，
+而 token plan 实际给 **~256k**。任何按 `contextWindow` **百分比**算的闸门都会静默失效
+（45% × 1M = 450k，早过了 256k 还不触发）。所以扩展里一律
+`window = min(申报值, PLAN_TOKEN_LIMIT)`。要根治就在 `~/.pi/agent/models.json` 写
+`modelOverrides` 把真实窗口声明成 256000——那会改到全局模型配置，属 §11 的 D 级，留给人决定。
 
 ---
 

@@ -3,22 +3,24 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 /**
  * 编排会话的自动压缩（见 docs/workflow.md §10 C9）
  *
- * 背景：宿主自己跑在 qwen-token-plan-individual-cn/qwen3.8-flash，上下文 200k，
- * 逼近上限时 provider 直接 429（不是干净的 overflow 恢复）。而 /compact 是用户命令 ——
- * 人不不在键盘前都不该影响 sprint 能否继续，所以这里自动触发，不需要人工。
+ * 背景：宿主跑在 qwen-token-plan-individual-cn/qwen3.8-flash。目录里该模型的
+ * contextWindow 写的是 **1,000,000**，但 token plan 实际只给 ~256k，超限报 429。
+ * 所以这里按 **计划的真实上限 256k** 判定，不信目录值（见 PLAN_TOKEN_LIMIT）。
  *
- * 触发线（先过冷却闸，再看任一条件命中）：
- *   冷却：距上次压缩后的基线至少新增 MIN_GAP_TOKENS（防"压完立刻再压"的空转）
- *   A) 绝对占用：tokens / contextWindow >= COMPACT_AT_PERCENT
- *   B) 单轮增量：距基线新增 >= COMPACT_ON_GROWTH_TOKENS（子代理结果正在快速灌进来）
+ * 策略（用户 2026-12-03 指示）：**贴着上限压，不要提前卡小额度**——
+ * 超过 256k 也不是必死，pi 有 overflow 恢复（压缩后重试一次），所以留一点余量即可。
  *
- * 不是每段都压：压缩自身要发一次摘要请求，六段全压等于自己制造限流。
- * 兜底还有 .pi/settings.json 的 compaction.reserveTokens（pi 内置阈值压缩）。
+ * 触发线（先过冷却闸，再看任一命中）：
+ *   冷却：距上次压缩基线新增 < MIN_GAP_TOKENS 就不压（防空转）
+ *   A) 占用：tokens >= effectiveWindow * COMPACT_AT_PERCENT（256k × 0.88 ≈ 225k）
+ *   B) 增量：距基线新增 >= COMPACT_ON_GROWTH_TOKENS（一段大结果灌进来）
+ * 兜底：pi 内置阈值压缩（.pi/settings.json 的 compaction.reserveTokens）
  */
 
-const COMPACT_AT_PERCENT = 0.45; // 200k 窗口 ≈ 90k 起压，留一半余量给后续几段
-const COMPACT_ON_GROWTH_TOKENS = 24_000; // 一段 subagent 结果的常见量级
-const MIN_GAP_TOKENS = 12_000; // 冷却：新增不足这个数就不再压
+const PLAN_TOKEN_LIMIT = 256_000; // token plan 的真实上下文上限（目录里那个 1M 是假的，2026-12-03 用户订正为 256k）
+const COMPACT_AT_PERCENT = 0.88; // ≈176k 起压，留 ~24k 余量给请求本身
+const COMPACT_ON_GROWTH_TOKENS = 60_000; // 单段结果常见量级
+const MIN_GAP_TOKENS = 20_000; // 冷却
 
 const INSTRUCTIONS = [
 	"这是 NetworkPrint sprint 编排会话的例行压缩（docs/workflow.md §10）。",
@@ -31,7 +33,7 @@ const INSTRUCTIONS = [
 
 export default function (pi: ExtensionAPI) {
 	let lowWater: number | null = null; // 上次压缩后的上下文基线
-	let pendingBaseline = false; // 压缩刚结束，等第一个已知 usage 来设基线
+	let pendingBaseline = false; // 压缩刚结束，等第一个已知 usage 设基线
 	let inFlight = false;
 
 	const compact = (ctx: ExtensionContext, why: string) => {
@@ -48,6 +50,8 @@ export default function (pi: ExtensionAPI) {
 			},
 			onError: (error) => {
 				inFlight = false;
+				pendingBaseline = true;
+				lowWater = null;
 				if (ctx.hasUI) ctx.ui.notify(`自动压缩失败：${error.message}`, "warning");
 			}
 		});
@@ -57,22 +61,22 @@ export default function (pi: ExtensionAPI) {
 		if (inFlight) return;
 		const usage = ctx.getContextUsage();
 		const tokens = usage?.tokens ?? null;
-		if (tokens === null || !usage?.contextWindow) return; // 数值未知就不动
+		if (tokens === null) return; // 数值未知就不动
+
+		// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
+		const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
 
 		if (pendingBaseline) {
 			pendingBaseline = false;
 			lowWater = tokens;
 			return;
 		}
-
-		const growth = lowWater === null ? tokens : tokens - lowWater;
 		if (lowWater === null) lowWater = tokens;
-
+		const growth = tokens - lowWater;
 		if (growth < MIN_GAP_TOKENS) return; // 冷却
 
-		const percent = tokens / usage.contextWindow;
-		if (percent >= COMPACT_AT_PERCENT) {
-			compact(ctx, `占用 ${(percent * 100).toFixed(0)}%（${tokens}/${usage.contextWindow}）`);
+		if (tokens >= window * COMPACT_AT_PERCENT) {
+			compact(ctx, `占用 ${((tokens / window) * 100).toFixed(0)}%（${tokens}/${window}，计划上限）`);
 			return;
 		}
 		if (growth >= COMPACT_ON_GROWTH_TOKENS) {
@@ -80,7 +84,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	// 手动入口（可选，不依赖它）：需要立刻清场时 /compact-now
+	// 可选手动入口，不需要它流程也能自走
 	pi.registerCommand("compact-now", {
 		description: "立刻压缩编排会话上下文（保留 sprint 状态与决策，丢弃子代理报告原文）",
 		handler: async (args, ctx) => {

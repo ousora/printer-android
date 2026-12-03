@@ -1,7 +1,8 @@
 // NetworkPrint 单段执行器 —— 上下文预算模式，见 docs/workflow.md §10（C9/C10）
-// 为什么需要它：宿主自己也跑在 qwen-token-plan（qwen3.8-flash，200k），
+// 用途：断点续跑与高风险段隔离（不是用来停下来等按键）。宿主自己也在
+// qwen-token-plan（qwen3.8-flash，真实上限 256k，目录申报 1M），
 // 一次 sprint 的六段如果连跑，六份结果全落在宿主上下文里 → 容易 429。
-// 所以默认**一段一次启动**：每段只唤醒宿主一次，宿主读完结论后请你手动 /compact，再启下一段。
+// 上下文由 .pi/extensions/orchestrator-compact.ts 自动压缩；默认整段跑用 ./sprint.js。
 //
 // 用法（stage 顺序：recon → impl → verify → review → fix? → retro）：
 //   subagent({ workflow: "./workflows/stage.js",
@@ -24,7 +25,7 @@ const rep = function (name) {
 const COMMON = [
   "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint + "，brief：" + brief,
   "先读 docs/workflow.md（执行协议）与 brief 全文，再动手；只看与本轮 relevant 的文档小节。",
-  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文只有 200k（自动压缩见 §10）。",
+  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文真实上限 256k（自动压缩见 §10）。",
   "需要拍板时用 contact_supervisor({reason:'need_decision'})：主会话按 docs/workflow.md §11 授权表当场答复并记 docs/decisions.md，**不要停等用户输入**。",
   "不得派 subagent。"
 ].join("\n");

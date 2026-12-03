@@ -1,6 +1,8 @@
 // NetworkPrint sprint runner（整段跑）—— 见 docs/workflow.md
-// ⚠ 默认请用 ./workflows/stage.js 逐段跑（C9 上下文预算：宿主自己也在 200k token plan 里，
-//   六段结果连落进宿主上下文容易 429）。本脚本适合 sprint 很短、或上下文余量充足时用。
+// **默认模式**（docs/workflow.md §4.1）：一次启动跑完六段，宿主只被唤醒一次，
+// 全程无人值守——上下文由 .pi/extensions/orchestrator-compact.ts 自动压（真实上限 256k），
+// 需要拍板时 child 走 contact_supervisor，主会话按 §11 授权表当场答复。
+// 续跑/单段隔离才用 ./workflows/stage.js。
 // 用法：
 //   subagent({ workflow: "./workflows/sprint.js",
 //              args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md" },

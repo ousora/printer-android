@@ -1,13 +1,14 @@
 {
   "compaction": {
     "enabled": true,
-    "reserveTokens": 60000,
-    "keepRecentTokens": 12000,
+    "reserveTokens": 30000,
+    "keepRecentTokens": 20000,
     "modelOverrides": {
       "qwen-token-plan-individual-cn/qwen3.8-flash": {
-        "reserveTokens": 80000,
-        "keepRecentTokens": 12000
+        "reserveTokens": 30000,
+        "keepRecentTokens": 20000
       }
     }
-  }
+  },
+  "_comment": "见 docs/workflow.md §10：reserveTokens 按【模型申报窗口】算，qwen3.8-flash 申报 1M、token plan 真实 256k。这条要精确生效需把 256000 写进全局 ~/.pi/agent/models.json（未写，属 §11 D 级）；主闸是 .pi/extensions/orchestrator-compact.ts，按 256k 判定，88% ≈ 225k 起压。"
 }

@@ -11,4 +11,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // docs/workflow.md §9.y「构建缓存假绿」：默认情况下第二次跑同一个 test 任务会变
+    // UP-TO-DATE，报告里的「绿」其实来自上一轮的产物而不是本次执行。关掉 up-to-date
+    // 判定，`:core:test` 每次都被真执行（tools/verify.sh 另外传 --rerun-tasks 双保险）。
+    outputs.upToDateWhen { false }
 }

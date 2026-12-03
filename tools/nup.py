@@ -580,6 +580,8 @@ def golden_argv(args) -> list:
         argv += ["--reverse"]
     if args.trim:
         argv += ["--trim"]
+    if args.trim_inset != 1.0:      # 与 main() 的 `--trim-inset` 默认值对齐（非默认值时必须回放）
+        argv += ["--trim-inset", f"{args.trim_inset:g}"]
     if args.one_to_one:
         argv += ["--one-to-one"]
     if args.allow_upscale:
@@ -670,6 +672,12 @@ def main() -> None:
     ap.add_argument("--golden", default=None, metavar="OUT.json",
                     help="导出黄金基准 JSON（layout-spec §9）；不写 PDF、不改版面语义")
     args = ap.parse_args()
+    # `-o` 的 default 仍是 None：只导出基准时可以不给 -o。但用户显式给了 -o 就不许静默丢掉
+    # （review P2-9）：`--golden` + `-o` 同时出现时报错退出，而不是默默忽略 -o。
+    # argparse 不记录“用户是否给过某个选项”，所以这里只能从 argv 本身判断（-o / -ofile / --output=x）。
+    output_given = any(a.startswith("-o") or a.startswith("--output") for a in sys.argv[1:])
+    if args.golden and output_given:
+        ap.error("--golden 与 -o/--output 不能同时给：--golden 只写 --golden 指定的 JSON，不写 PDF（不要再给 -o）")
     if args.golden:
         golden_build(args)
         return

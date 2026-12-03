@@ -123,6 +123,11 @@ data class SourcePage(
      否则**退回 MediaBox**（不裁），不许产出飞出页面的摆放。
 4. `docIndex` 按命令行/选择顺序从 0 递增；`pageIndex` 是**源文件里的 0-based 页号**（不是输出页号）。
 5. `pages` 选择串（`1-5,8,10-`）**只在单文件时生效**（多文件时按文件顺序连排，FR-105）。
+6. **没有可用页面 = 输入错误**：选空、文件无页、`--pages` 越界等情形必须**报错退出，绝不产出空白 PDF**
+   （原型：`nup.py: build()` / `golden_build()` 的 `SystemExit("没有可用页面")`）。失败路径的 code 由 S2 在 §7.2 表里登记。
+7. **加密 PDF 不支持**（`requirements.md` FR-106 = C）：读到加密输入就失败并说明原因，不许静默产出几何错的摆放。
+8. **纸张上限存在**：目标机 LJ2268W 的 media-supported 与自定义上限（原型 `PRINTER_MAX = 216×355.6mm`，`requirements.md` §3.2）
+   是输入约束的边界；**具体校验规则（拒还是提示、按纸名还是按 pt）归 S2 定**，本规格只声明“上限存在、必须被校验”。
 
 ---
 
@@ -175,8 +180,15 @@ y = sheetH − margin − (⌊slot / cols⌋ + 1) · cellH      // 第 0 行在�
 ```
 
 **这条公式本身是判据**：`verify.sh` 的 `rect_slot_formula` 对每个 `cell` 与每个 `placement.cell`
-都重算上面两式（容差 `1e-5`，见 §11），并要求 `cells[k].slot == k`、`placement.cell.slot == placement.slot`。
+都重算上面两式（要求 `cells[k].slot == k`、`placement.cell.slot == placement.slot`），容差 **`1e-5`**；
 它防的是“`slot` 与 `x/y` 各自错、但互相自洽”——只有 `order_case` 是不够的。
+
+**两个容差各管一件事，别混**（review P2-4）：
+
+| 容差 | 用在哪 | 为什么是这个值 |
+|---|---|---|
+| `1e-5` | `rect_slot_formula`（`verify.sh` 的 `TOL`）的 **slot ↔ 几何一致性**：重算 `cellW/cellH/x/y` | 基准里的坐标只量化到 6 位小数（`r6`，单值误差 ≤ `5e-7`），而 `x` 要按 `slot % cols` 累加 `cols` 次 `(cellW + gutter)`，误差会凑起来；给 1e-5 是为了不把“量化 + 累加”本身报成 bug |
+| `1e-6` | §8 / §11 的 **数值比对**：Kotlin 产出的 `scale` / 坐标与基准 JSON 里的值 | 基准本身只有 6 位小数，再细就没有可比精度 |
 
 参考值（`margin = 4mm`、`gutter = 0`、A4）：
 
@@ -199,7 +211,10 @@ y = sheetH − margin − (⌊slot / cols⌋ + 1) · cellH      // 第 0 行在�
 - **末版不回填、不重排**（I6）：不许把后面的页提前来填满末版，也不许为"更好看"改变页序。
 - **每组独立求解**（见 §3.5）：不同组之间不共享缩放比例。
 - `oneToOne = true` 时分组改成**贪心装填**：从空 buf 开始，逐个试"加上这页还能 1:1 塞下吗"，
-  不能则封箱、以该页开新箱（对应 `nup.py: build()` 的 one-to-one 分支）。
+  不能则封箱、以该页开新箱。
+  实现入口是 `nup.py: plan_groups()`（不是 `build()` 里的片段；`build()` 与 `golden_build()` 共用它）。
+  它的 `warnings=` 参数就是两条路径的分岔：`warnings=None`（CLI）单页也塞不下时**抛 `SystemExit`**；
+  `warnings=list`（仅 `--golden`）**不抛**，让该页独占一组、由 `solve_sheet_for_golden()` 记 warning（§9.5）。
 
 ---
 
@@ -280,7 +295,7 @@ def solve_sheet(group, up, paper, margin, gutter, order, allowRotate,
 
 ### 3.5 一版一组：每版独立求解（**已裁定，G6 的判据**）
 
-`nup.py` 的 `build()` 先按 §2.2 切片，再**对每组单独调用** `solve_sheet`。
+`nup.py` 的 `build()` / `golden_build()` 先调 `plan_groups()` 按 §2.2 切片，再**对每组单独调用** `solve_sheet`。
 因此同一个任务里不同版的缩放可以不同（实测混排任务三版 = 48.1% / 34.0% / 42.7%，见 G6）。
 
 - **这是基准描述的行为**：Kotlin 端必须同样"逐版独立求解"，不许把整任务统一成一个比例。
@@ -392,11 +407,20 @@ rotCw = (page.rotate + extra) % 360          // extra 来自 §3.2 的 extras
 ### I6 页序映射与末版
 
 `slot = f(indexInGroup, cols, rows, order) = r·cols + c`（§2.1 的**物理格号**）。**末版不回填、不重排**。
-断言（S1 已由 `verify.sh` 机械执行；S2 在 `:core` 单测里重做同一套，不许重新发明）：
 
-- `order_case`：按格号升序读 `placements[].pageIndex`，G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`，且两者必须不同；
+**读取序列只有一种拼法**（S2 照这句写，别自己发明；review P1-3）：
+**每版内**按 `slot` 升序读 `placements[].pageIndex`，**版间**按 `sheetIndex` 升序拼接，`pageIndex` 是 **0-based**。
+
+反例（这就是那个坑）：G1 是 `--up 2` 的两版（每版 `2×1` 横，格号各自是 0/1）。若把两版**混在一起**按 `slot` 排（稳定排序），
+得到的是 `[0,2,1,3]` —— 恰好与 G2 的正确值同名：两条断言互相抵消，`order_case` 看起来还在跑、其实已经测不到 `order`。
+正确值 `[0,1,2,3]` 只能由“每版内排序、再按版拼接”得到（`verify.sh: slot_page_seq()` 就是这么写的）。
+
+断言（S1 已由 `verify.sh` 机械执行：`order_case` / `rect_slot_formula` / `last_sheet_no_backfill`；
+S2 在 `:core` 单测里重做同一套，不许重新发明）：
+
+- `order_case`：每版内按格号升序读 `placements[].pageIndex`、再按 `sheetIndex` 拼接 → G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`，且两者必须不同；
 - `rect_slot_formula`：每个 `cells[k]` 与每个 `placement.cell` 的 `(x, y, w, h)` 满足 §2.1 的格号公式；
-- G3 的第二版只有 1 个 placement、其 `slot == 0`、`pageIndex == 4`（0-based），其余格子为空（不许从别的版借页）。
+- `last_sheet_no_backfill`（G3）：第二版**只有 1 个** placement、其 `slot == 0`、`pageIndex == 4`（0-based），其余 3 格为空；各版 `pageIndex` 互不相交、并集 = `0..4`（不许从别的版借页、不许回填）。
 
 ### I7 4/6 页版在 `orientation = AUTO` 时自动切横向纸
 
@@ -428,8 +452,11 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
   "severity": "warning",
   "docIndex": 0, "pageIndex": 0,
   "srcLabel": "a4test.pdf p1",
-  "message": "1:1 放不下：a4test.pdf p1 210.0x297.6mm（格 144.5x202.0mm），未缩放" }
+  "message": "1:1 放不下：a4test.pdf p1 209.9x297.0mm（格 144.5x202.0mm），未缩放" }
 ```
+
+（文案里的 `209.9x297.0mm` 就是 `tests/golden/G11.json` 里的实测值：`a4test.pdf` 裁白边后的墨迹盒 +
+`trimInset = 1mm`，不是 A4 名义尺寸 `210.0x297.0`。新写文案时以基准 JSON 为准，不要拿纸名凑数。）
 
 | code | 触发条件 | UI 含义 |
 |---|---|---|
@@ -472,6 +499,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 - 断言重点：I6 末版行为
 - 实测期望：2 版；版1 `2×2 纵` 摆放 4/4、版2 `2×2 纵` 摆放 **1/4**，`scale` 两版都是 `0.481`；
   版2 唯一 placement 的 `slot = 0`、`pageIndex = 4`
+  → `verify.sh` 的 `last_sheet_no_backfill` 判据就是这三件事（末版恰好 1 个 placement、其余 3 格空、各版 `pageIndex` 无交集且并集 = `0..4`）
 
 ### G4 — 16:9 幻灯片 960×540，4 页版（I7 + I4）
 
@@ -526,6 +554,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 - 输入：`tmp/a4test.pdf --up 2 --one-to-one`（走 `--golden` 专用告警分支，§9.5）
 - 断言重点（裁定形式）：`oneToOne = true` + `warnings` 非空 + **不存在 `scale ≠ 1.0` 的 placement**
+  （即 `verify.sh` 的 `one_to_one_case`）
 - 实测期望（基准内容）：1 版（借 §9.5 的 relaxed 版面：`2×1 横`，cell `409.606×572.599` pt），
   1 个 placement `scale = 1.0` 且 `fitsInCell = false`，1 条 `one-to-one-does-not-fit`
 - **CLI 现状**：同一命令不带 `--golden` 时 `nup.py` 抛 `SystemExit`（exit=1、无产物）。见 §7.1 事实说明。
@@ -601,7 +630,11 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    然后把该版所有 placement 的 `scale` 强制回 **1.0** 并按 §4 重算 `ctm/rect`，
    对每页追加一条 `one-to-one-does-not-fit`。
    —— 这就是"警告而不是静默缩放"的目标行为；`fitsInCell` 会是 `false`，基准如实记录。
-3. `verify.sh` 对 G11 的判据：`oneToOne == true`、`warnings` 非空、所有 `scale == 1.0`。
+3. `verify.sh` 对 G11 的判据（`one_to_one_case`）：`oneToOne == true`、`warnings` 非空、
+   且**不存在 `scale ≠ 1.0` 的 placement**（每条 warning 还必须带 §7.2 的字段）。
+4. `--golden` 与 `-o/--output` **互斥**：两者同时出现时 `argparse` 报错退出（exit 2）。
+   `-o` 的默认值仍是 `None`（只导出基准时可省略），但用户显式给了 `-o` 就不许静默丢掉（review P2-9）。
+   导出侧同理：`argv` 回放只写非默认的 flag（包括 `--trim-inset`），所以拿 JSON 里的 `argv` 重跑就能重现该 JSON。
 
 ### 9.6 确定性要求（`golden_deterministic` 判据）
 
@@ -619,7 +652,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 |---|---|---|
 | §1 输入模型 | `load_sources()` / `SrcPage` | `SourcePage`（墨迹盒由 `:pdfbox`/`:app` 侧测量后传入） |
 | §2.1 slot/格子 | `grid_positions()` / `cell_box()` / `physical_slot()`（导出时把页序序号换成格号） | `LayoutEngine.cellsFor(cols,rows,order,sheet,margin,gutter)` |
-| §2.2 分组 | `build()` 的 `pages[i:i+up]` | `LayoutEngine.plan()` |
+| §2.2 分组 | `plan_groups()`（`nup.py:244`，被 `build()` 与 `golden_build()` 共用）的 `pages[i:i+up]`；`warnings=None` → 1:1 单页塞不下时抛 `SystemExit`（CLI），`warnings=list` → 不抛、该页独占一组并记 warning（`--golden`） | `LayoutEngine.plan(..., warnings: MutableList<Warning>?)` |
 | §3.1 候选枚举 | `layout_options()` | `layoutOptions(up, paper, allowOrientation)` |
 | §3.2/3.3 求解 | `solve_sheet()` 前半 | `solveSheet(...)` |
 | §4 ctm | `place_matrix()` / `transformed_bbox()` | `placeMatrix(rotCw, s, tx, ty)` / `transformedBBox(...)` |
@@ -637,14 +670,15 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 3. `I3`：`allowUpscale = false` ⇒ 所有 `scale ≤ 1.0`；G10 ⇒ `scale == 1.0`。
 4. `I4`：G4 全部 `rotateCw == 0` 且 `landscape == true`。
 5. `I5`：G7 全部 `rotateCw == 90`，且 `ctm` 六元组与 `placeMatrix(90, s, tx, ty)` 一致。
-6. `I6`：按格号升序读 `placements[].pageIndex` —— G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`；
-   每个 `cells[k]` 与 `placement.cell` 的 `(x, y)` 满足 §2.1 的格号公式（`rect_slot_formula`）；
-   G3 末版只有 1 个 placement。
+6. `I6`：**每版内**按格号升序读 `placements[].pageIndex`、**版间**按 `sheetIndex` 升序拼接（§6 I6 的唯一拼法）
+   —— G1 = `[0,1,2,3]`、G2 = `[0,2,1,3]`；每个 `cells[k]` 与 `placement.cell` 的 `(x, y)` 满足 §2.1 的格号公式
+   （`rect_slot_formula`）；G3 末版只有 1 个 placement（`slot = 0`、`pageIndex = 4`）且不从别的版借页。
 7. `I7`：G4/G5 的 `landscape == true`。
 8. `G6`：三版 `minScale` 互不相同，且每版每 placement 的 `scale ≤ min(cellW/ew, cellH/eh)`、`fitsInCell == true`。
-9. `G11`：`warnings` 非空且所有 `scale == 1.0`。
+9. `G11`：`oneToOne == true`、`warnings` 非空、且不存在 `scale ≠ 1.0` 的 placement（与 `verify.sh` 的 `one_to_one_case` 同一条）。
 
-比数值不比像素，容差 **1e-6**（基准 JSON 本身只有 6 位小数）。
+比数值不比像素：**数值比对容差 1e-6**（基准 JSON 本身只有 6 位小数）；
+slot ↔ 几何一致性用 **1e-5**（`rect_slot_formula`，因 `x` 要累加 `cols` 次，见 §2.1 的容差表）。
 
 ---
 
@@ -654,10 +688,27 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    规格完备性由 review 段的 verdict 兜。
 2. `golden_deterministic` 只证明**可重跑一致**，不证明基准**正确**；基准正确性靠
    `requirements.md` §13.1/§15.1 的实测记录 + 本文"实测期望"数值复现。
-3. G1/G2/G3 的 slot 映射在 S1 已有两条机械断言：`order_case`（**直读 `slot`** 的格号→页序序列）与
-   `rect_slot_formula`（slot↔几何一致）。S2 的 `:core` 单测必须重做同一套断言，而不是只比 `scale`。
-4. `gradle_skeleton` 在 JDK 未装时记 `skipped`，S1 结束时"Gradle 骨架能跑"可能仍是未验证项。
-5. `Warning` 的 UI 呈现与 `no-layout` 的产生路径（`Plan` 失败还是异常）留给 S2 决定，本文只定 code/字段。
-6. `rows = 1` 或 `cols = 1` 时 `across` 与 `down` 重合（§2.1），所以任何单行/单列档位都不得用来测页序——
+3. G1/G2/G3 的 slot 映射在 S1 已有三条机械断言：`order_case`（**直读 `slot`** 的格号→页序序列，每版内排序、按版拼接）、
+   `rect_slot_formula`（slot↔几何一致）与 `last_sheet_no_backfill`（末版不回填、不借页）。
+   S2 的 `:core` 单测必须重做同一套断言，而不是只比 `scale`。
+4. `gradle_skeleton` 现在**只验构建配置，不验代码**（review P2-10）：
+   - r2 起它是真跑的：`./gradlew`（wrapper 8.14.2）+ `--rerun-tasks`，日志里有一条不带后缀的
+     `> Task :core:test`（原文写进 detail）。只有 `java` 不在 PATH 时才记 `skipped`；
+     一旦记了 skipped，“骨架能跑”就是**未验证项**，补好环境必须重跑，不许沿用旧结论（workflow §9.y）。
+   - `:cli:compileKotlin` 今天是 `NO-SOURCE`（`:cli` 还没源码，S2 才给）。所以它盖的是
+     插件解析 / 仓库声明 / JDK ≥ 21 / `:core` 测试任务真执行，而不是“两个模块都有代码被验”。
+     S2 给 `:cli` 源码前，不要把这条 gate 读成端到端覆盖。
+5. Gradle 缓存假绿（docs/workflow.md §9.y 第一条）已封但需时时警惕：判据只认日志里
+   **非 UP-TO-DATE / FROM-CACHE / NO-SOURCE / SKIPPED** 的 `> Task :core:test` 行，不看产物时间戳；
+   封法是 `--rerun-tasks` + `core/build.gradle.kts` 的 `outputs.upToDateWhen { false }`。
+   `org.gradle.caching=true` 保留：缓存只能决定 task 能不能被跳过，而 --rerun-tasks 强迫它重执行，
+   所以缓存不再参与“有没有跑”的判定。上一轮（r2）正是因为 `-q` 把 `> Task` 行全吞（日志 0 字节），
+   “绿：1s”没有任何证据——review P1-1 补的就是这个通道。
+6. `Warning` 的 UI 呈现与 `no-layout` 的产生路径（`Plan` 失败还是异常）留给 S2 决定，本文只定 code/字段。
+7. `trim-inactive` 只是**登记**（§7.2）：原型 `nup.py: load_sources()` 的越界保护（`nup.py:157-163`）
+   只是**静默退回 MediaBox**，不发 code，12 个基准全不触发。本 sprint 不改版面行为（brief §3），
+   所以它今天没有判据。S2 在 Kotlin 端发这个 code 时，必须同时给一条能触发它的基准。
+   输入侧同理：0 页与加密输入今天只有 `SystemExit`（§1 第 6/7 条），S1 不实现它们的失败契约。
+8. `rows = 1` 或 `cols = 1` 时 `across` 与 `down` 重合（§2.1），所以任何单行/单列档位都不得用来测页序——
    给 S2 写 Kotlin 的人防“顺手加个 2 页版的 order 变体”：那是一条永远为真的断言。
    `order_case` 里 G1（2×1 横）只作为 G2（2×2 纵 down）的对照组，它自己两种 order 给出同一组格号。

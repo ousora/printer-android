@@ -6,10 +6,15 @@
 # 退出码 0 = 过，非 0 = 不过。skipped 的检查记 ok:true + ok_skipped:true，不算失败。
 #
 # 判据逐字来自 docs/briefs/S1-P0.md §6；g6_per_sheet_solve 来自 docs/decisions.md
-# 2026-12-03 S1-P0 裁定（G6 的判据改为"每版独立求解"）。
+# 2026-12-03 S1-P0 裁定（G6 的判据改为"每版独立求解"）；
+# last_sheet_no_backfill（G03）与 one_to_one_case（G11）来自 2026-12-04 review P1-2 的
+# 主会话裁定（「加判据，不把措辞改软」）：规格 §6 I6 / §9.5-3 声称的这两条判据必须真存在。
 # gradle_skeleton 按 2026-12-03 主会话补裁收紧（不放宽任何一项）：
 #   优先 wrapper（./gradlew）→ 单条命令包 timeout（默认 600s，可用 GRADLE_TIMEOUT 临时改）
 #   → 额外跑 :cli:compileKotlin（:core:test 不碰 :cli，只跑前者等于骨架只验了一半模块）。
+#   2026-12-04 review P1-1 再收紧：必须真跑且必须拿出证据——不静默（去 -q）+ --rerun-tasks
+#   + core 的 outputs.upToDateWhen { false }；rc=0 时日志里必须有一条非 UP-TO-DATE/FROM-CACHE/
+#   NO-SOURCE/SKIPPED 的 `> Task :core:test` 行，原文写进 detail（docs/workflow.md §9.y）。
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
@@ -256,6 +261,75 @@ else:
         check("g6_per_sheet_solve", False,
               f"minScale={mins} 互不相同数={distinct}；问题：{problems or '无'}")
 
+# ---- last_sheet_no_backfill（layout-spec §6 I6 / §8 G3）：末版不回填、不重排、不借页
+doc = docs.get("G03")
+if not doc:
+    check("last_sheet_no_backfill", False, "G03 缺失")
+else:
+    sheets = sorted(doc["sheets"], key=lambda s: s["sheetIndex"])
+    problems = []
+    if len(sheets) != 2:
+        problems.append(f"版数={len(sheets)}（G3 应为 2 版）")
+    if sheets:
+        last = sheets[-1]
+        cells_n = last["cols"] * last["rows"]
+        if len(last["placements"]) != 1:
+            problems.append(f"末版 placement 数={len(last['placements'])}（应恰好 1 个）")
+        for p in last["placements"]:
+            if p["slot"] != 0:
+                problems.append(f"末版 placement 的 slot={p['slot']}（应 0：末版从左上格开始）")
+            if p["pageIndex"] != 4:
+                problems.append(f"末版 placement 的 pageIndex={p['pageIndex']}（应 4，0-based 第 5 页）")
+        occupied = sorted({p["slot"] for p in last["placements"]})
+        if occupied != [0]:
+            problems.append(f"末版占用的格={occupied}（应只占格 0，其余格必须空）")
+        if cells_n != 4:
+            problems.append(f"末版格子数={cells_n}（应 4，以便断言其余 3 格为空）")
+        if len(last["cells"]) != cells_n:
+            problems.append(f"末版 cells 长度={len(last['cells'])} ≠ cols*rows={cells_n}")
+        # 不许从别的版借页：各版 pageIndex 互不相交，且并集正好是 0..4（每页恰好放一次）
+        seq = [p["pageIndex"] for s in sheets for p in s["placements"]]
+        if len(seq) != len(set(seq)):
+            problems.append(f"pageIndex 有重复（借页或重复放置）：{sorted(seq)}")
+        if sorted(seq) != [0, 1, 2, 3, 4]:
+            problems.append(f"全任务 pageIndex 集={sorted(seq)}（应为 0..4 共 5 页）")
+    if problems:
+        check("last_sheet_no_backfill", False, "; ".join(problems))
+    else:
+        check("last_sheet_no_backfill", True,
+              "G03 第二版只有 1 个 placement（slot=0、pageIndex=4 0-based），其余 3 格为空；"
+              "两版 pageIndex 无交集且并集 = 0..4（没从别的版借页、没回填）")
+
+# ---- one_to_one_case（layout-spec §9.5-3 / §11-9，G11）：1:1 放不下不许静默缩放
+doc = docs.get("G11")
+if not doc:
+    check("one_to_one_case", False, "G11 缺失")
+else:
+    problems = []
+    if doc["oneToOne"] is not True:
+        problems.append(f"oneToOne={doc['oneToOne']}（应 true）")
+    warns = doc["warnings"]
+    if not warns:
+        problems.append("warnings 为空（1:1 放不下必须记录，不许静默）")
+    for key in ("code", "severity", "pageIndex", "srcLabel", "message"):
+        if not all(key in w for w in warns):
+            problems.append(f"warning 缺字段 {key}（§7.2 最小契约）")
+    bad = [(s["sheetIndex"], p["slot"], p["scale"])
+           for s in doc["sheets"] for p in s["placements"]
+           if abs(p["scale"] - 1.0) > EPS]
+    if bad:
+        problems.append(f"存在 scale ≠ 1.0 的 placement（静默缩放，违 I3/FR-221）：{bad}")
+    if not doc["sheets"]:
+        problems.append("sheets 为空")
+    if problems:
+        check("one_to_one_case", False, "; ".join(problems))
+    else:
+        scales_ = scales(doc)
+        codes = sorted({w["code"] for w in warns})
+        check("one_to_one_case", True,
+              f"G11 oneToOne=true；warnings={len(warns)} 条 code={codes}；"
+              f"全部 {len(scales_)} 个 placement scale=1.0（无静默缩放）")
+
 # ---- rect_slot_formula（2026-12-03 裁定新增）：slot 与格子几何必须互相锁死，
 #      防止“slot 与 x/y 各自错但互相自洽”。对每个 sheet / 每个 placement：
 #        cellW = (sheetW − 2·margin − (cols−1)·gutter)/cols（cellH 同理）
@@ -349,6 +423,17 @@ fi
 #   - 一次调用同时跑 :core:test 与 :cli:compileKotlin。:core:test 不碰 :cli，
 #     若只跑前者，“骨架能跑”永远只盖住一半模块（decisions.md 2026-12-03：skipped 掩盖了真 bug）。
 #   - 单条命令包 timeout，超时记 failed，不许挂死整个 verify。
+#   - **必须真跑，且必须拿证据**（docs/workflow.md §9.y：“看 task 是否真执行，不看产物是否存在”）：
+#       · 不静默：不用 -q，改用 --console=plain（上一轮用 -q，`> Task` 行全被吞，
+#         tmp/verify_gradle.log 是 0 字节，“绿：1s”本来就没有证据）；
+#       · --rerun-tasks + core/build.gradle.kts 的 `outputs.upToDateWhen { false }` 双保险；
+#       · rc=0 时日志里必须有一条**非 UP-TO-DATE / FROM-CACHE / NO-SOURCE / SKIPPED** 的
+#         `> Task :core:test` 行，并把这行**原文写进 detail**；找不到 = 假绿，记 false。
+#   - gradle.properties 的 org.gradle.caching=true 保留（它是“只用 Gradle + Maven Central”的选型）：
+#     缓存只能决定“task 能不能被跳过”，而本判据读的是**本次运行日志里的 task 执行行**；
+#     --rerun-tasks 让 :core:test 无视 up-to-date 与缓存重新执行，因此缓存不能再决定“有没有跑”。
+#     如果哪天缓存路线变了，日志行一旦出现 UP-TO-DATE / FROM-CACHE / NO-SOURCE / SKIPPED
+#     依旧会被踢回 false（判据不依赖缓存假设）。
 GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-600}   # 秒；wrapper 首次跑会下载 distribution，所以给得宽
 if ! command -v java > /dev/null 2>&1; then
   add_skipped "gradle_skeleton" "skipped: no JDK（java 不在 PATH；brief §6 规定不影响 passed）"
@@ -366,20 +451,40 @@ else
   else
     gradle_tasks=":core:test :cli:compileKotlin"
     started=$SECONDS
-    timeout "$GRADLE_TIMEOUT" "$runner" -q $gradle_tasks > tmp/verify_gradle.log 2>&1
+    timeout "$GRADLE_TIMEOUT" "$runner" --console=plain --rerun-tasks $gradle_tasks > tmp/verify_gradle.log 2>&1
     rc=$?
     spent=$((SECONDS - started))
     jar_note=""
     if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
       jar_note="，wrapper jar $(wc -c < gradle/wrapper/gradle-wrapper.jar) B"
     fi
+    # 证据提取：只算“真执行”的 task 行（被跳过 / 缓存命中 / 无源码均不算执行）
+    all_task_lines=$(grep -E '^> Task ' tmp/verify_gradle.log 2>/dev/null || true)
+    exec_lines=$(printf '%s\n' "$all_task_lines" \
+      | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' || true)
+    core_line=$(printf '%s\n' "$exec_lines" | grep -E '^> Task :core:test( |$)' | head -1)
+    cli_line=$(printf '%s\n' "$all_task_lines" | grep -E '^> Task :cli:compileKotlin' | head -1)
+    task_line_dump=$(printf '%s\n' "$all_task_lines" | tr '\n' ' ')
     case "$rc" in
-      0)   add_check "gradle_skeleton" "true" "$runner（$runner_note） $gradle_tasks 绿：${spent}s（timeout ${GRADLE_TIMEOUT}s${jar_note}）" ;;
+      0)   ;;
       124) add_check "gradle_skeleton" "false" "$runner $gradle_tasks 超 ${GRADLE_TIMEOUT}s 被 timeout 杀掉（exit 124，不挂死整个 verify）；日志尾：$(tail -c 200 tmp/verify_gradle.log | tr '\n' ' ')" ;;
       126) add_check "gradle_skeleton" "false" "$runner 不可执行（timeout exit 126）；日志尾：$(tail -c 200 tmp/verify_gradle.log | tr '\n' ' ')" ;;
       127) add_check "gradle_skeleton" "false" "$runner 找不到（timeout exit 127）；日志尾：$(tail -c 200 tmp/verify_gradle.log | tr '\n' ' ')" ;;
       *)   add_check "gradle_skeleton" "false" "$runner（$runner_note） $gradle_tasks 失败（exit $rc，${spent}s）：$(tail -c 300 tmp/verify_gradle.log | tr '\n' ' ')" ;;
     esac
+    # rc=0 不等于“跑过了”：必须把真执行的 task 行递到 detail（review P1-1）
+    if [ "$rc" -eq 0 ]; then
+      if [ -z "$core_line" ]; then
+        add_check "gradle_skeleton" "false" \
+          "$runner（$runner_note） $gradle_tasks 返回 0 但日志里没有真执行的 :core:test（假绿）：要求一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的 `> Task :core:test`；日志的 task 行：[${task_line_dump}]（--rerun-tasks 已传；core/build.gradle.kts 应带 outputs.upToDateWhen { false }）"
+      elif [ -z "$cli_line" ]; then
+        add_check "gradle_skeleton" "false" \
+          "日志里没有 `> Task :cli:compileKotlin` 行（任务根本没被调度）：[${task_line_dump}]"
+      else
+        add_check "gradle_skeleton" "true" \
+          "真跑证据：\"$core_line\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE；--rerun-tasks + outputs.upToDateWhen { false }）；:cli 行 \"$cli_line\"；$runner（$runner_note） $gradle_tasks rc=0，${spent}s（timeout ${GRADLE_TIMEOUT}s${jar_note}，日志 tmp/verify_gradle.log）"
+      fi
+    fi
   fi
 fi
 

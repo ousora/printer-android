@@ -476,13 +476,13 @@ else
     if [ "$rc" -eq 0 ]; then
       if [ -z "$core_line" ]; then
         add_check "gradle_skeleton" "false" \
-          "$runner（$runner_note） $gradle_tasks 返回 0 但日志里没有真执行的 :core:test（假绿）：要求一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的 `> Task :core:test`；日志的 task 行：[${task_line_dump}]（--rerun-tasks 已传；core/build.gradle.kts 应带 outputs.upToDateWhen { false }）"
+          "$runner（$runner_note） $gradle_tasks 返回 0 但日志里没有真执行的 :core:test（假绿）：要求一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的 \`> Task :core:test\`；日志的 task 行：[${task_line_dump}]（--rerun-tasks 已传；core/build.gradle.kts 应带 outputs.upToDateWhen { false }）"
       elif [ -z "$cli_line" ]; then
         add_check "gradle_skeleton" "false" \
-          "日志里没有 `> Task :cli:compileKotlin` 行（任务根本没被调度）：[${task_line_dump}]"
+          "日志里没有 \`> Task :cli:compileKotlin\` 行（任务根本没被调度）：[${task_line_dump}]"
       else
         add_check "gradle_skeleton" "true" \
-          "真跑证据：\"$core_line\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE；--rerun-tasks + outputs.upToDateWhen { false }）；:cli 行 \"$cli_line\"；$runner（$runner_note） $gradle_tasks rc=0，${spent}s（timeout ${GRADLE_TIMEOUT}s${jar_note}，日志 tmp/verify_gradle.log）"
+          "真跑证据：\"$core_line\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE；--rerun-tasks + outputs.upToDateWhen { false }）；缓存不影响判定：org.gradle.caching=true 保留，但 --rerun-tasks 强迫 task 重执行、判据只读日志里的执行行而不是产物时间戳；:cli 行 \"$cli_line\"；$runner（$runner_note） $gradle_tasks rc=0，${spent}s（timeout ${GRADLE_TIMEOUT}s${jar_note}，日志 tmp/verify_gradle.log）"
       fi
     fi
   fi

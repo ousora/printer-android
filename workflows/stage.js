@@ -1,0 +1,229 @@
+// NetworkPrint 单段执行器 —— 上下文预算模式，见 docs/workflow.md §10（C9/C10）
+// 为什么需要它：宿主自己也跑在 qwen-token-plan（qwen3.8-flash，200k），
+// 一次 sprint 的六段如果连跑，六份结果全落在宿主上下文里 → 容易 429。
+// 所以默认**一段一次启动**：每段只唤醒宿主一次，宿主读完结论后请你手动 /compact，再启下一段。
+//
+// 用法（stage 顺序：recon → impl → verify → review → fix? → retro）：
+//   subagent({ workflow: "./workflows/stage.js",
+//              args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md", stage: "recon" },
+//              async: true, options: { timeoutMs: 1500000 } })
+//
+// 仍然只有 1 个 child（C2），模型仍是本地 llama.cpp（C3）。
+
+const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
+
+const sprint = args.sprint;
+const brief = args.brief;
+const stage = args.stage || "recon";
+const round = args.round === undefined ? 0 : args.round;
+const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
+const rep = function (name) {
+  return "tmp/reports/" + sprint + "." + name + ".md";
+};
+
+const COMMON = [
+  "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint + "，brief：" + brief,
+  "先读 docs/workflow.md（执行协议）与 brief 全文，再动手；只看与本轮 relevant 的文档小节。",
+  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文只有 200k。",
+  "不得自行送打打印机（docs/paper-budget.md）；需要真打先 contact_supervisor 请示。",
+  "不得派 subagent。需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。"
+].join("\n");
+
+const RECON = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    blockers: { type: "array", items: { type: "string" } },
+    checklist: { type: "array", items: { type: "string" } },
+    dod_gaps: { type: "array", items: { type: "string" } }
+  },
+  required: ["ok", "blockers", "checklist"],
+  additionalProperties: false
+};
+
+const IMPL = {
+  type: "object",
+  properties: {
+    status: { type: "string", enum: ["done", "blocked"] },
+    files_changed: { type: "array", items: { type: "string" } },
+    self_validation: { type: "string" },
+    notes: { type: "string" }
+  },
+  required: ["status", "files_changed"],
+  additionalProperties: false
+};
+
+const REVIEW = {
+  type: "object",
+  properties: {
+    verdict: { type: "string", enum: ["ok", "ok_with_notes", "block"] },
+    blockers: { type: "array", items: { type: "string" } },
+    notes: { type: "array", items: { type: "string" } },
+    out_of_scope: { type: "array", items: { type: "string" } }
+  },
+  required: ["verdict", "blockers"],
+  additionalProperties: false
+};
+
+const RETRO = {
+  type: "object",
+  properties: {
+    paper_sheets: { type: "number" },
+    doc_updates: { type: "array", items: { type: "string" } },
+    disproved_assumptions: { type: "array", items: { type: "string" } },
+    next_adjustments: { type: "array", items: { type: "string" } }
+  },
+  required: ["doc_updates", "next_adjustments"],
+  additionalProperties: false
+};
+
+emit("stage=" + stage + " round=" + round + "（单 child，本地模型）");
+
+let child = null;
+
+if (stage === "recon") {
+  child = await runs.run(sprint + ".recon", {
+    label: "检查 DoR 并产出执行清单",
+    agent: "scout",
+    model: LOCAL,
+    cwd: args.cwd,
+    output: rep("recon"),
+    outputMode: "file-only",
+    outputSchema: RECON,
+    task: [
+      COMMON,
+      "本轮只做侦察与就绪检查，不实现任何东西。",
+      "1) 按 docs/workflow.md §2 的 Definition of Ready 逐条核对 brief，不满足就写进 blockers（具体到缺哪一节、哪条命令不存在）。",
+      "2) DoR 满足则产出 worker 能照着做的有序 checklist，每条是可验证的动作。",
+      "3) dod_gaps：brief 的验收标准里有哪些目前无法机械判定。",
+      "ok=true 仅当 blockers 为空。"
+    ].join("\n\n")
+  });
+} else if (stage === "impl") {
+  child = await runs.run(sprint + ".impl", {
+    label: "实施 sprint 增量（唯一写者）",
+    agent: "worker",
+    model: LOCAL,
+    cwd: args.cwd,
+    output: rep("impl"),
+    outputMode: "file-only",
+    outputSchema: IMPL,
+    task: [
+      COMMON,
+      "你是本 sprint 的唯一写者，只碰 brief 第 4 节 owned files；其余只读。",
+      "先读侦察结论（执行清单在里面）：" + rep("recon"),
+      "要求：",
+      "1) 按 checklist 顺序实施，每完成一项就自己跑能跑的验证，不要攒到最后。",
+      "2) 遵守 docs/implementation-plan.md §2.2 的 7 条不变式（I2 ctm 含源矩形原点偏移、I3 缩放封顶 100%、I5 /Rotate 手动乘矩阵）。",
+      "3) 不做 brief 范围外的功能、依赖或抽象层。",
+      "4) 判定不了的不要猜，写进 notes 并 status=blocked。",
+      "5) 结束前跑一次 " + verifyCmd + "（尚不存在就在 notes 说明）。"
+    ].join("\n\n")
+  });
+} else if (stage === "verify") {
+  // gate 的 output:"json" 与 outputSchema 互斥，这一步只挂 gate
+  child = await runs.run(sprint + ".verify." + round, {
+    label: "机械验收 gate",
+    agent: "scout",
+    model: LOCAL,
+    cwd: args.cwd,
+    gate: { command: verifyCmd, output: "json" },
+    task: [
+      COMMON,
+      "这一步的成败由 gate 命令 " + verifyCmd + " 的 JSON 决定，你不要替它下结论。",
+      "你只需确认该命令存在且可执行；不存在就如实说（不得伪造 passed）。",
+      "不要修改任何项目文件。最终回复只写 checks 的名字和 passed。"
+    ].join("\n\n")
+  });
+} else if (stage === "review") {
+  child = await runs.run(sprint + ".review." + round, {
+    label: "独立只读评审",
+    agent: "reviewer",
+    model: LOCAL,
+    cwd: args.cwd,
+    output: rep("review." + round),
+    outputMode: "file-only",
+    outputSchema: REVIEW,
+    task: [
+      COMMON,
+      "你是独立评审，只读，fresh 上下文。",
+      "评审对象：brief 第 4 节 owned files 的改动；实施报告 " + rep("impl") + "；用 git diff 看实际改动。",
+      "重点：7 条不变式有无违反；断言是否被放宽/造假（对比期望值改动）；有无超出 brief 的添加；",
+      "边界（末版不满、混合尺寸、/Rotate、加密、0 页、超大页）。",
+      "每条 finding 必须带源码位置或命令证据；没证据的怀疑写进 out_of_scope。",
+      "verdict=block 只用于：具体失败、契约不符、可复现回归、造假。"
+    ].join("\n\n")
+  });
+} else if (stage === "fix") {
+  child = await runs.run(sprint + ".fix." + round, {
+    label: "只修 blocker",
+    agent: "worker",
+    model: LOCAL,
+    cwd: args.cwd,
+    output: rep("fix." + round),
+    outputMode: "file-only",
+    outputSchema: IMPL,
+    task: [
+      COMMON,
+      "只修上一轮的 blocker，不做顺手优化，不动 owned files 之外的文件。",
+      "依据：" + rep("review." + round) + "（评审 blocker 清单）与上一轮 gate 输出。",
+      "若 verify 脚本本身缺失：按 docs/workflow.md §6 契约创建它（S1 的交付物之一），但不得把检查写成恒真来蒙过。",
+      "若某条 blocker 你认为不成立：不要争论也不要改，在 notes 里给源码/命令证据，交主会话分类。",
+      "改完重跑 " + verifyCmd + "。"
+    ].join("\n\n")
+  });
+} else if (stage === "retro") {
+  child = await runs.run(sprint + ".retro", {
+    label: "回填清单与下轮调整",
+    agent: "scout",
+    model: LOCAL,
+    cwd: args.cwd,
+    output: rep("retro"),
+    outputMode: "file-only",
+    outputSchema: RETRO,
+    task: [
+      COMMON,
+      "只读项目文件，产出**待回填清单**（不要自己改 docs/）。",
+      "依据文件：" + rep("impl") + "、" + rep("review." + round) + "、" + rep("recon"),
+      "1) doc_updates：该写进 requirements.md / implementation-plan.md 的具体条目（哪一节、结论是什么）。",
+      "2) disproved_assumptions：本轮被实测或实做否证的假设——这类必须记，否则下轮重猜。",
+      "3) next_adjustments：对下一 sprint 的范围/顺序/风险调整，并核对 DoD 六条逐条给证据。",
+      "4) paper_sheets：本轮实际纸张消耗（没打填 0），并核对 docs/paper-budget.md 是否已记。"
+    ].join("\n\n")
+  });
+} else {
+  return { sprint: sprint, state: "rejected", reason: "未知 stage: " + stage + "（可选 recon/impl/verify/review/fix/retro）" };
+}
+
+if (!child || !child.ok) {
+  return {
+    sprint: sprint, stage: stage, round: round, state: "failed",
+    error: child ? child.error : "child 未启动",
+    hint: "如实上报，不要换模型或改用其它执行方式（workflow.md §5）"
+  };
+}
+
+const out = child.structuredOutput || {};
+let next = "";
+if (stage === "recon") next = out.ok === true ? "impl" : "STOP:先补 DoR（blockers 见报告）";
+if (stage === "impl") next = out.status === "blocked" ? "STOP:worker 报 blocked" : "verify";
+if (stage === "verify") next = out.passed === true ? "review" : "fix";
+if (stage === "review") next = out.verdict === "block" ? "fix" : "retro";
+if (stage === "fix") next = "verify(round " + (round + 1) + ")";
+if (stage === "retro") next = "DONE:提交并回填文档";
+
+return {
+  sprint: sprint,
+  stage: stage,
+  round: round,
+  state: "ok",
+  verdict: out.verdict || out.status || out.passed || (out.ok === true ? "ready" : "blocked"),
+  blockers: out.blockers || [],
+  files_changed: out.files_changed || [],
+  report: child.outputReference || rep(stage),
+  reused: child.reused === true,
+  next: next,
+  compact: "本轮结论已在 report 文件里。请执行：" +
+    "/compact 保留 sprint 状态（" + sprint + " 已过 " + stage + "，next=" + next +
+    "，试纸累计见 docs/paper-budget.md），丢弃本轮 subagent 报告原文与工具输出"
+};

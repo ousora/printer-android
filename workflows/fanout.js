@@ -93,5 +93,10 @@ return {
   lanes: rows,
   next: failed.length > 0
     ? "如实上报失败原因；不要换模型重试，也不要改用其它执行方式（workflow.md §5）"
-    : (blocked.length > 0 ? "把 blockers 交给 sprint 循环的 fix worker，只修 blocker" : "可进 retro")
+    : (blocked.length > 0 ? "把 blockers 交给 fix 段 worker，只修 blocker" : "可进 retro"),
+  // C9：两路结果都落在宿主上下文里，用完即压
+  compact: "并行评审结论已在 lanes 里。请执行：/compact 保留 " + sprint +
+    " 评审结论（state=" + (failed.length > 0 ? "child_failed" : (blocked.length > 0 ? "review_blocked" : "clean")) +
+    "，blocker 条数=" + rows.reduce(function (n, row) { return n + row.blockers.length; }, 0) +
+    "），丢弃两路评审的长文与工具输出"
 };

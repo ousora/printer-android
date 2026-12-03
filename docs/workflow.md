@@ -18,6 +18,8 @@
 | C6 | **配额/可用性失败时报告，不换模型** | 脚本遇到 child `ok:false` 立即返回，不自动降级重试 |
 | C7 | **不许自作主张派 subagent**：只有本工作流被显式启动时才派 | 启动权在主会话；child 一律不带 `subagent` 工具 |
 | C8 | **试纸预算**：subagent 不得自行送打真机；需打印时先 `contact_supervisor` 请示 | brief 模板第 6 节 + `docs/paper-budget.md` 台账 |
+| C9 | **上下文预算**：宿主自己也是 `qwen3.8-flash`（token plan lite，200k，超限易 429）→ 每分析完一段 subagent 结果，必须请你手动 `/compact` 一次再继续 | 默认用 `workflows/stage.js` 逐段启动；`sprint.js` 整段跑仅在上下文宽裕时用。详见 §10 |
+| C10 | 报告只走**文件指针**：child 一律 `outputMode:"file-only"`，宿主用 `rg -n`/`head` 定位，不把长报告读进上下文 | 已内置于 stage.js / sprint.js；§10 有读取约束 |
 
 **开工前置（P0 的第 0 步，人工做一次）**：`git init` + 首次提交。
 理由：managed worktree 隔离、handoff 补丁捕获、以及"这轮改了什么"的可追溯性都要求干净工作树；
@@ -91,8 +93,25 @@ clarify → implement → verify(机械) → review(独立上下文) → fix(≤
 
 ## 4. 怎么启动
 
+### 4.1 逐段模式（**默认**，因 C9）
+
+一段 = 一次异步 subagent 启动 = 一次宿主唤醒。每段结束后宿主**必须停下来请你 `/compact`**：
+
 ```js
-// 单个 sprint（默认，串行，WIP=1）
+// 顺序：recon → impl → verify(round r) → review(round r) → fix(round r)? → retro
+subagent({
+  workflow: "./workflows/stage.js",
+  args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md", stage: "recon", round: 0 },
+  async: true,
+  options: { timeoutMs: 1500000 }   // 25 分钟/段；写者不设 toolBudget 硬上限
+});
+```
+
+stage.js 返回体里直接带 `next`（下一段）和 `compact`（该粘的压缩指令），宿主每轮只处理这两个字段。
+
+### 4.2 整段模式（只在上下文宽裕、或 sprint 很短时用）
+
+```js
 subagent({
   workflow: "./workflows/sprint.js",
   args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md" },
@@ -198,11 +217,51 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 | `docs/briefs/TEMPLATE.md` | brief 七节契约 | 主会话（每 sprint 开前填） |
 | `docs/briefs/S<n>.md` | 单个 sprint 的契约 | 主会话 |
 | `docs/paper-budget.md` | 试纸台账 | 授权打印的人追加 |
-| `workflows/sprint.js` | 六段串行循环（已 validate 通过） | 静态产物 |
+| `workflows/sprint.js` | 六段串行循环（整段跑，已 validate） | 静态产物 |
+| `workflows/stage.js` | **逐段跑（默认）**，一段一 child，带 `next` + `compact` 指令 | 静态产物 |
 | `workflows/fanout.js` | 受限并行（1 本地 + 1 云端，≤2 道） | 静态产物 |
 | `.pi/prompts/sprint.md` | `/sprint` 入口 | 静态产物 |
 | `tools/verify.sh` | **机械验收契约**（S1 交付） | worker |
 | `tests/golden/*.json` | 12 个基准用例（S1 交付） | worker 生成 |
 
-**当前状态**：工作流已搭好并通过 `subagent({action:"validate"})` 语法/agent 名校验；
-**尚未执行任何 sprint**（用户要求先不开工）。启动前需要：`git init` + 首提交、装 JDK21+Gradle（A4）。
+**当前状态**：三个脚本均通过 `subagent({action:"validate"})`；已 `git init` + 首提交 + 推送 Gitea；
+**尚未执行任何 sprint**（用户要求先不开工）。唯一剩余前置：装 JDK21+Gradle（只影响 A4 一项，会记 `skipped`）。
+
+---
+
+## 10. 上下文预算（C9/C10）
+
+**问题不是子代理，是宿主自己。** 当前会话就跑在 `qwen3.8-flash / qwen-token-plan-individual-cn`，
+token plan 上下文 **200k**，超了容易 **429**。子代理是 fresh 上下文、各自独立，不占宿主的额度；
+但**每一段的结果都会落进宿主的对话历史**——六段 sprint 连跑，六份报告 + 六次分析，加上
+我读文件的工具输出，很容易把宿主推到限额。
+
+### 规则
+
+| # | 规则 | 做法 |
+|---|---|---|
+| R1 | **每分析完一段就压缩一次** | 用 `stage.js` 逐段跑；每段返回体的 `compact` 字段就是要粘的命令，**照粘** |
+| R2 | 压缩只留状态，不留原文 | 保留：sprint 号、已过哪几段、各段 verdict、blocker 摘要（每条一行）、试纸数、待回填条目。**丢弃**：child 报告全文、diff、测试日志 |
+| R3 | 报告不进上下文 | child 一律 `outputMode:"file-only"`；需要细节用 `rg -n "关键词" tmp/reports/*.md` 定位后再 `read` 局部行区间，**不要整份 `cat`** |
+| R4 | 状态靠文件，不靠记忆 | 每段结论追加一行到 `tmp/reports/<sprint>.ledger.md`（见下）；压缩后靠 ledger 恢复现场，**不靠宿主回忆** |
+| R5 | 失败不重试刷屏 | child `ok:false` 时只报一次原因，不反复 `status` 轮询（每次轮询都吃上下文） |
+
+### 每段的标准动作（宿主的固定流程）
+
+```
+1. subagent({workflow:"./workflows/stage.js", args:{sprint,brief,stage,round}, async:true})
+2. 唤醒 → 只看返回体：state / verdict / blockers / report / next / compact
+3. 需要细节：rg -n "<blocker 关键词>" tmp/reports/<sprint>.<stage>.md
+4. 追加台账一行：
+   echo "S1-P0 recon r0 ok=ready blockers=0 next=impl" >> tmp/reports/S1-P0.ledger.md
+5. 把返回体的 compact 字段贴给用户 → 等 /compact 完成 → 再启下一段
+```
+
+**ledger 是硬要求**：`/compact` 之后宿主看到的是摘要而不是原文，没有 ledger 就只能靠摘要的模糊记忆
+继续推进——那正是今天 job 5 空白纸的成因模式（跳过中间核验，直接相信"应该没问题"）。
+
+### 为什么不由 agent 自动压缩
+
+`/compact` 是用户命令，agent 无法自己触发（扩展只有 `session_before_compact` 钩子可定制行为）。
+所以流程必须设计成**每段自然停在等你按 `/compact` 的地方**——这也是把"人工闸门"放在
+每段之后而不是每 sprint 之后的原因：一个 sprint 六段，攒到最后一次压缩，中间五段的结果已经把窗口撑爆了。

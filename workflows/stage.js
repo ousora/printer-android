@@ -34,6 +34,13 @@ const COMMON = [
   '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次、白烧一轮）。'
 ].join("\n");
 
+// 主会话补充裁定：逐段模式下我在上一段之后可能又裁了新事，必须能注入，
+// 否则 child 只能看到旧报告（本次就是：G6 断言在 recon 报告成稿之后才被否证）。
+const NOTES = args.notes
+  ? "\n【主会话补充裁定 —— 优先级高于你自己的判断，不要再请示】\n" + String(args.notes)
+  : "";
+const BRIEFING = COMMON + NOTES;
+
 const RECON = {
   type: "object",
   properties: {
@@ -95,7 +102,7 @@ if (stage === "recon") {
     outputMode: "file-only",
     outputSchema: RECON,
     task: [
-      COMMON,
+      BRIEFING,
       "本轮只做侦察与就绪检查，不实现任何东西。",
       "1) 按 docs/workflow.md §2 的 Definition of Ready 逐条核对 brief，不满足就写进 blockers（具体到缺哪一节、哪条命令不存在）。",
       "2) DoR 满足则产出 worker 能照着做的有序 checklist，每条是可验证的动作。",
@@ -112,7 +119,7 @@ if (stage === "recon") {
     outputMode: "file-only",
     outputSchema: IMPL,
     task: [
-      COMMON,
+      BRIEFING,
       "你是本 sprint 的唯一写者，只碰 brief 第 4 节 owned files；其余只读。",
       "先读侦察结论（执行清单在里面）：" + rep("recon"),
       "要求：",
@@ -131,7 +138,7 @@ if (stage === "recon") {
     model: LOCAL,
     gate: { command: verifyCmd, output: "json" },
     task: [
-      COMMON,
+      BRIEFING,
       "这一步的成败由 gate 命令 " + verifyCmd + " 的 JSON 决定，你不要替它下结论。",
       "你只需确认该命令存在且可执行；不存在就如实说（不得伪造 passed）。",
       "不要修改任何项目文件。最终回复只写 checks 的名字和 passed。"
@@ -146,7 +153,7 @@ if (stage === "recon") {
     outputMode: "file-only",
     outputSchema: REVIEW,
     task: [
-      COMMON,
+      BRIEFING,
       "你是独立评审，只读，fresh 上下文。",
       "评审对象：brief 第 4 节 owned files 的改动；实施报告 " + rep("impl") + "；用 git diff 看实际改动。",
       "重点：7 条不变式有无违反；断言是否被放宽/造假（对比期望值改动）；有无超出 brief 的添加；",
@@ -164,7 +171,7 @@ if (stage === "recon") {
     outputMode: "file-only",
     outputSchema: IMPL,
     task: [
-      COMMON,
+      BRIEFING,
       "只修上一轮的 blocker，不做顺手优化，不动 owned files 之外的文件。",
       "依据：" + rep("review." + round) + "（评审 blocker 清单）与上一轮 gate 输出。",
       "若 verify 脚本本身缺失：按 docs/workflow.md §6 契约创建它（S1 的交付物之一），但不得把检查写成恒真来蒙过。",
@@ -181,7 +188,7 @@ if (stage === "recon") {
     outputMode: "file-only",
     outputSchema: RETRO,
     task: [
-      COMMON,
+      BRIEFING,
       "只读项目文件，产出**待回填清单**（不要自己改 docs/）。",
       "依据文件：" + rep("impl") + "、" + rep("review." + round) + "、" + rep("recon"),
       "1) doc_updates：该写进 requirements.md / implementation-plan.md 的具体条目（哪一节、结论是什么）。",

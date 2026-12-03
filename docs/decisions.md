@@ -43,4 +43,6 @@
 | 2026-12-04 | 草案要求 `fixtures_deterministic` 硬编码 fixture 期望哈希 | **改掉**：fixture 权威来自 `fixtures_derivation`（逐字段等于已被 `bdc49f87…` 锚住的基准）+ 两次重跑自一致；再叠一个「从当场产物算出的常量」就是 §9.y 第三条假绿 |
 | 2026-12-04 | `tests/golden/*.json` 的 mtime（01:39）晚于 `tools/verify.sh`（01:37） | 无污染的物证：字节与 `bdc49f87…` 常量一致、与 `tmp/golden.regen/` 逐字节相同；mtime 是 fix r2 期间跑门禁时 `gen_golden` 留下的。预登记免得下一段 review 重复查 |
 | 2026-12-04 | S2-P0 impl 子级跑 4h26m 未死、零产出、无任何 notice：实测**单次模型响应阻塞 4h24m**，其后每轮 2–6 s | 结论：运行级 `timeoutMs` 只在轮次边界协作检查，**抢不动一次挂死的请求**；`httpIdleTimeoutMs` 按无字节流动计时，慢速吐字永不触发。防线改为「产物早落盘 + 宿主派活后主动查一次存在性」，已写 workflow.md §9.z 补遗。本轮不 kill（06:34 起已在产出：报告 1853 字节 + `tests/fixtures/`、`gen_fixtures.sh`、`nupgeom.py`） |
+| 2026-12-04 | S2-P0 impl 负例 ⑥：把候选枚举改成「先横后纵」，12 个基准**全绿** ⇒ 规格 §3.1 的枚举顺序（纵先横后）在这 12 个用例上**端到端不可判定** | 承认并锁住：`kotlin_engine_golden` 增加**枚举序列断言**（对 `up ∈ {2,4,6,9}` 直接断言 `layoutOptions()` 产出的候选序列顺序 = 规格序），效力标为「锁引擎行为（单元断言）」而**非**「锁基准语义」。并明确登记：任何声称「基准已覆盖候选顺序」的说法作废，S2-P1/S3 不得复用该覆盖 |
+| 2026-12-04 | 我在 child 同 worktree 写作期间执行了 `git add -A`，把它的交付物（`tools/gen_fixtures.sh`、`tools/nupgeom.py`、`tests/fixtures/*.json`）扫进了我的文档提交 `85b107a` | 不改写已推送历史（§11 D 级）。规则补进 workflow.md：**child 活跃期间宿主只用显式路径 `git add <file>`**，宁可漏提交也不代提交他人产物 |
 

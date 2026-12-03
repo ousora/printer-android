@@ -383,3 +383,10 @@ S2-P0 impl（`e90b4c24`，本地模型 + thinking high）的事件时间线：
 
 配套可选项：子级 `checkpointBeforeDeadlineMs`（到期限前发一次「停下并汇报已改文件/构建状态」
 的 best-effort steer）——但它同样受第 1 条限制。
+
+### 9.v 宿主提交纪律（2026-12-04 事故）
+
+child 在同一 worktree 活跃时，宿主**禁止 `git add -A` / `git add .`**——只加自己的显式路径。
+实证：`85b107a` 把我的文档提交与 child 尚未提交的交付物（`tools/nupgeom.py`、
+`tools/gen_fixtures.sh`、`tests/fixtures/`）混在一起，历史不可改写（force push 属 §11 D 级）。
+

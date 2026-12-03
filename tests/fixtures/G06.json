@@ -1,0 +1,129 @@
+{
+  "argv": [
+    "tmp/a4doc.pdf",
+    "tmp/slides.pdf",
+    "--up",
+    "4"
+  ],
+  "case": "G06",
+  "derivedFrom": "tests/golden/G06.json",
+  "layoutSpec": {
+    "allowUpscale": false,
+    "gutterMm": 0.0,
+    "marginMm": 4.0,
+    "oneToOne": false,
+    "order": "across",
+    "orientation": "auto",
+    "paper": "a4",
+    "reverse": false,
+    "rotate": "none",
+    "trim": false,
+    "trimInsetMm": 1.0,
+    "up": 4
+  },
+  "ptPerMm": 2.834646,
+  "schema": 1,
+  "sourcePages": [
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 0,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p1",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 1,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p2",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 2,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p3",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 3,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p4",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 4,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p5",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 5,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p6",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 1,
+      "heightPt": 540.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 0,
+      "rotate": 0,
+      "srcLabel": "slides.pdf p1",
+      "widthPt": 960.0
+    },
+    {
+      "docIndex": 1,
+      "heightPt": 540.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 1,
+      "rotate": 0,
+      "srcLabel": "slides.pdf p2",
+      "widthPt": 960.0
+    },
+    {
+      "docIndex": 1,
+      "heightPt": 540.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 2,
+      "rotate": 0,
+      "srcLabel": "slides.pdf p3",
+      "widthPt": 960.0
+    },
+    {
+      "docIndex": 1,
+      "heightPt": 540.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 3,
+      "rotate": 0,
+      "srcLabel": "slides.pdf p4",
+      "widthPt": 960.0
+    }
+  ],
+  "tool": "tools/gen_fixtures.sh"
+}

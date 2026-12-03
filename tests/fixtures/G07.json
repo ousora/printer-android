@@ -1,0 +1,68 @@
+{
+  "argv": [
+    "tmp/rot90.pdf",
+    "--up",
+    "4"
+  ],
+  "case": "G07",
+  "derivedFrom": "tests/golden/G07.json",
+  "layoutSpec": {
+    "allowUpscale": false,
+    "gutterMm": 0.0,
+    "marginMm": 4.0,
+    "oneToOne": false,
+    "order": "across",
+    "orientation": "auto",
+    "paper": "a4",
+    "reverse": false,
+    "rotate": "none",
+    "trim": false,
+    "trimInsetMm": 1.0,
+    "up": 4
+  },
+  "ptPerMm": 2.834646,
+  "schema": 1,
+  "sourcePages": [
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 0,
+      "rotate": 90,
+      "srcLabel": "rot90.pdf p1",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 1,
+      "rotate": 90,
+      "srcLabel": "rot90.pdf p2",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 2,
+      "rotate": 90,
+      "srcLabel": "rot90.pdf p3",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 3,
+      "rotate": 90,
+      "srcLabel": "rot90.pdf p4",
+      "widthPt": 595.0
+    }
+  ],
+  "tool": "tools/gen_fixtures.sh"
+}

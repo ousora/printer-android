@@ -1,0 +1,39 @@
+{
+  "argv": [
+    "tmp/a4test.pdf",
+    "--up",
+    "2",
+    "--one-to-one"
+  ],
+  "case": "G11",
+  "derivedFrom": "tests/golden/G11.json",
+  "layoutSpec": {
+    "allowUpscale": false,
+    "gutterMm": 0.0,
+    "marginMm": 4.0,
+    "oneToOne": true,
+    "order": "across",
+    "orientation": "auto",
+    "paper": "a4",
+    "reverse": false,
+    "rotate": "none",
+    "trim": false,
+    "trimInsetMm": 1.0,
+    "up": 2
+  },
+  "ptPerMm": 2.834646,
+  "schema": 1,
+  "sourcePages": [
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 0,
+      "rotate": 0,
+      "srcLabel": "a4test.pdf p1",
+      "widthPt": 595.0
+    }
+  ],
+  "tool": "tools/gen_fixtures.sh"
+}

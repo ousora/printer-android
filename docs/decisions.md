@@ -42,4 +42,5 @@
 | 2026-12-04 | JUnit 靠本机 Gradle 缓存才能 `--offline` 跑通，门禁可复现性绑在机器上 | **Q3＝语义门禁走无依赖 `main()` runner**；JUnit 降可选层，skipped 合法**仅因为它不是判据载体**（不得推广为主判据可 skipped） |
 | 2026-12-04 | 草案要求 `fixtures_deterministic` 硬编码 fixture 期望哈希 | **改掉**：fixture 权威来自 `fixtures_derivation`（逐字段等于已被 `bdc49f87…` 锚住的基准）+ 两次重跑自一致；再叠一个「从当场产物算出的常量」就是 §9.y 第三条假绿 |
 | 2026-12-04 | `tests/golden/*.json` 的 mtime（01:39）晚于 `tools/verify.sh`（01:37） | 无污染的物证：字节与 `bdc49f87…` 常量一致、与 `tmp/golden.regen/` 逐字节相同；mtime 是 fix r2 期间跑门禁时 `gen_golden` 留下的。预登记免得下一段 review 重复查 |
+| 2026-12-04 | S2-P0 impl 子级跑 4h26m 未死、零产出、无任何 notice：实测**单次模型响应阻塞 4h24m**，其后每轮 2–6 s | 结论：运行级 `timeoutMs` 只在轮次边界协作检查，**抢不动一次挂死的请求**；`httpIdleTimeoutMs` 按无字节流动计时，慢速吐字永不触发。防线改为「产物早落盘 + 宿主派活后主动查一次存在性」，已写 workflow.md §9.z 补遗。本轮不 kill（06:34 起已在产出：报告 1853 字节 + `tests/fixtures/`、`gen_fixtures.sh`、`nupgeom.py`） |
 

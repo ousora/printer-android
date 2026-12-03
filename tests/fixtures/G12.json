@@ -1,0 +1,79 @@
+{
+  "argv": [
+    "tmp/inv.pdf",
+    "tmp/a4test.pdf",
+    "--up",
+    "6"
+  ],
+  "case": "G12",
+  "derivedFrom": "tests/golden/G12.json",
+  "layoutSpec": {
+    "allowUpscale": false,
+    "gutterMm": 0.0,
+    "marginMm": 4.0,
+    "oneToOne": false,
+    "order": "across",
+    "orientation": "auto",
+    "paper": "a4",
+    "reverse": false,
+    "rotate": "none",
+    "trim": false,
+    "trimInsetMm": 1.0,
+    "up": 6
+  },
+  "ptPerMm": 2.834646,
+  "schema": 1,
+  "sourcePages": [
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 0,
+      "rotate": 0,
+      "srcLabel": "inv.pdf p1",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 1,
+      "rotate": 0,
+      "srcLabel": "inv.pdf p2",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 2,
+      "rotate": 0,
+      "srcLabel": "inv.pdf p3",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 3,
+      "rotate": 0,
+      "srcLabel": "inv.pdf p4",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 1,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 0,
+      "rotate": 0,
+      "srcLabel": "a4test.pdf p1",
+      "widthPt": 595.0
+    }
+  ],
+  "tool": "tools/gen_fixtures.sh"
+}

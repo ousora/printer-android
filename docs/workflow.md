@@ -250,7 +250,7 @@ token plan 上下文 **256k**，逼近上限时 provider 容易 **429**（不是
 |---|---|---|
 | **A. 扩展自动压缩（主闸）** | `.pi/extensions/orchestrator-compact.ts` | `turn_end` 检查：**占用 ≥ 计划上限的 88%（≈225k）** 或 **较上次压缩新增 ≥60k** → 自动 `ctx.compact()`；20k 冷却防空转。判定用的是 **`PLAN_TOKEN_LIMIT = 256000`**，不信目录申报值 |
 | **B. pi 内置阈值压缩（兜底）** | `.pi/settings.json` → `compaction.modelOverrides[...].reserveTokens = 30000` | 公式是 `tokens > contextWindow − reserveTokens`，而该模型**申报** `contextWindow = 1,000,000` → 这条要精确生效得先把真实 256k 写进 `~/.pi/agent/models.json`（未写，见 `docs/decisions.md`）；没写时它是远处的保险丝，主闸仍是 A |
-| **A'. provider 真溢出** | pi 自身 | 真撞超限 429/overflow 时 pi 会**压缩后重试一次**——所以阈值可以贴着上限放，不必提前留大额空 |
+| **A2. 保命三条** | `.pi/extensions/orchestrator-compact.ts` | **R1** 子进程（`PI_SUBAGENT_CHILD` / `PI_SUBAGENT_RUNNER_PID` / `PI_SUBAGENT_PARENT_SESSION`）一律不装钩子——项目扩展会被后台 child 一起加载；**R2** 压缩回调里绝不碰 ctx（压缩会替换 session，捕获的 ctx 变 stale，读 `ctx.hasUI` 就抛）；**R3** handler 全包 try/catch，**扩展抛异常 = 整个 pi 进程 exit 1 = 那一幕 run failed** | | pi 自身 | 真撞超限 429/overflow 时 pi 会**压缩后重试一次**——所以阈值可以贴着上限放，不必提前留大额空 |
 | **C. 输出纪律** | 脚本内建（C10） | child 一律 `outputMode:"file-only"`，返回体只有 verdict/blockers/指针；宿主用 `rg -n` 定位再读局部行区间，不整份 cat |
 
 **阈值为什么放这么高**：256k 不是硬失败线（超了还能靠 overflow 恢复救回来），

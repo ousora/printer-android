@@ -7,20 +7,37 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  * contextWindow 写的是 **1,000,000**，但 token plan 实际只给 ~256k，超限报 429。
  * 所以这里按 **计划的真实上限 256k** 判定，不信目录值（见 PLAN_TOKEN_LIMIT）。
  *
- * 策略（用户 2026-12-03 指示）：**贴着上限压，不要提前卡小额度**——
- * 超过 256k 也不是必死，pi 有 overflow 恢复（压缩后重试一次），所以留一点余量即可。
- *
  * 触发线（先过冷却闸，再看任一命中）：
  *   冷却：距上次压缩基线新增 < MIN_GAP_TOKENS 就不压（防空转）
- *   A) 占用：tokens >= effectiveWindow * COMPACT_AT_PERCENT（256k × 0.88 ≈ 225k）
- *   B) 增量：距基线新增 >= COMPACT_ON_GROWTH_TOKENS（一段大结果灌进来）
+ *   A) 占用：tokens >= window * COMPACT_AT_PERCENT（256k × 0.88 ≈ 225k）
+ *   B) 增量：距基线新增 >= COMPACT_ON_GROWTH_TOKENS
  * 兜底：pi 内置阈值压缩（.pi/settings.json 的 compaction.reserveTokens）
+ *
+ * ⚠ 三条保命规则（2026-12-03 事故：本扩展在后台子进程里崩溃，把整个 sprint 打挂）：
+ *   R1 **子进程一律不启用**：项目扩展会被 pi-subagents 的后台 child 一起加载，
+ *      headless 里 ctx.compact() 失败 → 回调抛异常 → child 进程 exit 1 → run failed。
+ *      用 PI_SUBAGENT_CHILD / PI_SUBAGENT_RUNNER_PID 判定并直接 return。
+ *   R2 **回调里绝不碰 ctx**：压缩会替换 session，捕获的 ctx 会变 stale，
+ *      访问 ctx.hasUI 会 throw（就是那次事故的栈）。回调只用模块状态 + stderr。
+ *   R3 **任何异常都不许外抛**：整个 handler 包 try/catch。扩展崩 = 会话进程崩。
  */
 
-const PLAN_TOKEN_LIMIT = 256_000; // token plan 的真实上下文上限（目录里那个 1M 是假的，2026-12-03 用户订正为 256k）
-const COMPACT_AT_PERCENT = 0.88; // ≈176k 起压，留 ~24k 余量给请求本身
-const COMPACT_ON_GROWTH_TOKENS = 60_000; // 单段结果常见量级
+const PLAN_TOKEN_LIMIT = 256_000; // token plan 的真实上下文上限（目录申报 1M 是假的，2026-12-03 用户订正）
+const COMPACT_AT_PERCENT = 0.88; // ≈225k 起压，留余量给请求本身
+const COMPACT_ON_GROWTH_TOKENS = 60_000;
 const MIN_GAP_TOKENS = 20_000; // 冷却
+const SKIP_FOR_CHILDREN = true;
+
+const log = (msg: string) => {
+	try {
+		process.stderr.write(`[orchestrator-compact] ${msg}\n`);
+	} catch {
+		/* 没什么比再抛异常更糟 */
+	}
+};
+
+const isSubagentChild = () =>
+	Boolean(process.env.PI_SUBAGENT_CHILD || process.env.PI_SUBAGENT_RUNNER_PID || process.env.PI_SUBAGENT_PARENT_SESSION);
 
 const INSTRUCTIONS = [
 	"这是 NetworkPrint sprint 编排会话的例行压缩（docs/workflow.md §10）。",
@@ -32,55 +49,91 @@ const INSTRUCTIONS = [
 ].join(" ");
 
 export default function (pi: ExtensionAPI) {
+	// R1：后台子进程里彻底不装这个钩子
+	if (SKIP_FOR_CHILDREN && isSubagentChild()) {
+		log("检测到 PI_SUBAGENT_* → 子进程模式，跳过自动压缩钩子");
+		return;
+	}
+	if (process.env.PI_NO_AUTOCOMPACT === "1") {
+		log("PI_NO_AUTOCOMPACT=1 → 已禁用");
+		return;
+	}
+
 	let lowWater: number | null = null; // 上次压缩后的上下文基线
 	let pendingBaseline = false; // 压缩刚结束，等第一个已知 usage 设基线
 	let inFlight = false;
 
-	const compact = (ctx: ExtensionContext, why: string) => {
+	const startCompact = (ctx: ExtensionContext, why: string) => {
+		// R2：把唯一需要 ctx 的判断提前做完，回调里不再碰它
+		let canNotify = false;
+		try {
+			canNotify = Boolean(ctx.hasUI);
+		} catch {
+			canNotify = false;
+		}
 		if (inFlight) return;
 		inFlight = true;
-		if (ctx.hasUI) ctx.ui.notify(`自动压缩（${why}）`, "info");
-		ctx.compact({
-			customInstructions: `${why}。${INSTRUCTIONS}`,
-			onComplete: () => {
-				inFlight = false;
-				pendingBaseline = true;
-				lowWater = null;
-				if (ctx.hasUI) ctx.ui.notify("自动压缩完成，继续推进", "info");
-			},
-			onError: (error) => {
-				inFlight = false;
-				pendingBaseline = true;
-				lowWater = null;
-				if (ctx.hasUI) ctx.ui.notify(`自动压缩失败：${error.message}`, "warning");
+		if (canNotify) {
+			try {
+				ctx.ui.notify(`自动压缩（${why}）`, "info");
+			} catch {
+				/* UI 可能已经换了 */
 			}
-		});
+		}
+		log(`触发自动压缩：${why}`);
+		try {
+			ctx.compact({
+				customInstructions: `${why}。${INSTRUCTIONS}`,
+				onComplete: () => {
+					inFlight = false;
+					pendingBaseline = true;
+					lowWater = null;
+					log("压缩完成，继续推进");
+				},
+				onError: (error: unknown) => {
+					inFlight = false;
+					pendingBaseline = true;
+					lowWater = null;
+					log(`压缩失败（交给 pi 内置阈值兜底）：${(error as Error)?.message ?? String(error)}`);
+				}
+			});
+		} catch (error) {
+			inFlight = false;
+			log(`compact() 调用即抛错，放弃：${(error as Error)?.message ?? String(error)}`);
+		}
 	};
 
 	pi.on("turn_end", (_event, ctx) => {
-		if (inFlight) return;
-		const usage = ctx.getContextUsage();
-		const tokens = usage?.tokens ?? null;
-		if (tokens === null) return; // 数值未知就不动
+		// R3：整段包起来，扩展绝不允许把进程带崩
+		try {
+			if (inFlight) return;
+			if (!ctx.hasUI) return; // 只在交互式编排会话里做
+			const usage = ctx.getContextUsage();
+			const tokens = usage?.tokens ?? null;
+			if (tokens === null) return; // 数值未知就不动
 
-		// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
-		const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
+			// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
+			const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
 
-		if (pendingBaseline) {
-			pendingBaseline = false;
-			lowWater = tokens;
-			return;
-		}
-		if (lowWater === null) lowWater = tokens;
-		const growth = tokens - lowWater;
-		if (growth < MIN_GAP_TOKENS) return; // 冷却
+			if (pendingBaseline) {
+				pendingBaseline = false;
+				lowWater = tokens;
+				return;
+			}
+			if (lowWater === null) lowWater = tokens;
+			const growth = tokens - lowWater;
+			if (growth < MIN_GAP_TOKENS) return; // 冷却
 
-		if (tokens >= window * COMPACT_AT_PERCENT) {
-			compact(ctx, `占用 ${((tokens / window) * 100).toFixed(0)}%（${tokens}/${window}，计划上限）`);
-			return;
-		}
-		if (growth >= COMPACT_ON_GROWTH_TOKENS) {
-			compact(ctx, `较上次压缩新增 ${growth} tokens`);
+			if (tokens >= window * COMPACT_AT_PERCENT) {
+				startCompact(ctx, `占用 ${((tokens / window) * 100).toFixed(0)}%（${tokens}/${window}，计划上限）`);
+				return;
+			}
+			if (growth >= COMPACT_ON_GROWTH_TOKENS) {
+				startCompact(ctx, `较上次压缩新增 ${growth} tokens`);
+			}
+		} catch (error) {
+			inFlight = false;
+			log(`turn_end 内部异常，已吞掉：${(error as Error)?.message ?? String(error)}`);
 		}
 	});
 
@@ -88,9 +141,14 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("compact-now", {
 		description: "立刻压缩编排会话上下文（保留 sprint 状态与决策，丢弃子代理报告原文）",
 		handler: async (args, ctx) => {
-			const extra = args.trim();
-			lowWater = null;
-			compact(ctx, extra ? `手动触发：${extra}` : "手动触发");
+			try {
+				const extra = (args ?? "").trim();
+				lowWater = null;
+				pendingBaseline = false;
+				startCompact(ctx, extra ? `手动触发：${extra}` : "手动触发");
+			} catch (error) {
+				log(`compact-now 失败：${(error as Error)?.message ?? String(error)}`);
+			}
 		}
 	});
 }

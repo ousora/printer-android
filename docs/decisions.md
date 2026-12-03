@@ -22,3 +22,4 @@
 | 2026-12-03 | — | 默认执行模式 | **整段 `sprint.js` 为默认**（宿主只唤醒一次），`stage.js` 用于续跑/高风险段 | 唤醒次数最少 = 上下文最省 = 自动压缩基本用不上；决策走 `contact_supervisor` 由宿主当场答复 | A |
 | 2026-12-03 | — | 压缩阈值与计划上限 | **计划上限按 256k 算**（`PLAN_TOKEN_LIMIT=256000`），触发线 ≥88%（≈225k）或较上次新增 ≥60k；废掉原先的 45%/90k | 用户指示"超过上限再压缩，90k 太小"，并订正真实上限为 **256k**；pi 有 overflow 压缩重试兜底，提前压只是浪费上下文并多烧摘要请求 | A（用户确认） |
 | 2026-12-03 | — | `qwen3.8-flash` 申报窗口 1M vs 真实 256k | 扩展内 `min(申报, 256k)` 夹逼；**不改** `~/.pi/agent/models.json` | 改全局模型元数据会影响该 provider 的默认模型可用性（OAuth/auth.json 已绑），属不可轻易回退的全局变更 → §11 D 级留给人；项目内已用夹逼达到同样效果 | D（留给人） |
+| 2026-12-03 | — | 自动压缩扩展的作用域 | 只在**宿主交互会话**生效；检测到 `PI_SUBAGENT_*` 直接 return，且回调内不访问 ctx、handler 全包 try/catch | 事故：项目扩展被后台 child 一起加载，headless 里 `ctx.compact()` 失败 → `onError` 读 stale ctx 抛异常 → child 进程 exit 1 → S1 recon/整个 workflow run 失败（run 038e776b） | A |

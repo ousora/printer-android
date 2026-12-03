@@ -214,6 +214,15 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 
 ---
 
+### 9.x 负例注入纪律（2026-12-03 事故补）
+
+- **做源码级注入之前先提交**（`git add -A && git commit`），或用 `cp` 做备份。
+- **禁止用 `git checkout <file>` / `git reset` 恢复未提交的工作**——它会把本轮尚未提交的成果一起冲掉。
+  S1-P0 r1 就发生过：worker 注入负例后用 `git checkout tools/nup.py` 还原，r1 改动全丢，被迫重写。
+- 恢复后必须**重跑全套验证**（不能只跑受影响那一项），并核对合并哈希回到注入前的值。
+- 环境自举**不得依赖 `pacman` 可用**：本机 CachyOS 仓库签名已坏（见 decisions 2026-12-03），
+  装工具链优先走免 sudo/免仓库的 tarball 路线。
+
 ## 9. 文件清单（这套工作流的组成）
 
 | 文件 | 作用 | 谁写 |

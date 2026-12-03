@@ -1,56 +1,56 @@
 ---
-description: 按 docs/workflow.md 跑一个 sprint（逐段 subagent + 每段后请你 /compact），clarify→implement→verify→review→fix→retro
+description: 无人值守跑完一个 sprint（整段工作流 + 宿主自决 + 上下文自动压缩），clarify→implement→verify→review→fix→retro
 ---
 
-启动 sprint `$@`（形如 `S1-P0 docs/briefs/S1-P0.md`）。
+启动 sprint `$@`（形如 `S1-P0 docs/briefs/S1-P0.md`），**一路跑到结束，不要中途停下来问我**。
 
-我是编排者，不亲自实现。**注意 C9：我自己也在 qwen3.8-flash 的 200k token plan 里，超限会 429**，
-所以默认走逐段模式，每段之后停下来请你压缩。
+## 前置自检（不满足就先补，别启动）
 
-## 前置检查（任一不满足先补，不要启动）
-
-1. brief 存在且七节齐全（`docs/briefs/TEMPLATE.md`）
-2. `tools/verify.sh <sprint>` 契约可用，或它本身就是本 sprint 的交付物
+1. brief 存在且七节齐全（`docs/briefs/TEMPLATE.md`），**第 7 节预授权已填**（纸张数、可跑命令、可装的包）
+2. `tools/verify.sh <sprint>` 契约可用，或它本身就是本 sprint 交付物
 3. 工作树干净（`git status -sb`）
-4. 试纸预算有余量（`docs/paper-budget.md`）
+4. `docs/paper-budget.md` 剩余额度 ≥ brief 授权数
 
-## 逐段循环（默认，见 docs/workflow.md §10）
-
-段序：`recon → impl → verify(r) → review(r) → fix(r)? → retro`
-
-每一段做这五件事：
+## 启动（默认整段，一次唤醒）
 
 ```
-1) 启动：subagent({workflow:"./workflows/stage.js",
-                   args:{sprint:"<s>", brief:"<b>", stage:"<段>", round:<r>},
-                   async:true, options:{timeoutMs:1500000}})
-2) 唤醒后只看返回体：state / verdict / blockers / report / next / compact
-   —— 不要 cat 报告全文；要细节用 rg -n "<关键词>" tmp/reports/<s>.<段>.md 定位再读局部行区间
-3) 记台账：echo "<s> <段> r<r> <verdict> blockers=<n> next=<下一段>" >> tmp/reports/<s>.ledger.md
-4) 把返回体的 compact 字段原样贴给我，等我执行 /compact
-5) 我回"继续"后再启下一段
+subagent({workflow:"./workflows/sprint.js",
+          args:{sprint:"<s>", brief:"<b>", round:0},
+          async:true, options:{timeoutMs:2700000}})
 ```
 
-- **不要给写者设 `toolBudget` 硬上限**（会卡住读/搜工具），只给外层 `timeoutMs`
-- 后台运行期间不要 sleep 轮询；查状态用 `subagent({action:"status"})` 一次性查（R5：别反复轮询吃上下文）
-- 需要并行评审时才用 `./workflows/fanout.js`，严格 1 本地 + 1 云端、最多 2 道（C4/C5）
+- 写者不设 `toolBudget` 硬上限，只设外层 `timeoutMs`
+- 上下文压缩是**自动的**（`.pi/extensions/orchestrator-compact.ts` + settings `reserveTokens`），
+  不需要任何人按 `/compact`；`/compact-now` 只是可选兜底
+- 期间不 sleep 轮询；需要查状态用 `subagent({action:"status"})` 查一次
 
-## 处置返回体
+## 子代理找我拍板时（`contact_supervisor`）
 
-| state | 我做什麼 |
+按 `docs/workflow.md` §11 授权表**当场自己答复**，别转给我问：
+
+| 级别 | 处理 |
 |---|---|
-| `"ok"` + `next` 是段名 | 记台账 → 提示 `/compact` → 启下一段 |
-| `next` 以 `STOP:` 开头 | 把 blockers 原文交给我决定，不硬做 |
-| `"failed"`（模型/配额/429） | **如实上报，不换模型、不改执行方式**（C6），也不要重试刷屏 |
+| A 技术决策 | 直接定，`subagent_supervisor({action:"reply", to:<run>, message:<决定+理由>})` |
+| B 装包/跑构建 | 授权范围内直接批；失败不重试刷屏，记 blocked 继续别的 |
+| C 纸张 | brief 额度内批准并记 `docs/paper-budget.md`；**超额度就批"跳过真打，改渲图核验"** |
+| D 改 FR 语义 / 删已入库结论 / 不可逆机器外变更 | **不批**，回它"此项待用户裁决，请继续做无关部分"，并记进 ledger 的待裁决段 |
 
-`review` 回来的每条 finding 由我分类：`valid blocker`（当场修）/ `valid non-blocker` /
-`stale`（引证已修）/ `invalid`（引证矛盾）/ `out of scope`（升级给人）/ `speculative`（无证据，不阻塞）。
-fix 轮最多 2 轮，超了就停。
+每拍一次板，往 `docs/decisions.md` 追加一行（议题/决定/理由/被否方案/级别）。
 
-## sprint 收尾（`next=DONE` 后）
+## 每段/每轮回来后
 
-1. 按 retro 的 `doc_updates` 回填 `docs/requirements.md` / `docs/implementation-plan.md`，
-   **包括被否证的假设**（`disproved_assumptions`）
-2. 更新 `docs/backlog.md` 状态；核对 `docs/paper-budget.md` 张数
-3. 一次提交：`S<n>: <结论>`，然后 push origin main
-4. 全部做完再提示我 `/compact`，开下一个 sprint
+1. 只看返回体：`state / verdict / blockers / report / next`
+2. 需要细节：`rg -n "<关键词>" tmp/reports/<s>.<段>.md`，**不要 cat 整份报告**
+3. 追加台账：`echo "<s> <段> r<r> <verdict> blockers=<n> next=<下一段>" >> tmp/reports/<s>.ledger.md`
+4. `next` 是 `host_decides:` 开头 → 我自己裁定并续跑（用 `./workflows/stage.js` 起对应段）
+5. `state:"failed"`（模型/配额/429）→ 如实记 ledger，**不换模型、不改执行方式**（C6），
+   跳过该段继续能做的部分，最后在汇报里列出
+
+## 收尾（自动，不用等我）
+
+1. 按 retro 的 `doc_updates` / `disproved_assumptions` 回填 `docs/requirements.md`、
+   `docs/implementation-plan.md`（**含被否证的假设**）
+2. 更新 `docs/backlog.md` 状态；核对 `docs/paper-budget.md`
+3. 一次提交并推送：`git commit -m "S<n>: <结论>"` → `git push origin main`
+   （不许 `--force`）
+4. 进入下一个 sprint，条件允许就接着跑；跑不动（缺 SDK/超预算）才停，并留下"卡在哪、下一步需要什么"的一段话

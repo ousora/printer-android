@@ -24,9 +24,9 @@ const rep = function (name) {
 const COMMON = [
   "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint + "，brief：" + brief,
   "先读 docs/workflow.md（执行协议）与 brief 全文，再动手；只看与本轮 relevant 的文档小节。",
-  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文只有 200k。",
-  "不得自行送打打印机（docs/paper-budget.md）；需要真打先 contact_supervisor 请示。",
-  "不得派 subagent。需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。"
+  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文只有 200k（自动压缩见 §10）。",
+  "需要拍板时用 contact_supervisor({reason:'need_decision'})：主会话按 docs/workflow.md §11 授权表当场答复并记 docs/decisions.md，**不要停等用户输入**。",
+  "不得派 subagent。"
 ].join("\n");
 
 const RECON = {
@@ -205,8 +205,8 @@ if (!child || !child.ok) {
 
 const out = child.structuredOutput || {};
 let next = "";
-if (stage === "recon") next = out.ok === true ? "impl" : "STOP:先补 DoR（blockers 见报告）";
-if (stage === "impl") next = out.status === "blocked" ? "STOP:worker 报 blocked" : "verify";
+if (stage === "recon") next = out.ok === true ? "impl" : "host_decides:补 DoR 后重跑 recon（blockers 见报告）";
+if (stage === "impl") next = out.status === "blocked" ? "host_decides:worker 报 blocked，按 §11 裁定后起 fix" : "verify";
 if (stage === "verify") next = out.passed === true ? "review" : "fix";
 if (stage === "review") next = out.verdict === "block" ? "fix" : "retro";
 if (stage === "fix") next = "verify(round " + (round + 1) + ")";
@@ -223,7 +223,6 @@ return {
   report: child.outputReference || rep(stage),
   reused: child.reused === true,
   next: next,
-  compact: "本轮结论已在 report 文件里。请执行：" +
-    "/compact 保留 sprint 状态（" + sprint + " 已过 " + stage + "，next=" + next +
-    "，试纸累计见 docs/paper-budget.md），丢弃本轮 subagent 报告原文与工具输出"
+  // C9：上下文由 .pi/extensions/orchestrator-compact.ts 自动压缩，无需人工
+  context: "宿主占用由扩展自动处理（≥45% 或新增 24k 触发）；结论已落 " + rep(stage) + "，细节不必进上下文"
 };

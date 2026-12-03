@@ -77,7 +77,7 @@ const COMMON = [
   "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。",
   "先读 docs/workflow.md（执行协议）与 docs/implementation-plan.md（阶段计划），再动手。",
   "本步骤属于 sprint：" + sprint + "，brief：" + brief,
-  "约束：不得自行送打打印机（试纸预算，见 docs/paper-budget.md）；需要真打时用 contact_supervisor 请示。",
+  "纸张：只用 brief 第 7 节预授权的额度（见 docs/paper-budget.md）；额度内直接打并记台账，超额度就跳过真打改用渲图核验并在报告里写明，不要中途请示。",
   "约束：不得派 subagent，不得提议工作流；只做分给你的这一步。",
   "需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。"
 ].join("\n");

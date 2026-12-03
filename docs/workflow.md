@@ -18,7 +18,8 @@
 | C6 | **配额/可用性失败时报告，不换模型** | 脚本遇到 child `ok:false` 立即返回，不自动降级重试 |
 | C7 | **不许自作主张派 subagent**：只有本工作流被显式启动时才派 | 启动权在主会话；child 一律不带 `subagent` 工具 |
 | C8 | **试纸预算**：subagent 不得自行送打真机；需打印时先 `contact_supervisor` 请示 | brief 模板第 6 节 + `docs/paper-budget.md` 台账 |
-| C9 | **上下文预算**：宿主自己也是 `qwen3.8-flash`（token plan lite，200k，超限易 429）→ 每分析完一段 subagent 结果，必须请你手动 `/compact` 一次再继续 | 默认用 `workflows/stage.js` 逐段启动；`sprint.js` 整段跑仅在上下文宽裕时用。详见 §10 |
+| C9 | **上下文预算**：宿主自己也是 `qwen3.8-flash`（token plan lite，200k，超限易 429）→ 压缩由**扩展自动触发**，人工 `/compact` 只是可选兜底，**绝不因此打断 sprint** | `.pi/extensions/orchestrator-compact.ts`（45% 或单轮 +24k 自动压）+ `.pi/settings.json` 的 `reserveTokens` 兜底。详见 §10 |
+| C9b | **无人值守优先**：流程里不许存在"等用户按键"的步骤；子代理要决策时问主会话，**主会话按 §11 的授权表当场自己定**并记进 `docs/decisions.md` | brief 用**预授权**（§11）而非中途请示；只有物理/不可逆且超预算的动作才降级为"跳过并记录" |
 | C10 | 报告只走**文件指针**：child 一律 `outputMode:"file-only"`，宿主用 `rg -n`/`head` 定位，不把长报告读进上下文 | 已内置于 stage.js / sprint.js；§10 有读取约束 |
 
 **开工前置（P0 的第 0 步，人工做一次）**：`git init` + 首次提交。
@@ -80,9 +81,9 @@ clarify → implement → verify(机械) → review(独立上下文) → fix(≤
 
 | 角色 | 能改文件 | 能跑命令 | 能派 subagent | 能真打打印机 |
 |---|---|---|---|---|
-| 主会话（orchestrator） | 否（编排与决策） | 是 | 是（唯一入口） | **是（唯一授权者）** |
+| 主会话（orchestrator） | 是（回填文档与决策日志） | 是 | 是（唯一入口） | **是（授权者）** |
 | `scout` | 只写 `tmp/reports/` | 只读命令 | 否 | **否** |
-| `worker` | 是（限 owned files） | 是（构建/测试） | 否 | **否，须先请示** |
+| `worker` | 是（限 owned files） | 是（构建/测试） | 否 | brief 预授权额度内可以（打完记台账） |
 | `reviewer` | **否**（只读） | 只读命令 | 否 | 否 |
 
 - 子代理一律 `defaultContext: fresh`（不给它看主会话未完成的对话，从 brief 出发）
@@ -93,36 +94,41 @@ clarify → implement → verify(机械) → review(独立上下文) → fix(≤
 
 ## 4. 怎么启动
 
-### 4.1 逐段模式（**默认**，因 C9）
-
-一段 = 一次异步 subagent 启动 = 一次宿主唤醒。每段结束后宿主**必须停下来请你 `/compact`**：
-
-```js
-// 顺序：recon → impl → verify(round r) → review(round r) → fix(round r)? → retro
-subagent({
-  workflow: "./workflows/stage.js",
-  args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md", stage: "recon", round: 0 },
-  async: true,
-  options: { timeoutMs: 1500000 }   // 25 分钟/段；写者不设 toolBudget 硬上限
-});
-```
-
-stage.js 返回体里直接带 `next`（下一段）和 `compact`（该粘的压缩指令），宿主每轮只处理这两个字段。
-
-### 4.2 整段模式（只在上下文宽裕、或 sprint 很短时用）
+### 4.1 整段模式（**默认**：一次启动跑完六段，无人值守）
 
 ```js
 subagent({
   workflow: "./workflows/sprint.js",
   args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md" },
   async: true,
-  options: { timeoutMs: 2700000 }   // 2700000 ms = 45 分钟
+  options: { timeoutMs: 2700000 }   // 45 分钟；不要给写者设 toolBudget 硬上限
 });
 ```
 
-⚠️ **不要给写者设 `toolBudget` 硬上限**：默认工具预算会卡住读/搜工具而不是写工具，
+选它做默认有三个理由：**宿主只被唤醒一次**（上下文最省，C9 的自动压缩基本用不上）；
+循环不断（六段 + fix 轮全在脚本里 `await` 串完）；真需要拍板时 child 走
+`contact_supervisor`，**宿主当场答复**，不打扰用户。
+
+⚠️ 不要给写者设 `toolBudget` 硬上限：默认工具预算会卡住读/搜工具而不是写工具，
 实现型 child 的边界应该用窄任务 + 外层 `timeoutMs` 来表达（pi-subagents 的预算指引）。
 只有只读的 scout / reviewer / verify 步骤适合加硬预算。
+
+### 4.2 逐段模式（用于续跑、高风险段、或上一段返回 needs_decision 之后）
+
+```js
+subagent({
+  workflow: "./workflows/stage.js",
+  args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md", stage: "impl", round: 0 },
+  async: true,
+  options: { timeoutMs: 1500000 }   // 25 分钟/段
+});
+```
+
+段序：`recon → impl → verify(r) → review(r) → fix(r)? → retro`。返回体带 `next`（下一段）。
+用途是**断点续跑**与**风险隔离**（例如要真打样张的那段单独跑，出事好定位），
+不是为了停下来等按键。连跑时同样由扩展自动管上下文。
+
+### 4.3 并行评审（唯一允许的并行形状）
 
 ```js
 // 需要并行时（只允许这一种形状：1 本地 + 1 云端，且都是只读评审）
@@ -218,50 +224,79 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 | `docs/briefs/S<n>.md` | 单个 sprint 的契约 | 主会话 |
 | `docs/paper-budget.md` | 试纸台账 | 授权打印的人追加 |
 | `workflows/sprint.js` | 六段串行循环（整段跑，已 validate） | 静态产物 |
-| `workflows/stage.js` | **逐段跑（默认）**，一段一 child，带 `next` + `compact` 指令 | 静态产物 |
+| `workflows/stage.js` | 逐段跑（续跑/高风险段），一段一 child，带 `next` | 静态产物 |
 | `workflows/fanout.js` | 受限并行（1 本地 + 1 云端，≤2 道） | 静态产物 |
 | `.pi/prompts/sprint.md` | `/sprint` 入口 | 静态产物 |
+| `.pi/extensions/orchestrator-compact.ts` | **自动压缩宿主上下文**（C9） | 静态产物 |
+| `.pi/settings.json` | `reserveTokens` 兜底阈值压缩（C9-B） | 静态产物 |
+| `docs/decisions.md` | 宿主自决台账（C9b / §11 授权表） | 宿主每拍一次板加一行 |
 | `tools/verify.sh` | **机械验收契约**（S1 交付） | worker |
 | `tests/golden/*.json` | 12 个基准用例（S1 交付） | worker 生成 |
 
 **当前状态**：三个脚本均通过 `subagent({action:"validate"})`；已 `git init` + 首提交 + 推送 Gitea；
-**尚未执行任何 sprint**（用户要求先不开工）。唯一剩余前置：装 JDK21+Gradle（只影响 A4 一项，会记 `skipped`）。
+**尚未执行任何 sprint**。剩余前置只有一项：装 JDK21+Gradle（属 §11 授权表 B 级，宿主可在 S1 里自己装；未装时 gradle 检查记 `skipped`）。
 
 ---
 
-## 10. 上下文预算（C9/C10）
+## 10. 上下文预算（C9/C10）：自动，不打断
 
-**问题不是子代理，是宿主自己。** 当前会话就跑在 `qwen3.8-flash / qwen-token-plan-individual-cn`，
-token plan 上下文 **200k**，超了容易 **429**。子代理是 fresh 上下文、各自独立，不占宿主的额度；
-但**每一段的结果都会落进宿主的对话历史**——六段 sprint 连跑，六份报告 + 六次分析，加上
-我读文件的工具输出，很容易把宿主推到限额。
+**问题不是子代理，是宿主自己。** 编排会话就跑在 `qwen-token-plan-individual-cn/qwen3.8-flash`，
+token plan 上下文 **200k**，逼近上限时 provider 直接 **429**（不是干净的 overflow 恢复）。
+子代理是 fresh 上下文、独立额度，不占宿主的窗口；但每段结果的分析都落在宿主历史里。
 
-### 规则
+### 三道自动闸（无需人工，sprint 不停）
 
-| # | 规则 | 做法 |
+| 闸 | 位置 | 作用 |
 |---|---|---|
-| R1 | **每分析完一段就压缩一次** | 用 `stage.js` 逐段跑；每段返回体的 `compact` 字段就是要粘的命令，**照粘** |
-| R2 | 压缩只留状态，不留原文 | 保留：sprint 号、已过哪几段、各段 verdict、blocker 摘要（每条一行）、试纸数、待回填条目。**丢弃**：child 报告全文、diff、测试日志 |
-| R3 | 报告不进上下文 | child 一律 `outputMode:"file-only"`；需要细节用 `rg -n "关键词" tmp/reports/*.md` 定位后再 `read` 局部行区间，**不要整份 `cat`** |
-| R4 | 状态靠文件，不靠记忆 | 每段结论追加一行到 `tmp/reports/<sprint>.ledger.md`（见下）；压缩后靠 ledger 恢复现场，**不靠宿主回忆** |
-| R5 | 失败不重试刷屏 | child `ok:false` 时只报一次原因，不反复 `status` 轮询（每次轮询都吃上下文） |
+| **A. 扩展自动压缩** | `.pi/extensions/orchestrator-compact.ts` | `turn_end` 检查占用：**≥45%（≈90k）** 或 **较上次压缩新增 ≥24k** → 自动 `ctx.compact()`；冷却 12k 防压完立刻再压；摘要指令固定为"保 sprint 状态/blocker/决策/纸张/提交号，丢报告原文" |
+| **B. pi 内置阈值压缩** | `.pi/settings.json` → `compaction.modelOverrides["qwen-token-plan-individual-cn/qwen3.8-flash"].reserveTokens = 80000` | 免费上下文跌破 80k（即用到 120k / 60%）时 pi 自己压——即使扩展没命中，也不会冲到 200k |
+| **C. 输出纪律** | 脚本内建（C10） | child 一律 `outputMode:"file-only"`，返回体只有 verdict/blockers/指针；宿主用 `rg -n` 定位再读局部行区间，不整份 cat |
 
-### 每段的标准动作（宿主的固定流程）
+所以 `stage.js` 返回体里的 `compact` 字段**只是信息提示**，不是要你按键；
+`/compact-now`（扩展提供的命令）和 `/compact` 是**可选兜底**，不出现就等于流程卡住。
+
+### 状态靠文件，不靠记忆
+
+| 文件 | 内容 | 谁写 |
+|---|---|---|
+| `tmp/reports/<sprint>.<段>.md` | 各段完整报告（细节在这，压缩掉也不丢） | child |
+| `tmp/reports/<sprint>.ledger.md` | 一行一段的状态流水（段/轮/verdict/blocker 数/next） | 宿主每轮追加 |
+| `docs/decisions.md` | 宿主自己拍的板 + 理由（入库，事后可审） | 宿主 |
+| `docs/paper-budget.md` | 纸张台账 | 授权打印的人 |
+
+**ledger 是硬要求**：压缩后宿主看到的是摘要而非原文，没有 ledger 就只能靠摘要的模糊记忆推进——
+那正是今天 job 5 空白纸的成因模式（跳过中间核验，相信"应该没问题"）。
+
+### 为什么不做成"每段都压"
+
+压缩自身要发一次摘要请求（同一个 200k 云端模型）。六段全压 = 六次额外请求，
+既慢又自己制造限流。所以按**增量+占用**触发：通常一个 sprint 压 1–2 次。
+
+---
+
+## 11. 决策权与预授权（C9b：无人值守）
+
+流程里**不允许有"等用户按键"的步骤**。子代理遇到需要拍板的事 → `contact_supervisor` →
+**宿主自己分析并答复**，然后记进 `docs/decisions.md`。用户的角色是**事后审台账**，不是当场闸门。
+
+### 授权表
+
+| 级别 | 范围 | 宿主动作 |
+|---|---|---|
+| **A 自决并执行** | 技术选型、实现顺序、修哪个 blocker、测试设计、黄金用例容差、模块边界、依赖小版本、文档措辞 | 当场定 → 答复 child → 记 `docs/decisions.md` 一行（含理由与被否方案） |
+| **B 自决但降级** | 装官方包（JDK/Gradle/Android SDK via pacman/官网）、跑构建、跑 `adb` 冒烟 | 执行前记一条；失败**不重试刷屏**，记 blocked 并继续别的事 |
+| **C 预算内自决，超预算跳过** | **打印纸张**（S1=0 / S2≤3 / S3≤5 / S4≤5 / S5≤3，总 ≤16） | brief 里**预授权**，worker 额度内直接打并记台账；超出预算 → **不打印**，改用渲图核验 + 在报告与 decisions.md 记"因预算跳过" |
+| **D 必须留给人** | 删除已入库文档结论、改 FR 编号语义、放弃某条 Must 需求、动打印机固件/网络配置、`git push --force`、任何不可逆的机器外变更 | **不做**，写进 ledger 的"待裁决"，继续跑与本决策无关的段；全部跑完后一次性汇报 |
+
+### brief 用预授权，不用中途请示
+
+写 brief 时就把额度写死在第 7 节（纸张数、可跑的命令、可装的包）。
+这样 child 不需要中途问人——**问人 = 打断 = 违约**。
+
+### 决策日志格式（`docs/decisions.md`）
 
 ```
-1. subagent({workflow:"./workflows/stage.js", args:{sprint,brief,stage,round}, async:true})
-2. 唤醒 → 只看返回体：state / verdict / blockers / report / next / compact
-3. 需要细节：rg -n "<blocker 关键词>" tmp/reports/<sprint>.<stage>.md
-4. 追加台账一行：
-   echo "S1-P0 recon r0 ok=ready blockers=0 next=impl" >> tmp/reports/S1-P0.ledger.md
-5. 把返回体的 compact 字段贴给用户 → 等 /compact 完成 → 再启下一段
+| 日期 | sprint | 议题 | 决定 | 理由 / 被否方案 | 级别 |
 ```
 
-**ledger 是硬要求**：`/compact` 之后宿主看到的是摘要而不是原文，没有 ledger 就只能靠摘要的模糊记忆
-继续推进——那正是今天 job 5 空白纸的成因模式（跳过中间核验，直接相信"应该没问题"）。
-
-### 为什么不由 agent 自动压缩
-
-`/compact` 是用户命令，agent 无法自己触发（扩展只有 `session_before_compact` 钩子可定制行为）。
-所以流程必须设计成**每段自然停在等你按 `/compact` 的地方**——这也是把"人工闸门"放在
-每段之后而不是每 sprint 之后的原因：一个 sprint 六段，攒到最后一次压缩，中间五段的结果已经把窗口撑爆了。
+事后你只需读这一个文件 + `git log`，就能审计我替你拍的所有板。

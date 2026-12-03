@@ -1,0 +1,13 @@
+{
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 60000,
+    "keepRecentTokens": 12000,
+    "modelOverrides": {
+      "qwen-token-plan-individual-cn/qwen3.8-flash": {
+        "reserveTokens": 80000,
+        "keepRecentTokens": 12000
+      }
+    }
+  }
+}

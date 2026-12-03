@@ -9,11 +9,16 @@
 #   · 只调 nup.py --golden，不写 PDF、不跑 --border/--label（非确定性）
 #   · 幂等：同输入 → 同字节（JSON sort_keys + 固定 6 位小数；无时间戳/临时路径）
 #   · S1 试纸预算 0 张：本脚本不碰打印机
+#
+# 输出目录（brief §6.1 的 golden_semantic_dual_track）：默认 tests/golden/（入库基准）。
+# verify.sh 需要「当前引擎的重生产物」时给 GOLDEN_DIR=tmp/golden.regen，把它写到隔离目录，
+# 于是入库基准不会被 gate 就地覆盖——这是本脚本接受外部目录的唯一理由。
+# **用例清单只有这一处权威**（下面 12 行 gen）：别在 verify.sh 里复制第二份。
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
-golden_dir="tests/golden"
+golden_dir=${GOLDEN_DIR:-tests/golden}   # 默认入库目录；隔离重生成时由 verify.sh 传 tmp/golden.regen
 
 echo "1) 生成样本（tools/samples/build.sh → tmp/）"
 bash tools/samples/build.sh >/dev/null

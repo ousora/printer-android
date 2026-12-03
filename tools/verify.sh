@@ -15,6 +15,12 @@
 #   2026-12-04 review P1-1 再收紧：必须真跑且必须拿出证据——不静默（去 -q）+ --rerun-tasks
 #   + core 的 outputs.upToDateWhen { false }；rc=0 时日志里必须有一条非 UP-TO-DATE/FROM-CACHE/
 #   NO-SOURCE/SKIPPED 的 `> Task :core:test` 行，原文写进 detail（docs/workflow.md §9.y）。
+# 2026-12-04 宿主裁定（brief §6.1，依据 tmp/reports/S1-P0.verify.2.md §2）再加两条：
+#   · golden_baseline_hash —— 入库基准的合并哈希必须等于**写死在本脚本里的常量**（来源提交 714a942，
+#     时间线早于本判据，docs/workflow.md §9.y）。旧的 golden_deterministic 只比 before/after，
+#     「脏基准 + 脏引擎」能自我合法化（verify r2 §2.2 run6：报「sha256=6c456dc7… 不变」而全绿）。
+#   · golden_semantic_dual_track —— 同一份语义判据跑两轨：入库 tests/golden/（锁基准语义）与
+#     隔离重生成目录 tmp/golden.regen/（锁引擎行为）；每条 detail 前缀标明轨道，汇总判据标明红在哪一轨。
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
@@ -28,6 +34,15 @@ cd "$repo"
 
 spec=docs/layout-spec.md
 golden_dir=tests/golden
+regen_dir=tmp/golden.regen          # gate 专用的隔离重生成目录（tmp/ 不入库，见 .gitignore）
+
+# golden_baseline_hash 的期望常量（brief §6.1，2026-12-04 宿主裁定）。
+# 来源：git 提交 714a942（2026-12-03 23:54 “S1-P0 r1: slot 改物理格号 r*cols+c”）里的
+# tests/golden/G01..G12.json 合并哈希（cat tests/golden/G??.json | sha256sum）。
+# 该提交的时间线**早于本判据**（判据 2026-12-04 才裁定），符合 docs/workflow.md §9.y：
+# 期望值不许从被测产物现算——那正是本判据要封的「污染自我合法化」。
+GOLDEN_BASELINE_SHA=bdc49f8749d8662b9c7eecb8e684a627a18059a3c1924a269706a99573c09551
+
 checks_file=$(mktemp)
 trap 'rm -f "$checks_file"' EXIT
 
@@ -81,11 +96,35 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 2..6) golden 相关
-python3 - "$golden_dir" "$spec" <<'PY' >> "$checks_file"
+# ---------------------------------------------------------------- 2) golden_baseline_hash
+# 判据（brief §6.1）：入库基准的合并哈希必须等于 GOLDEN_BASELINE_SHA。
+# 效力 = 锁基准未被编辑（它不看引擎，只看 tests/golden/ 的字节）；必须在任何重生成之前跑。
+n_commit_json=$(ls "$golden_dir"/G??.json 2> /dev/null | wc -l)
+if [ "$n_commit_json" -ne 12 ]; then
+  add_check "golden_baseline_hash" "false" "$golden_dir/ 有 $n_commit_json 个 G??.json（要求恰好 12），无法取合并哈希"
+else
+  hash_commit=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
+  if [ "$hash_commit" = "$GOLDEN_BASELINE_SHA" ]; then
+    add_check "golden_baseline_hash" "true" "sha256=${hash_commit:0:16}… = 脚本里写死的期望常量（来源提交 714a942，时间线早于本判据）→ 入库基准未被编辑"
+  else
+    add_check "golden_baseline_hash" "false" "sha256=${hash_commit:0:16}… ≠ 期望常量 ${GOLDEN_BASELINE_SHA:0:16}…（基准被手工编辑或被脏引擎洗过；期望值来自提交 714a942，不许改成当场算出的值）"
+  fi
+fi
+
+# ---------------------------------------------------------------- 3..11) golden 语义判据（两轨共用同一份）
+# 同一份 python 用例块跑两次，入参决定读哪一轨（brief §6.1 golden_semantic_dual_track）：
+#   轨① committed = tests/golden/      判据名原样（brief §6 的契约名）＝ 锁基准语义
+#   轨② regen     = tmp/golden.regen/  判据名加后缀 @regen              ＝ 锁引擎行为
+# 每条 detail 前缀 [入库轨·目录] / [重生成轨·目录]：红在哪一轨一眼可见（汇总见 golden_semantic_dual_track）。
+# 这里不写第二份用例命令清单——12 条 gen 命令的唯一权威是 tools/gen_golden.sh。
+run_golden_semantics() { # $1=golden_dir  $2=track（committed|regen）
+  python3 - "$1" "$2" "$spec" <<'PY' >> "$checks_file"
 import glob, json, os, sys
 
-golden_dir, spec = sys.argv[1], sys.argv[2]
+golden_dir, track, spec = sys.argv[1], sys.argv[2], sys.argv[3]
+TRACK = {"committed": "入库轨", "regen": "重生成轨"}
+if track not in TRACK:                      # 传错轨名不许静默当成入库轨
+    raise SystemExit(f"run_golden_semantics：未知轨 {track}")
 EXPECT = {  # brief §6：scale 落在这些区间即算过
     "G04": (0.426, 0.428, 0.427),
     "G08": (0.712, 0.714, 0.713),
@@ -96,7 +135,9 @@ out = []
 
 
 def check(name, ok, detail):
-    out.append({"name": name, "ok": bool(ok), "detail": detail})
+    # 入库轨用 brief §6 的契约名（不变）；重生成轨加 @regen 后缀，两轨同一条判据不会互相顶掉
+    out.append({"name": name if track == "committed" else f"{name}@{track}",
+                "ok": bool(ok), "detail": f"[{TRACK[track]}·{golden_dir}] {detail}"})
 
 
 def load_case(case):
@@ -396,27 +437,102 @@ else:
 for c in out:
     print(json.dumps(c, ensure_ascii=False))
 PY
+}
 
-# ---------------------------------------------------------------- 7) golden_deterministic
-n_json=$(ls "$golden_dir"/*.json 2> /dev/null | wc -l)
-if [ "$n_json" -ne 12 ]; then
-  add_check "golden_deterministic" "false" "$golden_dir/ 有 $n_json 个 JSON，无法比哈希"
+# 轨①：入库基准（它同时是「S2 必须复现的语义」与「基准文件此刻的字节」的证据）
+run_golden_semantics "$golden_dir" committed
+
+# ---------------------------------------------------------------- 12) 隔离重生成 + golden_deterministic
+# 判据（brief §6 + §6.1，落地 verify r2 §2.4 方案 M1）：
+#   · 重生成一律落到隔离目录 tmp/golden.regen（GOLDEN_DIR），**不再就地覆盖 tests/golden/**。
+#     旧写法（gen_golden.sh 直接写 tests/golden）正是「污染自我合法化」的机制：verify r2 §2.2 run6。
+#   · golden_deterministic = 入库基准字节 == 当前引擎的重生产物字节。旧写法比的是「上一轮磁盘
+#     状态」与「本轮输出」，而旧文件已被本轮输出覆盖（于是它只能报“不变”）。
+#   · 重生产物接着当轨② 的输入，所以整个 gate 仍只跑一次 gen_golden.sh。
+rm -rf "$regen_dir"          # 先清空：残留文件会让半途失败的重生成看起来完整（假绿通道）
+mkdir -p tmp
+regen_ok=false
+if GOLDEN_DIR="$regen_dir" bash tools/gen_golden.sh > /dev/null 2> tmp/gen_golden.err; then
+  regen_ok=true
+fi
+n_regen=$(ls "$regen_dir"/G??.json 2> /dev/null | wc -l)
+if [ "$regen_ok" != true ]; then
+  add_check "golden_deterministic" "false" "GOLDEN_DIR=$regen_dir bash tools/gen_golden.sh 跑失败：$(tail -c 300 tmp/gen_golden.err | tr '\n' ' ')"
+elif [ "$n_regen" -ne 12 ]; then
+  add_check "golden_deterministic" "false" "重生产物 $n_regen/12（$regen_dir），无法与入库基准比哈希"
+elif [ "$n_commit_json" -ne 12 ]; then
+  add_check "golden_deterministic" "false" "入库基准 $n_commit_json/12，无法比哈希"
 else
-  hash_before=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
-  mkdir -p tmp
-  if bash tools/gen_golden.sh > /dev/null 2> tmp/gen_golden.err; then
-    hash_after=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
-    if [ "$hash_before" = "$hash_after" ]; then
-      add_check "golden_deterministic" "true" "重跑 gen_golden.sh 后 sha256=${hash_before:0:16}… 不变"
-    else
-      add_check "golden_deterministic" "false" "${hash_before:0:16}… → ${hash_after:0:16}…（重跑结果变了）"
-    fi
+  hash_commit=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
+  hash_regen=$(cat "$regen_dir"/G??.json | sha256sum | cut -d' ' -f1)
+  if [ "$hash_commit" = "$hash_regen" ]; then
+    add_check "golden_deterministic" "true" "入库 sha256=${hash_commit:0:16}… == 重生产物（$regen_dir，GOLDEN_DIR 隔离，未覆盖 tests/golden）sha256=${hash_regen:0:16}… → 当前引擎逐字节复现入库基准（与 golden_baseline_hash 合读才完整：本条比引擎，那条比常量）"
   else
-    add_check "golden_deterministic" "false" "tools/gen_golden.sh 跑失败：$(tail -c 300 tmp/gen_golden.err | tr '\n' ' ')"
+    add_check "golden_deterministic" "false" "入库 ${hash_commit:0:16}… ≠ 重生产物 ${hash_regen:0:16}… → 当前引擎输出与入库基准不同（引擎回归或基准被编辑；红在哪一轨看 golden_baseline_hash 与 @regen 后缀的判据）"
   fi
 fi
 
-# ---------------------------------------------------------------- 8) gradle_skeleton
+# ---------------------------------------------------------------- 13) 轨②：对重生产物跑同一份语义判据
+# 重生成失败时不退回读 tests/golden 假装第二轨跑过：缺席交给下面的汇总判据记红。
+if [ "$regen_ok" = true ] && [ "$n_regen" -eq 12 ]; then
+  run_golden_semantics "$regen_dir" regen
+fi
+
+# ---------------------------------------------------------------- 14) golden_semantic_dual_track 汇总
+dual=$(python3 - "$checks_file" "$regen_ok" "$regen_dir" "$n_regen" <<'PY' 2> tmp/dual_track.err
+import json, sys
+
+# 两轨共用的语义判据集（就是上面那个 python 块里 check() 发出的名字）。
+# brief §6.1 点名的是其中 7 条；同一块里的 golden_count / expected_values 跟着跑，不拆。
+SEMANTIC = ["golden_count", "expected_values", "upscale_cap", "rotate_case", "order_case",
+            "g6_per_sheet_solve", "last_sheet_no_backfill", "one_to_one_case", "rect_slot_formula"]
+checks = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+regen_ok, regen_dir, n_regen = sys.argv[2] == "true", sys.argv[3], sys.argv[4]
+committed = {c["name"]: c for c in checks if c["name"] in SEMANTIC}
+regen = {c["name"][:-len("@regen")]: c for c in checks if c["name"].endswith("@regen")}
+
+
+def reds(m):
+    return [n for n in SEMANTIC if n not in m or not m[n]["ok"]]
+
+
+def reasons(m, names):
+    parts = []
+    for n in names[:3]:
+        c = m.get(n)
+        parts.append(f"{n}:缺判据" if c is None else f"{n} → {c['detail'][:150]}")
+    if len(names) > 3:
+        parts.append(f"…另有 {len(names) - 3} 条红")
+    return " / ".join(parts)
+
+
+r_c, r_r = reds(committed), reds(regen)
+if not r_c and not r_r:
+    print("true")
+    print(f"两轨各 {len(SEMANTIC)} 条全绿：入库轨 tests/golden（锁基准语义）+ 重生成轨 {regen_dir}（锁引擎行为）。"
+          "归因规则：红只在 @regen 轨 = 当前 nup.py 引擎行为变了而基准未动；红只在裸名轨 = 基准被编辑或与引擎不一致"
+          "（哈希锁见 golden_baseline_hash）；两轨同红 = 基准与引擎一起坏")
+else:
+    print("false")
+    left = f"红在入库轨（tests/golden・基准语义）：{reasons(committed, r_c)}" if r_c else "入库轨全绿"
+    if not r_r:
+        right = "重生成轨全绿"
+    elif not regen_ok or not regen:
+        right = (f"红在重生成轨（{regen_dir}・当前引擎行为）：重生成轨缺席——gen_golden.sh 没产出 12 个 JSON"
+                 f"（n_regen={n_regen}/12）；不许退回读入库基准充当第二轨")
+    else:
+        right = f"红在重生成轨（{regen_dir}・当前引擎行为）：{reasons(regen, r_r)}"
+    print(f"{left}; {right}")
+PY
+)
+dual_ok=$(printf '%s\n' "$dual" | head -1)
+dual_detail=$(printf '%s\n' "$dual" | tail -n +2 | tr '\n' ' ')
+case "$dual_ok" in
+  true|false) add_check "golden_semantic_dual_track" "$dual_ok" "$dual_detail" ;;
+  *) add_check "golden_semantic_dual_track" "false" "汇总判据自身跑失败：$(tail -c 300 tmp/dual_track.err | tr '\n' ' ')" ;;
+esac
+
+# ---------------------------------------------------------------- 15) gradle_skeleton
 # 判据（brief §6 + 2026-12-03 主会话裁定）：
 #   - 优先 ./gradlew（wrapper）：骨架必须能在没有 ad-hoc 安装 Gradle 的机器上跑；
 #     只有 wrapper 不在时才退回系统 gradle，并在 detail 里说明退回了。

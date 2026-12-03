@@ -1,0 +1,301 @@
+{
+  "allowUpscale": false,
+  "argv": [
+    "tmp/a4doc.pdf",
+    "--up",
+    "4",
+    "--pages",
+    "1-5"
+  ],
+  "case": "G03",
+  "gutterMm": 0.0,
+  "marginMm": 4.0,
+  "oneToOne": false,
+  "order": "across",
+  "orientation": "auto",
+  "paper": "a4",
+  "ptPerMm": 2.834646,
+  "reverse": false,
+  "rotate": "none",
+  "schema": 1,
+  "sheets": [
+    {
+      "cellHPt": 409.606417,
+      "cellWPt": 286.299417,
+      "cells": [
+        {
+          "h": 409.606417,
+          "slot": 0,
+          "w": 286.299417,
+          "x": 11.338583,
+          "y": 420.945
+        },
+        {
+          "h": 409.606417,
+          "slot": 1,
+          "w": 286.299417,
+          "x": 297.638,
+          "y": 420.945
+        },
+        {
+          "h": 409.606417,
+          "slot": 2,
+          "w": 286.299417,
+          "x": 11.338583,
+          "y": 11.338583
+        },
+        {
+          "h": 409.606417,
+          "slot": 3,
+          "w": 286.299417,
+          "x": 297.638,
+          "y": 11.338583
+        }
+      ],
+      "cols": 2,
+      "heightPt": 841.89,
+      "landscape": false,
+      "minScale": 0.481175,
+      "placements": [
+        {
+          "cell": {
+            "h": 409.606417,
+            "slot": 0,
+            "w": 286.299417,
+            "x": 11.338583,
+            "y": 420.945
+          },
+          "ctm": [
+            0.481175,
+            0.0,
+            -0.0,
+            0.481175,
+            11.338583,
+            423.173327
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 0,
+          "pageRotate": 0,
+          "rect": {
+            "h": 405.149764,
+            "w": 286.299417,
+            "x": 11.338583,
+            "y": 423.173327
+          },
+          "rotateCw": 0,
+          "scale": 0.481175,
+          "slot": 0,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p1",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        },
+        {
+          "cell": {
+            "h": 409.606417,
+            "slot": 1,
+            "w": 286.299417,
+            "x": 297.638,
+            "y": 420.945
+          },
+          "ctm": [
+            0.481175,
+            0.0,
+            -0.0,
+            0.481175,
+            297.638,
+            423.173327
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 1,
+          "pageRotate": 0,
+          "rect": {
+            "h": 405.149764,
+            "w": 286.299417,
+            "x": 297.638,
+            "y": 423.173327
+          },
+          "rotateCw": 0,
+          "scale": 0.481175,
+          "slot": 1,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p2",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        },
+        {
+          "cell": {
+            "h": 409.606417,
+            "slot": 2,
+            "w": 286.299417,
+            "x": 11.338583,
+            "y": 11.338583
+          },
+          "ctm": [
+            0.481175,
+            0.0,
+            -0.0,
+            0.481175,
+            11.338583,
+            13.56691
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 2,
+          "pageRotate": 0,
+          "rect": {
+            "h": 405.149764,
+            "w": 286.299417,
+            "x": 11.338583,
+            "y": 13.56691
+          },
+          "rotateCw": 0,
+          "scale": 0.481175,
+          "slot": 2,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p3",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        },
+        {
+          "cell": {
+            "h": 409.606417,
+            "slot": 3,
+            "w": 286.299417,
+            "x": 297.638,
+            "y": 11.338583
+          },
+          "ctm": [
+            0.481175,
+            0.0,
+            -0.0,
+            0.481175,
+            297.638,
+            13.56691
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 3,
+          "pageRotate": 0,
+          "rect": {
+            "h": 405.149764,
+            "w": 286.299417,
+            "x": 297.638,
+            "y": 13.56691
+          },
+          "rotateCw": 0,
+          "scale": 0.481175,
+          "slot": 3,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p4",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        }
+      ],
+      "rows": 2,
+      "sheetIndex": 1,
+      "up": 4,
+      "widthPt": 595.276
+    },
+    {
+      "cellHPt": 409.606417,
+      "cellWPt": 286.299417,
+      "cells": [
+        {
+          "h": 409.606417,
+          "slot": 0,
+          "w": 286.299417,
+          "x": 11.338583,
+          "y": 420.945
+        },
+        {
+          "h": 409.606417,
+          "slot": 1,
+          "w": 286.299417,
+          "x": 297.638,
+          "y": 420.945
+        },
+        {
+          "h": 409.606417,
+          "slot": 2,
+          "w": 286.299417,
+          "x": 11.338583,
+          "y": 11.338583
+        },
+        {
+          "h": 409.606417,
+          "slot": 3,
+          "w": 286.299417,
+          "x": 297.638,
+          "y": 11.338583
+        }
+      ],
+      "cols": 2,
+      "heightPt": 841.89,
+      "landscape": false,
+      "minScale": 0.481175,
+      "placements": [
+        {
+          "cell": {
+            "h": 409.606417,
+            "slot": 0,
+            "w": 286.299417,
+            "x": 11.338583,
+            "y": 420.945
+          },
+          "ctm": [
+            0.481175,
+            0.0,
+            -0.0,
+            0.481175,
+            11.338583,
+            423.173327
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 4,
+          "pageRotate": 0,
+          "rect": {
+            "h": 405.149764,
+            "w": 286.299417,
+            "x": 11.338583,
+            "y": 423.173327
+          },
+          "rotateCw": 0,
+          "scale": 0.481175,
+          "slot": 0,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p5",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        }
+      ],
+      "rows": 2,
+      "sheetIndex": 2,
+      "up": 4,
+      "widthPt": 595.276
+    }
+  ],
+  "tool": "tools/nup.py",
+  "trim": false,
+  "trimInsetMm": 1.0,
+  "up": 4,
+  "warnings": []
+}

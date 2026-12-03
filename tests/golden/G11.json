@@ -1,0 +1,103 @@
+{
+  "allowUpscale": false,
+  "argv": [
+    "tmp/a4test.pdf",
+    "--up",
+    "2",
+    "--one-to-one"
+  ],
+  "case": "G11",
+  "gutterMm": 0.0,
+  "marginMm": 4.0,
+  "oneToOne": true,
+  "order": "across",
+  "orientation": "auto",
+  "paper": "a4",
+  "ptPerMm": 2.834646,
+  "reverse": false,
+  "rotate": "none",
+  "schema": 1,
+  "sheets": [
+    {
+      "cellHPt": 572.598835,
+      "cellWPt": 409.606417,
+      "cells": [
+        {
+          "h": 572.598835,
+          "slot": 0,
+          "w": 409.606417,
+          "x": 11.338583,
+          "y": 11.338583
+        },
+        {
+          "h": 572.598835,
+          "slot": 1,
+          "w": 409.606417,
+          "x": 420.945,
+          "y": 11.338583
+        }
+      ],
+      "cols": 2,
+      "heightPt": 595.276,
+      "landscape": true,
+      "minScale": 1.0,
+      "placements": [
+        {
+          "cell": {
+            "h": 572.598835,
+            "slot": 0,
+            "w": 409.606417,
+            "x": 11.338583,
+            "y": 11.338583
+          },
+          "ctm": [
+            1.0,
+            0.0,
+            -0.0,
+            1.0,
+            -81.358209,
+            -123.362
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": false,
+          "pageIndex": 0,
+          "pageRotate": 0,
+          "rect": {
+            "h": 842.0,
+            "w": 595.0,
+            "x": -81.358209,
+            "y": -123.362
+          },
+          "rotateCw": 0,
+          "scale": 1.0,
+          "slot": 0,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4test.pdf p1",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        }
+      ],
+      "rows": 1,
+      "sheetIndex": 1,
+      "up": 2,
+      "widthPt": 841.89
+    }
+  ],
+  "tool": "tools/nup.py",
+  "trim": false,
+  "trimInsetMm": 1.0,
+  "up": 2,
+  "warnings": [
+    {
+      "code": "one-to-one-does-not-fit",
+      "docIndex": 0,
+      "message": "1:1 放不下：a4test.pdf p1 209.9x297.0mm（格 144.5x202.0mm），未缩放",
+      "pageIndex": 0,
+      "severity": "warning",
+      "srcLabel": "a4test.pdf p1"
+    }
+  ]
+}

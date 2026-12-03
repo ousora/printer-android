@@ -17,6 +17,7 @@ nup.py —— N 页合一（N-up）矢量拼版原型。
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import subprocess
@@ -239,6 +240,44 @@ def transformed_bbox(raw_w, raw_h, ox, oy, rot_cw, s):
     return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
 
 
+def plan_groups(pages: list[SrcPage], up: int, paper, margin: float, gutter: float,
+                order: str, allow_rotate: bool, one_to_one: bool, orientation: str,
+                allow_upscale: bool, warnings: list | None = None) -> list[list[SrcPage]]:
+    """把源页切成“每版一组”（layout-spec §2.2）。
+
+    warnings=None：CLI 现状 —— 1:1 下单页也塞不下时抛 SystemExit（layout-spec §7.1）。
+    warnings=list：仅 --golden 用，不抛错、让该页独占一组，warning 由
+    solve_sheet_for_golden() 记（避免同一页报两次）。
+    """
+    if not one_to_one:
+        return [pages[i:i + up] for i in range(0, len(pages), up)]
+    groups: list[list[SrcPage]] = []
+    buf: list[SrcPage] = []
+    for pg in pages:
+        trial = buf + [pg]
+        try:
+            sh = solve_sheet(trial, up, paper, margin, gutter, order,
+                             allow_rotate, True, orientation, allow_upscale)
+            fits = len(sh.placements) == len(trial)
+        except SystemExit:
+            fits = False
+        if fits:
+            buf = trial
+        else:
+            if not buf:
+                if warnings is None:
+                    raise SystemExit(f"1:1 模式下单页也放不下：{pg.label} "
+                                     f"{pg.eff_w / MM:.0f}x{pg.eff_h / MM:.0f}mm")
+                groups.append([pg])
+                buf = []
+                continue
+            groups.append(buf)
+            buf = [pg]
+    if buf:
+        groups.append(buf)
+    return groups
+
+
 def solve_sheet(pages: list[SrcPage], up: int, paper, margin: float,
                 gutter: float, order: str, allow_rotate: bool,
                 one_to_one: bool, orientation: str, allow_upscale: bool = False):
@@ -360,31 +399,9 @@ def build(args) -> None:
     gutter = args.gutter * MM
     up = args.cols * args.rows if (args.cols and args.rows) else args.up
 
-    if args.one_to_one:
-        groups: list[list[SrcPage]] = []
-        buf: list[SrcPage] = []
-        for pg in pages:
-            trial = buf + [pg]
-            try:
-                sh = solve_sheet(trial, up, paper, margin, gutter, args.order,
-                                 args.rotate == "auto", True, args.orientation,
-                                 args.allow_upscale)
-                fits = len(sh.placements) == len(trial)
-            except SystemExit:
-                fits = False
-            if fits:
-                buf = trial
-            else:
-                if not buf:
-                    raise SystemExit(f"1:1 模式下单页也放不下：{pg.label} "
-                                     f"{pg.eff_w / MM:.0f}x{pg.eff_h / MM:.0f}mm")
-                groups.append(buf)
-                buf = [pg]
-        if buf:
-            groups.append(buf)
-        specs = groups
-    else:
-        specs = [pages[i:i + up] for i in range(0, len(pages), up)]
+    specs = plan_groups(pages, up, paper, margin, gutter, args.order,
+                        args.rotate == "auto", args.one_to_one, args.orientation,
+                        args.allow_upscale)
 
     writer = PdfWriter()
     total = len(specs)
@@ -422,10 +439,194 @@ def build(args) -> None:
         print(f"  等效字号：源 24pt → 约 {24 * report[0][2]:.1f}pt")
 
 
+# ---------------------------------------------------------------- 黄金基准导出（--golden）
+#
+# 只新增导出相关代码：不改版面语义、不改 CLI 默认路径（brief §3 红线）。
+# schema 与确定性约定见 docs/layout-spec.md §9。
+
+GOLDEN_SCHEMA = 1
+
+
+def r6(v: float) -> float:
+    """基准里的浮点一律固定 6 位小数（golden_deterministic 靠它）。"""
+    return round(float(v), 6)
+
+
+def warning_json(code: str, severity: str, pg: SrcPage, message: str) -> dict:
+    """warning 的最小契约（layout-spec §7.2）。"""
+    return {"code": code, "severity": severity,
+            "docIndex": pg.doc_id, "pageIndex": pg.index,
+            "srcLabel": pg.label, "message": message}
+
+
+def solve_sheet_for_golden(group: list[SrcPage], up: int, paper, margin: float,
+                           gutter: float, order: str, allow_rotate: bool,
+                           one_to_one: bool, orientation: str, allow_upscale: bool,
+                           warnings: list) -> Sheet:
+    """--golden 专用分支（layout-spec §9.5）：1:1 塞不下时不 SystemExit、也不静默缩放——
+    借“非 1:1 路径”选出同一套候选版面（枚举与目标函数不变），再把本版所有
+    placement 的 scale 强制回 1.0、按 I2 重算 ctm/rect，并逐页记 warning。
+    非 1:1 情与 CLI 同构：候选全灭时照旧抛 SystemExit。
+    """
+    try:
+        return solve_sheet(group, up, paper, margin, gutter, order, allow_rotate,
+                           one_to_one, orientation, allow_upscale)
+    except SystemExit:
+        if not one_to_one:
+            raise
+        sheet = solve_sheet(group, up, paper, margin, gutter, order, allow_rotate,
+                            False, orientation, allow_upscale)
+        for pl in sheet.placements:
+            x, y, cw, ch = cell_box(sheet.cols, sheet.rows, pl.slot, order,
+                                    sheet.sheet_w, sheet.sheet_h, margin, gutter)
+            s = 1.0
+            bx, by, bw, bh = transformed_bbox(pl.page.raw_w, pl.page.raw_h,
+                                              pl.page.ox, pl.page.oy, pl.rot_cw, s)
+            tx = x + (cw - bw) / 2 - bx
+            ty = y + (ch - bh) / 2 - by
+            a, b, c, d, _, _ = place_matrix(pl.rot_cw, s, 0, 0)
+            pl.scale, pl.x, pl.y, pl.w, pl.h = s, bx + tx, by + ty, bw, bh
+            pl.ctm = (a, b, c, d, tx, ty)
+            warnings.append(warning_json(
+                "one-to-one-does-not-fit", "warning", pl.page,
+                f"1:1 放不下：{pl.page.label} {pl.page.eff_w / MM:.1f}x{pl.page.eff_h / MM:.1f}mm"
+                f"（格 {cw / MM:.1f}x{ch / MM:.1f}mm），未缩放"))
+        return sheet
+
+
+def sheet_to_json(sheet: Sheet, order: str, margin: float, gutter: float,
+                  sheet_no: int) -> dict:
+    n = sheet.cols * sheet.rows
+    raw_cells = [cell_box(sheet.cols, sheet.rows, i, order,
+                          sheet.sheet_w, sheet.sheet_h, margin, gutter) for i in range(n)]
+    cells = [{"slot": i, "x": r6(c[0]), "y": r6(c[1]), "w": r6(c[2]), "h": r6(c[3])}
+             for i, c in enumerate(raw_cells)]
+    placements = []
+    for pl in sheet.placements:
+        cx, cy, cw, ch = raw_cells[pl.slot]
+        fits = (pl.x >= cx - 1e-9 and pl.y >= cy - 1e-9
+                and pl.x + pl.w <= cx + cw + 1e-9
+                and pl.y + pl.h <= cy + ch + 1e-9)
+        placements.append({
+            "slot": pl.slot,
+            "docIndex": pl.page.doc_id,
+            "pageIndex": pl.page.index,
+            "srcLabel": pl.page.label,
+            "srcWidthPt": r6(pl.page.raw_w),
+            "srcHeightPt": r6(pl.page.raw_h),
+            "srcOriginXpt": r6(pl.page.ox),
+            "srcOriginYpt": r6(pl.page.oy),
+            "pageRotate": pl.page.page_rot,
+            "effWidthPt": r6(pl.page.eff_w),
+            "effHeightPt": r6(pl.page.eff_h),
+            "scale": r6(pl.scale),
+            "rotateCw": pl.rot_cw,
+            "cell": {"slot": pl.slot, "x": r6(cx), "y": r6(cy), "w": r6(cw), "h": r6(ch)},
+            "rect": {"x": r6(pl.x), "y": r6(pl.y), "w": r6(pl.w), "h": r6(pl.h)},
+            "ctm": [r6(v) for v in pl.ctm],
+            "fitsInCell": fits,
+        })
+    return {
+        "sheetIndex": sheet_no,
+        "widthPt": r6(sheet.sheet_w),
+        "heightPt": r6(sheet.sheet_h),
+        "cols": sheet.cols,
+        "rows": sheet.rows,
+        "up": sheet.up,
+        "landscape": sheet.sheet_w > sheet.sheet_h,
+        "cellWPt": r6(raw_cells[0][2]),
+        "cellHPt": r6(raw_cells[0][3]),
+        "cells": cells,
+        "minScale": r6(min(p["scale"] for p in placements)) if placements else None,
+        "placements": placements,
+    }
+
+
+def golden_argv(args) -> list:
+    """可复现的参数回放：只写相对路径与默认值之外的 flag。"""
+    argv = list(args.files)
+    argv += ["--up", str(args.up)]
+    if args.paper != "a4":
+        argv += ["--paper", args.paper]
+    if args.margin != 4.0:
+        argv += ["--margin", f"{args.margin:g}"]
+    if args.gutter:
+        argv += ["--gutter", f"{args.gutter:g}"]
+    if args.order != "across":
+        argv += ["--order", args.order]
+    if args.rotate != "none":
+        argv += ["--rotate", args.rotate]
+    if args.orientation != "auto":
+        argv += ["--orientation", args.orientation]
+    if args.pages:
+        argv += ["--pages", args.pages]
+    if args.reverse:
+        argv += ["--reverse"]
+    if args.trim:
+        argv += ["--trim"]
+    if args.one_to_one:
+        argv += ["--one-to-one"]
+    if args.allow_upscale:
+        argv += ["--allow-upscale"]
+    return argv
+
+
+def golden_build(args) -> None:
+    """--golden 路径：只产出 JSON，不写 PDF、不跑 overlay_pdf()（gs 二次生成会引入
+    非确定性与 gs 版本依赖，layout-spec §9.5）。版面语义与 build() 完全同构。"""
+    pages = load_sources(args.files, args.pages, args.reverse,
+                         args.trim, args.trim_inset * MM)
+    if not pages:
+        raise SystemExit("没有可用页面")
+    paper = PAPERS[args.paper]
+    margin = args.margin * MM
+    gutter = args.gutter * MM
+    up = args.cols * args.rows if (args.cols and args.rows) else args.up
+    allow_rotate = args.rotate == "auto"
+    warnings: list = []
+    specs = plan_groups(pages, up, paper, margin, gutter, args.order, allow_rotate,
+                        args.one_to_one, args.orientation, args.allow_upscale,
+                        warnings if args.one_to_one else None)
+    sheets = [solve_sheet_for_golden(g, up, paper, margin, gutter, args.order,
+                                     allow_rotate, args.one_to_one, args.orientation,
+                                     args.allow_upscale, warnings)
+              for g in specs]
+    doc = {
+        "case": os.path.splitext(os.path.basename(args.golden))[0],
+        "schema": GOLDEN_SCHEMA,
+        "tool": "tools/nup.py",
+        "argv": golden_argv(args),
+        "paper": args.paper,
+        "up": up,
+        "order": args.order,
+        "orientation": args.orientation,
+        "rotate": args.rotate,
+        "trim": bool(args.trim),
+        "trimInsetMm": args.trim_inset,
+        "reverse": bool(args.reverse),
+        "oneToOne": bool(args.one_to_one),
+        "allowUpscale": bool(args.allow_upscale),
+        "marginMm": args.margin,
+        "gutterMm": args.gutter,
+        "ptPerMm": r6(MM),
+        "sheets": [sheet_to_json(s, args.order, margin, gutter, i)
+                   for i, s in enumerate(sheets, start=1)],
+        "warnings": warnings,
+    }
+    out_dir = os.path.dirname(args.golden)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with open(args.golden, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, sort_keys=True, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    print(f"golden → {args.golden}（版 {len(sheets)} 张，warning {len(warnings)} 条）")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="N-up 矢量拼版原型")
     ap.add_argument("files", nargs="+")
-    ap.add_argument("-o", "--output", required=True)
+    ap.add_argument("-o", "--output", default=None,
+                    help="输出 PDF（只用 --golden 导出基准时可省略）")
     ap.add_argument("--up", type=int, default=4, choices=(1, 2, 3, 4, 6, 8, 9, 16))
     ap.add_argument("--cols", type=int, default=None)
     ap.add_argument("--rows", type=int, default=None)
@@ -450,7 +651,15 @@ def main() -> None:
     ap.add_argument("--allow-upscale", action="store_true",
                     help="允许放大超过 100%%（默认关：裁白边后格子比内容大时不得无限放大）")
     ap.add_argument("--report-max", type=int, default=4)
-    build(ap.parse_args())
+    ap.add_argument("--golden", default=None, metavar="OUT.json",
+                    help="导出黄金基准 JSON（layout-spec §9）；不写 PDF、不改版面语义")
+    args = ap.parse_args()
+    if args.golden:
+        golden_build(args)
+        return
+    if not args.output:
+        raise SystemExit("需要 -o/--output（只导出基准时用 --golden）")
+    build(args)
 
 
 if __name__ == "__main__":

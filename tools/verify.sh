@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# tools/verify.sh <sprint-id> —— 机械验证（docs/workflow.md §6 契约）
+#
+# stdout 最后一行必须是 JSON：
+#   {"sprint":"S1-P0","passed":true,"checks":[{"name":"golden_count","ok":true,"detail":"12/12"}]}
+# 退出码 0 = 过，非 0 = 不过。skipped 的检查记 ok:true + ok_skipped:true，不算失败。
+#
+# 判据逐字来自 docs/briefs/S1-P0.md §6；g6_per_sheet_solve 来自 docs/decisions.md
+# 2026-12-03 S1-P0 裁定（G6 的判据改为"每版独立求解"）。**不许为了让脚本变绿而放宽。**
+set -uo pipefail
+
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0）" >&2; }
+
+sprint=${1:-}
+if [ -z "$sprint" ]; then usage; exit 2; fi
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+
+spec=docs/layout-spec.md
+golden_dir=tests/golden
+checks_file=$(mktemp)
+trap 'rm -f "$checks_file"' EXIT
+
+# 追加一条检查结果（JSON 行）
+add_check() { # name  ok(true/false)  detail
+  python3 - "$1" "$2" "$3" <<'PY' >> "$checks_file"
+import json, sys
+print(json.dumps({"name": sys.argv[1], "ok": sys.argv[2] == "true",
+                  "detail": sys.argv[3]}, ensure_ascii=False))
+PY
+}
+
+# 环境不具备的跳过（brief §6：记 skipped 且不影响 passed）
+add_skipped() { # name detail
+  python3 - "$1" "$2" <<'PY' >> "$checks_file"
+import json, sys
+print(json.dumps({"name": sys.argv[1], "ok": True, "ok_skipped": True,
+                  "detail": sys.argv[2]}, ensure_ascii=False))
+PY
+}
+
+# 未知 sprint：不许"没实现就当过"
+if [ "$sprint" != "S1-P0" ]; then
+  add_check "sprint_id" "false" "verify.sh 目前只实现 S1-P0 的判据（收到 $sprint）"
+  python3 - "$sprint" "$checks_file" <<'PY'
+import json, sys
+checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+print(json.dumps({"sprint": sys.argv[1],
+                  "passed": all(c["ok"] for c in checks), "checks": checks},
+                 ensure_ascii=False))
+PY
+  exit 1
+fi
+
+# ---------------------------------------------------------------- 1) spec_sections
+if [ ! -f "$spec" ]; then
+  add_check "spec_sections" "false" "$spec 不存在"
+else
+  have_i=0; miss_i=""
+  for n in 1 2 3 4 5 6 7; do
+    if grep -qE "^### I$n\b" "$spec"; then have_i=$((have_i + 1)); else miss_i="$miss_i I$n"; fi
+  done
+  have_g=0; miss_g=""
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if grep -qE "^### G$n\b" "$spec"; then have_g=$((have_g + 1)); else miss_g="$miss_g G$n"; fi
+  done
+  if [ "$have_i" -eq 7 ] && [ "$have_g" -eq 12 ]; then
+    add_check "spec_sections" "true" "I:$have_i/7 G:$have_g/12"
+  else
+    add_check "spec_sections" "false" "缺${miss_i}${miss_g}（I:$have_i/7 G:$have_g/12）"
+  fi
+fi
+
+# ---------------------------------------------------------------- 2..6) golden 相关
+python3 - "$golden_dir" "$spec" <<'PY' >> "$checks_file"
+import glob, json, os, sys
+
+golden_dir, spec = sys.argv[1], sys.argv[2]
+EXPECT = {  # brief §6：scale 落在这些区间即算过
+    "G04": (0.426, 0.428, 0.427),
+    "G08": (0.712, 0.714, 0.713),
+    "G09": (0.995, 0.997, 0.996),
+}
+EPS = 1e-6
+out = []
+
+
+def check(name, ok, detail):
+    out.append({"name": name, "ok": bool(ok), "detail": detail})
+
+
+def load_case(case):
+    path = os.path.join(golden_dir, f"{case}.json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def valid_schema(doc):
+    """schema 合法 = 顶层 sheets/warnings 在位，且 sheets[].placements[].ctm 是长度 6 的数组。"""
+    for key in ("case", "schema", "sheets", "warnings", "oneToOne", "allowUpscale"):
+        if key not in doc:
+            return f"缺顶层字段 {key}"
+    if not isinstance(doc["sheets"], list) or not isinstance(doc["warnings"], list):
+        return "sheets/warnings 不是数组"
+    for s in doc["sheets"]:
+        for key in ("widthPt", "heightPt", "cols", "rows", "landscape", "cells", "placements"):
+            if key not in s:
+                return f"sheet 缺字段 {key}"
+        if not isinstance(s["cells"], list) or len(s["cells"]) != s["cols"] * s["rows"]:
+            return "cells 不是 cols*rows 的数组"
+        for p in s["placements"]:
+            for key in ("slot", "scale", "rotateCw", "rect", "ctm"):
+                if key not in p:
+                    return f"placement 缺字段 {key}"
+            ctm = p["ctm"]
+            if not isinstance(ctm, list) or len(ctm) != 6 or not all(num(v) for v in ctm):
+                return "ctm 不是长度 6 的数值数组"
+            if not isinstance(p["rect"], dict) or any(k not in p["rect"] for k in ("x", "y", "w", "h")):
+                return "rect 缺 x/y/w/h"
+    return None
+
+
+def scales(doc):
+    return [p["scale"] for s in doc["sheets"] for p in s["placements"]]
+
+
+# ---- golden_count：恰好 12 个 JSON + 每个 schema 合法
+files = sorted(glob.glob(os.path.join(golden_dir, "*.json")))
+cases = [os.path.splitext(os.path.basename(f))[0] for f in files]
+want = [f"G{i:02d}" for i in range(1, 13)]
+docs = {}
+if len(files) != 12:
+    check("golden_count", False, f"{golden_dir}/ 有 {len(files)} 个 JSON，要求恰好 12")
+elif sorted(cases) != want:
+    check("golden_count", False, f"文件名应为 {' '.join(want)}，实到 {' '.join(cases)}")
+else:
+    bad = []
+    for case in want:
+        doc = load_case(case)
+        err = valid_schema(doc) if doc is not None else "读不到"
+        if err:
+            bad.append(f"{case}:{err}")
+        else:
+            docs[case] = doc
+    if bad:
+        check("golden_count", False, "schema 不合法：" + "; ".join(bad))
+    else:
+        total = sum(len(s["placements"]) for d in docs.values() for s in d["sheets"])
+        check("golden_count", True, f"12/12 schema ok（共 {total} 个 placement）")
+
+# ---- expected_values：G4 / G8 / G9 的 scale 区间
+miss, vals = [], []
+for case, (lo, hi, target) in EXPECT.items():
+    doc = docs.get(case)
+    if not doc:
+        miss.append(f"{case}:missing")
+        continue
+    got = [s.get("minScale") for s in doc["sheets"]] or scales(doc)
+    vals.append(f"{case}={got}")
+    for g in got:
+        if g is None or not (lo <= g <= hi):
+            miss.append(f"{case}:{g}∉[{lo},{hi}]")
+if miss:
+    check("expected_values", False, "; ".join(miss))
+else:
+    check("expected_values", True, "G4∈[0.426,0.428] G8∈[0.712,0.714] G9∈[0.995,0.997] " + " ".join(vals))
+
+# ---- upscale_cap：G10 的 scale 恰为 1.0 且 allowUpscale=false
+doc = docs.get("G10")
+if not doc:
+    check("upscale_cap", False, "G10 缺失")
+elif doc["allowUpscale"] is not False:
+    check("upscale_cap", False, "G10.allowUpscale 应为 false")
+else:
+    got = scales(doc)
+    ok = bool(got) and all(abs(v - 1.0) <= EPS for v in got)
+    check("upscale_cap", ok, f"allowUpscale=false，scale={got}（要求恰为 1.0）")
+
+# ---- rotate_case：G7 有非零 rotateCw 且 sheet 横向
+doc = docs.get("G07")
+if not doc:
+    check("rotate_case", False, "G07 缺失")
+else:
+    hits = [s for s in doc["sheets"]
+            if any(p["rotateCw"] % 360 != 0 for p in s["placements"])
+            and s["widthPt"] > s["heightPt"]]
+    detail = " ".join(f"{s['widthPt']}x{s['heightPt']}/rotateCw="
+                      f"{sorted({p['rotateCw'] for p in s['placements']})}" for s in doc["sheets"])
+    check("rotate_case", bool(hits), f"横向且有非零 rotateCw 的版数={len(hits)}；{detail}")
+
+# ---- g6_per_sheet_solve（decisions.md 2026-12-03 裁定）：不裁剪 + 每版 scale ≤ 各格上限 + 允许版间不同
+doc = docs.get("G06")
+if not doc:
+    check("g6_per_sheet_solve", False, "G06 缺失")
+else:
+    problems, mins = [], []
+    for s in doc["sheets"]:
+        mins.append(s.get("minScale"))
+        for p in s["placements"]:
+            if p.get("fitsInCell") is not True:
+                problems.append(f"版{s['sheetIndex']} slot{p['slot']} 越格（被裁剪风险）")
+            if p["scale"] > 1.0 + EPS:
+                problems.append(f"版{s['sheetIndex']} slot{p['slot']} scale={p['scale']}>1.0")
+            extra = (p["rotateCw"] - p["pageRotate"]) % 360
+            ew, eh = (p["effWidthPt"], p["effHeightPt"]) if extra in (0, 180) \
+                else (p["effHeightPt"], p["effWidthPt"])
+            cap = min(p["cell"]["w"] / ew, p["cell"]["h"] / eh)
+            if p["scale"] > cap + EPS:
+                problems.append(f"版{s['sheetIndex']} slot{p['slot']} scale={p['scale']}>格上限{cap:.6f}")
+    distinct = len({round(v, 6) for v in mins})
+    if not problems and len(doc["sheets"]) >= 2 and distinct >= 2:
+        check("g6_per_sheet_solve", True,
+              f"{len(doc['sheets'])} 版独立求解 minScale={mins}（互不相同）；全部 fitsInCell=true")
+    else:
+        check("g6_per_sheet_solve", False,
+              f"minScale={mins} 互不相同数={distinct}；问题：{problems or '无'}")
+
+for c in out:
+    print(json.dumps(c, ensure_ascii=False))
+PY
+
+# ---------------------------------------------------------------- 7) golden_deterministic
+n_json=$(ls "$golden_dir"/*.json 2> /dev/null | wc -l)
+if [ "$n_json" -ne 12 ]; then
+  add_check "golden_deterministic" "false" "$golden_dir/ 有 $n_json 个 JSON，无法比哈希"
+else
+  hash_before=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
+  mkdir -p tmp
+  if bash tools/gen_golden.sh > /dev/null 2> tmp/gen_golden.err; then
+    hash_after=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
+    if [ "$hash_before" = "$hash_after" ]; then
+      add_check "golden_deterministic" "true" "重跑 gen_golden.sh 后 sha256=${hash_before:0:16}… 不变"
+    else
+      add_check "golden_deterministic" "false" "${hash_before:0:16}… → ${hash_after:0:16}…（重跑结果变了）"
+    fi
+  else
+    add_check "golden_deterministic" "false" "tools/gen_golden.sh 跑失败：$(tail -c 300 tmp/gen_golden.err | tr '\n' ' ')"
+  fi
+fi
+
+# ---------------------------------------------------------------- 8) gradle_skeleton
+if ! command -v java > /dev/null 2>&1; then
+  add_skipped "gradle_skeleton" "skipped: no JDK（java 不在 PATH；brief §6 规定不影响 passed）"
+else
+  if [ -x ./gradlew ]; then GRADLE=./gradlew; elif command -v gradle > /dev/null 2>&1; then GRADLE=gradle; else GRADLE=""; fi
+  if [ -z "$GRADLE" ]; then
+    add_check "gradle_skeleton" "false" "有 java 但既无 ./gradlew 也无 gradle"
+  elif "$GRADLE" -q :core:test > tmp/verify_gradle.log 2>&1; then
+    add_check "gradle_skeleton" "true" "$GRADLE :core:test 绿"
+  else
+    add_check "gradle_skeleton" "false" "$GRADLE :core:test 失败：$(tail -c 300 tmp/verify_gradle.log | tr '\n' ' ')"
+  fi
+fi
+
+# ---------------------------------------------------------------- 输出契约
+python3 - "$sprint" "$checks_file" <<'PY'
+import json, sys
+checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+if not checks:
+    print(json.dumps({"sprint": sys.argv[1], "passed": False,
+                      "checks": [{"name": "verify_internal", "ok": False,
+                                  "detail": "没有任何检查结果"}]}, ensure_ascii=False))
+    sys.exit(3)
+passed = all(c["ok"] for c in checks)
+print(json.dumps({"sprint": sys.argv[1], "passed": passed, "checks": checks},
+                 ensure_ascii=False))
+sys.exit(0 if passed else 1)
+PY

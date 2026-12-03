@@ -195,7 +195,7 @@ data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
 | # | 场景 | 断言重点 |
 |---|---|---|
 | G1 | 4 页 A4 纵，2 页版 | cell 尺寸、页序 across |
-| G2 | 同上，order=down | slot 映射 |
+| G2 | 4 页 A4 纵，**4 页版** + `order=down`（2026-12-03 偏离原表：2×1 档下 across/down 重合，测不出映射） | `slot→pageIndex = [1,3,2,4]`（列主序）**且必须与 G1 不同** |
 | G3 | 5 页 4 页版 | 末版只放 1 页、不重排 |
 | G4 | 16:9 幻灯片 960×540，4 页版 | **自动切横向纸**（I7）、scale=42.7% |
 | G5 | 同上 6 页版 | 3×2 横排、scale=35.3% |

@@ -1,5 +1,5 @@
 # 中间产物一律进 tmp/（见 docs/workflow.md §7）
-tmp/
+tmp/*
 !tmp/.gitkeep
 
 # Ghostscript / poppler 渲染残留

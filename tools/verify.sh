@@ -6,7 +6,11 @@
 # 退出码 0 = 过，非 0 = 不过。skipped 的检查记 ok:true + ok_skipped:true，不算失败。
 #
 # 判据逐字来自 docs/briefs/S1-P0.md §6；g6_per_sheet_solve 来自 docs/decisions.md
-# 2026-12-03 S1-P0 裁定（G6 的判据改为"每版独立求解"）。**不许为了让脚本变绿而放宽。**
+# 2026-12-03 S1-P0 裁定（G6 的判据改为"每版独立求解"）。
+# gradle_skeleton 按 2026-12-03 主会话补裁收紧（不放宽任何一项）：
+#   优先 wrapper（./gradlew）→ 单条命令包 timeout（默认 600s，可用 GRADLE_TIMEOUT 临时改）
+#   → 额外跑 :cli:compileKotlin（:core:test 不碰 :cli，只跑前者等于骨架只验了一半模块）。
+# **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
 usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0）" >&2; }
@@ -339,16 +343,43 @@ else
 fi
 
 # ---------------------------------------------------------------- 8) gradle_skeleton
+# 判据（brief §6 + 2026-12-03 主会话裁定）：
+#   - 优先 ./gradlew（wrapper）：骨架必须能在没有 ad-hoc 安装 Gradle 的机器上跑；
+#     只有 wrapper 不在时才退回系统 gradle，并在 detail 里说明退回了。
+#   - 一次调用同时跑 :core:test 与 :cli:compileKotlin。:core:test 不碰 :cli，
+#     若只跑前者，“骨架能跑”永远只盖住一半模块（decisions.md 2026-12-03：skipped 掩盖了真 bug）。
+#   - 单条命令包 timeout，超时记 failed，不许挂死整个 verify。
+GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-600}   # 秒；wrapper 首次跑会下载 distribution，所以给得宽
 if ! command -v java > /dev/null 2>&1; then
   add_skipped "gradle_skeleton" "skipped: no JDK（java 不在 PATH；brief §6 规定不影响 passed）"
 else
-  if [ -x ./gradlew ]; then GRADLE=./gradlew; elif command -v gradle > /dev/null 2>&1; then GRADLE=gradle; else GRADLE=""; fi
-  if [ -z "$GRADLE" ]; then
+  runner=""; runner_note=""
+  if [ -x ./gradlew ]; then
+    runner=./gradlew; runner_note="wrapper"
+  elif command -v gradle > /dev/null 2>&1; then
+    runner=gradle; runner_note="退回系统 gradle（./gradlew 不可执行或缺失）"
+  fi
+  if [ -z "$runner" ]; then
     add_check "gradle_skeleton" "false" "有 java 但既无 ./gradlew 也无 gradle"
-  elif "$GRADLE" -q :core:test > tmp/verify_gradle.log 2>&1; then
-    add_check "gradle_skeleton" "true" "$GRADLE :core:test 绿"
+  elif ! command -v timeout > /dev/null 2>&1; then
+    add_check "gradle_skeleton" "false" "没有 timeout 命令，不允许无上限地跑 gradle"
   else
-    add_check "gradle_skeleton" "false" "$GRADLE :core:test 失败：$(tail -c 300 tmp/verify_gradle.log | tr '\n' ' ')"
+    gradle_tasks=":core:test :cli:compileKotlin"
+    started=$SECONDS
+    timeout "$GRADLE_TIMEOUT" "$runner" -q $gradle_tasks > tmp/verify_gradle.log 2>&1
+    rc=$?
+    spent=$((SECONDS - started))
+    jar_note=""
+    if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+      jar_note="，wrapper jar $(wc -c < gradle/wrapper/gradle-wrapper.jar) B"
+    fi
+    case "$rc" in
+      0)   add_check "gradle_skeleton" "true" "$runner（$runner_note） $gradle_tasks 绿：${spent}s（timeout ${GRADLE_TIMEOUT}s${jar_note}）" ;;
+      124) add_check "gradle_skeleton" "false" "$runner $gradle_tasks 超 ${GRADLE_TIMEOUT}s 被 timeout 杀掉（exit 124，不挂死整个 verify）；日志尾：$(tail -c 200 tmp/verify_gradle.log | tr '\n' ' ')" ;;
+      126) add_check "gradle_skeleton" "false" "$runner 不可执行（timeout exit 126）；日志尾：$(tail -c 200 tmp/verify_gradle.log | tr '\n' ' ')" ;;
+      127) add_check "gradle_skeleton" "false" "$runner 找不到（timeout exit 127）；日志尾：$(tail -c 200 tmp/verify_gradle.log | tr '\n' ' ')" ;;
+      *)   add_check "gradle_skeleton" "false" "$runner（$runner_note） $gradle_tasks 失败（exit $rc，${spent}s）：$(tail -c 300 tmp/verify_gradle.log | tr '\n' ' ')" ;;
+    esac
   fi
 fi
 

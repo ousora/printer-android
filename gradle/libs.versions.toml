@@ -1,6 +1,7 @@
 # 单一版本源（implementation-plan.md §1.1）。
 # 只列当前真正用到的：S1 不引入任何 PDF 库、Android 依赖或测试框架以外的依赖（brief §3）。
-# 版本取自 implementation-plan §1.1 的选型表；本机无 Gradle，S1 未能实测解析（见 tmp/reports/S1-P0.impl.md）。
+# 版本取自 implementation-plan §1.1 的选型表；S1-P0 r2 已在 JDK 21.0.13.1（Temurin）+ Gradle 8.14.2
+# 上实测解析通过（仓库在 settings.gradle.kts 的 dependencyResolutionManagement 里声明，见那里）。
 [versions]
 kotlin = "2.4.21"
 junit = "5.11.4"

@@ -7,6 +7,9 @@ tmp/*
 pdftoppm.*
 
 # Android / Gradle
+# 注意：只有缓存与产物不入库。Gradle wrapper（gradlew、gradlew.bat、gradle/wrapper/**
+# 含 gradle-wrapper.jar）必须入库 —— 它是 A4 交付物，负责让 ./gradlew 在没有 ad-hoc
+# 安装 Gradle 的机器上也能跑（S1-P0 brief §4）。不要把 gradle/ 整个拉黑。
 .gradle/
 build/
 local.properties

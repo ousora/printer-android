@@ -214,6 +214,18 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 
 ---
 
+### 9.y 门禁命令必须「真跑」（2026-12-04 补）
+
+Gate 绿有三种假绿来源，逐个封：
+
+| 假绿 | 实例 | 封法 |
+|---|---|---|
+| 构建缓存 | `:core:test` 第二次跑变 `UP-TO-DATE`，XML 时间戳是上一轮的 → 「绿」证明不了本次执行 | gate 里强制 `--rerun-tasks`（或 `outputs.upToDateWhen { false }`）；**看 task 是否真执行，不看产物是否存在** |
+| 跳过当通过 | 无 JDK 时长期 `skipped`，掩盖了「骨架根本没声明仓库」这个真 bug | skipped 必须在 JSON 里显式列出并计数；宿主补好环境后**必须重跑**，不许沿用旧结论 |
+| 判据回填 | 期望值从被测产物现算，等于给实现盖章 | 期望值写进 brief §6 / plan §3，且**时间线早于产物**（verify 段核 git log） |
+
+另：**声称的环境变更要现场核实**。本仓库 decisions 曾写「不装系统 gradle」，实际 `/usr/bin/gradle` 9.9.3 装着——结论未受影响（`verify.sh` 优先 `./gradlew`），但文档说错就是错。
+
 ### 9.x 负例注入纪律（2026-12-03 事故补）
 
 - **做源码级注入之前先提交**（`git add -A && git commit`），或用 `cp` 做备份。

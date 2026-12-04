@@ -195,10 +195,19 @@ def grid_positions(cols: int, rows: int, order: str) -> list[tuple[int, int]]:
 
 
 def layout_options(up: int, paper: tuple[float, float],
-                   allow_orientation: bool) -> list[tuple[int, int, float, float]]:
-    """候选 (cols, rows, sheet_w, sheet_h)：包含纸的纵横两向。"""
+                   orientation: str) -> list[tuple[int, int, float, float]]:
+    """候选 (cols, rows, sheet_w, sheet_h)：**强制方向选定纸张尺寸**，不再过滤（layout-spec §3.1，
+    2026-12-04 BL-7 修正：旧写法「先给纵向尺寸、再用 LANDSCAPE 的 continue 滤」会让
+    orientation=landscape 的候选集恒空 ⇒ 必然 SystemExit）。auto 时纵向块整体在前；
+    正方形纸两向相同 ⇒ 去重。"""
     out = []
-    sizes = [paper, (paper[1], paper[0])] if allow_orientation else [paper]
+    if orientation == "portrait":
+        sizes = [paper]
+    elif orientation == "landscape":
+        sizes = [(paper[1], paper[0])]
+    else:  # auto
+        sizes = [paper, (paper[1], paper[0])]
+    sizes = list(dict.fromkeys(sizes))          # 正方形纸去重（保序）
     for (sw, sh) in sizes:
         for cols in range(1, up + 1):
             if up % cols:
@@ -285,13 +294,9 @@ def solve_sheet(pages: list[SrcPage], up: int, paper, margin: float,
     """在候选版面中选"最小缩放比例最大"的那个（保证同版内字号一致）。"""
     group = pages
     cap = float("inf") if allow_upscale else 1.0
-    allow_orient = orientation == "auto"
     best = None
-    for (cols, rows, sw, sh) in layout_options(up, paper, allow_orient):
-        if orientation == "portrait" and sw > sh:
-            continue
-        if orientation == "landscape" and sh > sw:
-            continue
+    for (cols, rows, sw, sh) in layout_options(up, paper, orientation):
+        # §3.1（2026-12-04 修正）：方向已在 layout_options() 里选定尺寸，这里不再过滤候选
         scales = []
         ok = True
         for i, pg in enumerate(group):

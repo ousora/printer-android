@@ -375,17 +375,31 @@ problems = []
 for mod in ("pypdf", "subprocess", "ctypes", "gs", "ghostscript"):
     if re.search(r"^\s*(import|from)\s+%s\b" % mod, text, re.M):
         problems.append(f"nupgeom.py import 了 {mod}（它必须是纯几何、裸 PATH 可跑）")
-# 身份：不许被 verify.sh 之外的构建 / 交付路径引用
-refs = subprocess.run(["grep", "-rl", "nupgeom", ".",
-                       "--include=*.kt", "--include=*.kts", "--include=*.gradle",
-                       "--include=*.sh", "--include=*.js", "--include=*.toml"],
-                      capture_output=True, text=True).stdout.split()
+# 身份：不许被 verify.sh 之外的构建 / 交付路径引用。
+# **只扫 `git ls-files`，不扫工作树**（BL-10 + workflow §9.u）：`grep -rl .` 会把 §9.x 要求放在
+# tmp/ 的实验副本当成引用方 —— 验证纪律与门禁互相打架，门禁因此不可重复（假红）。
+SCAN_SUFFIX = (".kt", ".kts", ".gradle", ".sh", ".js", ".toml", ".py")
+tracked = [p for p in subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True).stdout.split("\0") if p]
+if not tracked:
+    problems.append("git ls-files 没有输出：不许退化成扫工作树（§9.u）")
+scanned, refs = 0, []
+for p in tracked:
+    if not p.endswith(SCAN_SUFFIX):
+        continue
+    scanned += 1
+    try:
+        if "nupgeom" in open(p, encoding="utf-8", errors="replace").read():
+            refs.append("./" + p)
+    except OSError as e:
+        problems.append(f"跟踪文件 {p} 读不了：{e}")
+refs = sorted(set(refs))
 allowed = {"./tools/verify.sh", "./tools/nupgeom.py"}
 extra = sorted(set(refs) - allowed)
 if extra:
     problems.append(f"nupgeom.py 被交付/构建路径引用了：{extra}（它只是归因参照实现，判据不许读它）")
 print(json.dumps({"name": "nupgeom_ref_only", "ok": not problems,
-                  "detail": (f"纯几何（零 pypdf/gs/subprocess import）；引用方只有 {' '.join(sorted(set(refs)))} —— 不在任何构建/交付路径里；"
+                  "detail": (f"纯几何（零 pypdf/gs/subprocess import）；只扫 git ls-files 的 {scanned} 个跟踪文件（工作树未跟踪文件不计，§9.u/BL-10），"
+                             f"引用方只有 {' '.join(refs)} —— 不在任何构建/交付路径里；"
                              f"runner 红时用它做 B1 归因，不拿它当引擎" if not problems else "红：" + "; ".join(problems))}, ensure_ascii=False))
 PY
   fi

@@ -30,13 +30,28 @@ object LayoutEngine {
     }
 
     /**
-     * 候选枚举（layout-spec §3.1）。**枚举顺序是规范的一部分**：目标函数取严格 `>`，
-     * 并列时先出现者胜出 ⇒ 纵向先、横向后，`cols` 升序，只允许整除。
+     * 强制方向 = **选定纸张尺寸**，不是「先给纵向、再用 `continue` 过滤」（layout-spec §3.1，2026-12-04 BL-7 修正）。
+     * `Papers` 里永远是纵向定义，旧写法下 `LANDSCAPE` 会被 `sheetH > sheetW` 那条 `continue` 滤光
+     * ⇒ 候选恒空 ⇒ `orientation = landscape` 必然抛 [NoLayoutException]（判据 `orientation_forced_literals`）。
+     * `AUTO` 保持「纵向块整体在前」的规范顺序；正方形纸两向相同 ⇒ 去重。
      */
-    fun layoutOptions(up: Int, paper: Pair<Double, Double>, allowOrientation: Boolean): List<Candidate> {
-        val sizes = if (allowOrientation) listOf(paper, paper.second to paper.first) else listOf(paper)
+    fun paperSizes(paper: Pair<Double, Double>, orientation: PaperOrientation): List<Pair<Double, Double>> {
+        val sizes = when (orientation) {
+            PaperOrientation.PORTRAIT -> listOf(paper)
+            PaperOrientation.LANDSCAPE -> listOf(paper.second to paper.first)
+            PaperOrientation.AUTO -> listOf(paper, paper.second to paper.first)
+        }
+        return sizes.distinct()
+    }
+
+    /**
+     * 候选枚举（layout-spec §3.1）。**枚举顺序是规范的一部分**：目标函数取严格 `>`，
+     * 并列时先出现者胜出 ⇒ 纵向先、横向后，`cols` 升序，只允许整除
+     * （判据 `layout_options_sequence` 与 `tie_prefers_first_candidate`）。
+     */
+    fun layoutOptions(up: Int, paper: Pair<Double, Double>, orientation: PaperOrientation): List<Candidate> {
         val out = ArrayList<Candidate>()
-        for ((sheetW, sheetH) in sizes) {
+        for ((sheetW, sheetH) in paperSizes(paper, orientation)) {
             for (cols in 1..up) {
                 if (up % cols != 0) continue
                 out += Candidate(cols, up / cols, sheetW, sheetH)
@@ -131,7 +146,9 @@ object LayoutEngine {
      *
      * 与原型的唯一差别（规格 §3.2 明确要求，brief §6.4）：`nup.py` 评分阶段用 `[0,90,270]`、
      * 产出阶段用 `[0,90,180,270]`；Kotlin **两阶段统一用 `[0,90,180,270]`**。
-     * `extra = 180` 不改变 `effW/effH`，且并列时先出现者胜 ⇒ 12 个用例的结果与原型逐位相同（已实测）。
+     * `extra = 180` 不改变 `effW/effH`，且并列时先出现者胜 ⇒ 两者结果相同。**但 12 个基准的
+     * `rotate` 全是 `none`，这句话在基准上不可判定**（verify r1 的 BL-4/5）；能区分 `[0,90,180,270]`
+     * 与 `[0,270,90,180]` 的输入由判据 `rotate_auto_literals` 提供。
      */
     fun solveSheet(
         group: List<SourcePage>, up: Int, paper: Pair<Double, Double>,
@@ -143,9 +160,8 @@ object LayoutEngine {
         var best: Candidate? = null
         var bestKey = Double.NEGATIVE_INFINITY
 
-        for (cand in layoutOptions(up, paper, orientation == PaperOrientation.AUTO)) {
-            if (orientation == PaperOrientation.PORTRAIT && cand.sheetW > cand.sheetH) continue
-            if (orientation == PaperOrientation.LANDSCAPE && cand.sheetH > cand.sheetW) continue
+        // §3.1（2026-12-04 修正）：方向在 `layoutOptions` 里选定尺寸，这里**不再过滤**。
+        for (cand in layoutOptions(up, paper, orientation)) {
 
             val scales = ArrayList<Double>()
             var ok = true

@@ -2546,7 +2546,11 @@ if [ "$sprint" = "S2-P1b" ]; then
   gradle_log=tmp/S2-P1b.gradle.log
   gen_log=tmp/S2-P1b.gen.log
   probe_file=cli/src/main/kotlin/com/networkprint/cli/InternalProbe.kt
+  launcher_manifest=tmp/S2-P1b.launcher.json   # 判据 2 写、判据 5–9 读（F1：产物新鲜度闸门）
   mkdir -p "$par_dir" "$inj_dir"
+  # F1（review.0 P1 第 1 条）：闸门依据必须是**本轮**的。上一轮留下的 manifest 会给旧 launcher 背书，
+  # 于是「:core 编译失败 → 没重装 → 判据 5–9 拿旧产物比新源码」这一条路径没人守。先删，只有判据 2 成功才写。
+  rm -f "$launcher_manifest"
 
   # ---- 0) 样本现生成（brief §5「不许拿 tmp/ 的历史 PDF 当输入」）
   # tmp/rot90.pdf 不是 tools/samples/build.sh 的产物（layout-spec §0.7：由 gen_golden.sh 现生成），
@@ -2635,8 +2639,47 @@ PY
     elif [ ! -x "$nupcli_bin" ]; then
       add_check "gradle_skeleton" "false" ":cli:installDist 退出 0 但没有 $nupcli_bin（brief §1 的可演示入口不成立）；日志全部 task 行 [${all_task_lines}]"
     else
-      add_check "gradle_skeleton" "true" \
-        "真跑证据（三行原文）：\"$core_line\" / \"$pdfbox_line\" / \"$cli_line\"（无 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；--console=plain + --rerun-tasks）；:cli:installDist 产出 $nupcli_bin；wrapper 优先、单条命令包 timeout ${GRADLE_TIMEOUT}s，rc=0，${spent}s；不含 :core:test（S2 的门禁是 runGoldenRunner，brief §8 Q3）；日志 $gradle_log"
+      # F1（review.0 P1 第 1 条）：installDist 成功后把「产物的新鲜度」写成可机械断言的契约。
+      # max_src_mtime = core+pdfbox+cli 三个模块全部 .kt 的最新 mtime：判据 5–9 用它判断
+      # 「手上这份 launcher 是不是本次 build 出来的」，而不是凭「文件存在」就当本轮产物。
+      launcher_note=$(python3 - "$nupcli_bin" "$launcher_manifest" <<'PY'
+import hashlib, json, os, sys
+
+bin_path, out = sys.argv[1], sys.argv[2]
+MODS = ["core/src/main", "pdfbox/src/main", "cli/src/main"]
+srcs = []
+for d in MODS:
+    for dp, _dirs, fs in os.walk(d):
+        for f in fs:
+            if f.endswith(".kt"):
+                p = os.path.join(dp, f)
+                srcs.append((int(os.path.getmtime(p)), p))
+if not srcs:
+    sys.stderr.write(f"{MODS} 里没有任何 .kt：max_src_mtime 无从谈起\n")
+    raise SystemExit(1)
+max_mtime, max_file = max(srcs)
+doc = {
+    "launcher": bin_path,
+    "sha256": hashlib.sha256(open(bin_path, "rb").read()).hexdigest(),
+    "mtime": int(os.path.getmtime(bin_path)),
+    "max_src_mtime": max_mtime,
+    "max_src_file": max_file,
+    "src_kt_count": len(srcs),
+    "built_from": ["core", "pdfbox", "cli"],
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, ensure_ascii=False, indent=2)
+print(f"新鲜度契约 {out}：sha256={doc['sha256'][:16]}… mtime={doc['mtime']} max_src_mtime={doc['max_src_mtime']}（{doc['max_src_file']}）built_from={','.join(doc['built_from'])}（{doc['src_kt_count']} 个 .kt）")
+PY
+)
+      manifest_rc=$?
+      if [ "$manifest_rc" -ne 0 ] || [ ! -s "$launcher_manifest" ]; then
+        add_check "gradle_skeleton" "false" \
+          ":cli:installDist 退出 0 但写不出 $launcher_manifest（exit $manifest_rc）：判据 5–9 的 launcher 新鲜度闸门没有本轮依据（F1），本分支不许记绿：$(tail -c 200 "$gradle_log" | tr '\n' ' ')"
+      else
+        add_check "gradle_skeleton" "true" \
+          "真跑证据（三行原文）：\"$core_line\" / \"$pdfbox_line\" / \"$cli_line\"（无 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；--console=plain + --rerun-tasks）；:cli:installDist 产出 $nupcli_bin；$launcher_note；判据 5–9 开头都重读这份 manifest 并复算 sha256/mtime（F1）；wrapper 优先、单条命令包 timeout ${GRADLE_TIMEOUT}s，rc=0，${spent}s；不含 :core:test（S2 的门禁是 runGoldenRunner，brief §8 Q3）；日志 $gradle_log"
+      fi
     fi
   fi
 
@@ -2791,23 +2834,71 @@ PROBE
     fi
   fi
 
+  # ---- 判据 5–9 共用的 launcher 新鲜度闸门（review.0 P1 第 1 条 / fix r1 F1）
+  # 三条断言，命中任何一条都**记红**并写明是哪一条（不是「无法判定」、也不 continue 到后面的对拍）：
+  #   ① manifest 不在（判据 2 的 :cli:installDist 没成功 ⇒ 本轮没有产物依据）；
+  #   ② sha256 不匹配（当前 $nupcli_bin 不是那次 installDist 产出的那份文件）；
+  #   ③ launcher mtime < max_src_mtime（产物之后源码被改过 ⇒ 旧 launcher 不得当新产物用）。
+  launcher_gate() { # stdout：空 = 绿；否则一条可直接拼进 detail 的红色原因
+    if [ ! -f "$launcher_manifest" ]; then
+      echo "launcher 非本轮产物：$launcher_manifest 不存在 ⇒ 判据 2 的 :cli:installDist 没成功，本轮没有记录过 launcher 的 sha256/mtime，旧 $nupcli_bin 不能当新产物用"
+      return 0
+    fi
+    python3 - "$nupcli_bin" "$launcher_manifest" <<'PY'
+import hashlib, json, os, sys, time
+
+bin_path, manifest_path = sys.argv[1], sys.argv[2]
+
+
+def stamp(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+try:
+    m = json.load(open(manifest_path, encoding="utf-8"))
+except Exception as e:
+    print(f"launcher 非本轮产物：{manifest_path} 读不了（{e}）⇒ {bin_path} 的新鲜度没有依据")
+    raise SystemExit
+if not os.path.isfile(bin_path):
+    print(f"launcher 非本轮产物：{bin_path} 不存在（{manifest_path} 记的是本轮 :cli:installDist 的产物，文件已经不在了）")
+    raise SystemExit
+sha = hashlib.sha256(open(bin_path, "rb").read()).hexdigest()
+if sha != m.get("sha256"):
+    print(f"launcher 非本轮产物：sha256 不匹配（当前 {bin_path} = {sha[:16]}…，判据 2 记下 = {str(m.get('sha256'))[:16]}…）⇒ 当前文件不是那次 installDist 产出的那份")
+    raise SystemExit
+mtime = int(os.path.getmtime(bin_path))
+max_src = int(m.get("max_src_mtime", 0))
+if mtime < max_src:
+    print(f"launcher 非本轮产物：mtime < max_src_mtime（{bin_path} mtime={mtime} {stamp(mtime)} < {m.get('max_src_file')} mtime={max_src} {stamp(max_src)}）⇒ 产物之后源码被改过，本轮判据读的是旧 launcher")
+    raise SystemExit
+PY
+  }
+
   # ---- 5) plan_json_parity（brief §6 #5 + §6.1）：同一份参数跑 nupcli --plan-json 与 nup.py --golden
-  python3 - "$par_dir" <<'PY' >> "$checks_file"
+  lg=$(launcher_gate)
+  python3 - "$par_dir" "$lg" <<'PY' >> "$checks_file"
 import json, os, subprocess, sys
 
 par_dir = sys.argv[1]
+launcher_gate_detail = sys.argv[2]
 TOL = 1e-6          # brief §7 H3：对拍档（基准本身就是 r6 产物）
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+if launcher_gate_detail:
+    print(json.dumps({"name": "plan_json_parity", "ok": False,
+                      "detail": f"红：{launcher_gate_detail}（F1 闸门：判据 2 没确认本轮产物 ⇒ 五组对拍不执行；这不是「无法判定」，是「读了旧 launcher 就对不上」的源头）"},
+                     ensure_ascii=False))
+    raise SystemExit
 
 # 五组 = brief §6.1 逐字。A1 是**加法**不是替换：brief 的 C2 看点写「71.3% 量级」，
-# 但那个量级属于 `--up 4 --trim`（= 入库基准 G08 的参数；C2 字面参数实测 99.6%），
-# 所以额外拿 CLI 产物比一次**入库基准 G08.json**，把 scale=0.712769 / ctm e/f 钉住。
+# 但那个量级属于 `--up 4 --trim`（与入库基准 G08 同参数；C2 字面参数实测 99.6%），
+# 所以额外加一组 A1：与 `nup.py --golden` 的**同参数产物**比，把 scale=0.712769 / ctm e/f 钉住。
+# 代码不读 tests/golden/G08.json —— G08 只是「71.3% 量级」这个锚点的参照，不是本判据的数据源。
 GROUPS = [
     ("C1", ["--pages", "1-4", "--up", "4", "tmp/a4doc.pdf"], "页序 across、slot 映射"),
     ("C2", ["--pages", "1-4", "--up", "2", "--trim", "tmp/inv.pdf"], "裁白边：rect 原点偏移"),
     ("C3", ["--up", "6", "--order", "down", "tmp/slides.pdf"], "自动切横 + 多行 slot"),
     ("C4", ["--paper", "a5", "--up", "9", "--margin", "10", "--gutter", "5", "tmp/a4doc.pdf"], "非默认纸/边距/间距"),
-    ("A1", ["--up", "4", "--trim", "tmp/inv.pdf"], "G08 锚点（裁白边 71.3%）"),
+    ("A1", ["--up", "4", "--trim", "tmp/inv.pdf"], "与 nup.py --golden 同参数产物比（裁白边 71.3% 量级；G08 只是锚点参照）"),
 ]
 C5 = ["--one-to-one", "--up", "4", "--pages", "1-4", "tmp/a4doc.pdf"]
 
@@ -2933,7 +3024,8 @@ else:
 
 ok = not problems
 detail = (
-    f"{len(per_group)} 组逐字段一致（档 {TOL}，两边都是 r6 产物）：{'；'.join(per_group)}；"
+    f"{len(GROUPS)} 组内容对拍逐字段一致 + 1 组失败码格（档 {TOL}，两边都是 r6 产物）：{'；'.join(per_group)}；"
+    "口径：C1–C4、A1 是**内容对拍**（sheets/cells/placements/ctm 逐字段），C5 是**失败码格**——双方都 rc=1 时只比 rc 与失败文案，不比内容；"
     f"最大 |Δ| = {worst[0]:g} @ {worst[1] or '—（0 差异）'}；"
     "字段集 = brief §6 列表 ∪ G01.json 字段全集（sheets 10 项 + cells[] + placements 14 项 + rect/cell/ctm[6]；"
     "brief 写的 colWPt 在 sheet_to_json() 里不存在，实到 cellWPt/cellHPt → 按后者比，report §5 记这条）"
@@ -2943,21 +3035,35 @@ PY
   guard_segment $? "plan_json_parity" "S2-P1b §5 对拍块"
 
   # ---- 6) cli_pdf_output（brief §6 #6）：页数 = plan-json 的 sheets 数；每页 MediaBox = widthPt×heightPt（±1e-3）；
-  #           每页内容流非空（≥200 B）。
+  #           每页内容流非空（≥200 B）；每个 Form XObject 无 /Matrix、/BBox = 来源页 MediaBox、form 流 ≥200 B。
   # 「每页内容流」按「这页真正被画出来的字节」算 = 页内容流 + 它引用的 Form XObject 流：PDFBox 把源页内容
   # 放进 Form XObject（brief §2 B-1 要求保矢量、不重编码），页流本身只剩 q/cm/Do/Q（C2 实测 106 B）。
   # 只比页流会让合法的 2 页版判红，所以两个数字都写进 detail，不藏。
-  python3 - "$par_dir" <<'PY' >> "$checks_file"
+  # F2（review.0 P1 第 2 条）：`PdfBoxImposer.normalizeForm` 的两个动作以前零覆盖 —— 删掉
+  # `removeItem(COSName.MATRIX)` 后页数/MediaBox/字节/页流 cm↔ctm/plan_json_parity 全不变，gate 绿而渲染转
+  # 两次（I5）。现在逐个 Form XObject 断言：① 没有 /Matrix；② /BBox == 来源页 MediaBox [x0,y0,x0+w,y0+h]
+  # （x0/y0 从源页回读，不硬编码 0；来源页由 plan json 的 docIndex/pageIndex 定位）；③ form 自己的流 ≥200 B。
+  # 另加两条弱一点但必要的约束：BBox 的 w/h ≥ placement 的 srcWidthPt/srcHeightPt，srcOrigin* 落在 BBox 内。
+  # --trim 组的口径写进 detail：form 的 /BBox 是整页 MediaBox，trim 只进 ctm 平移与参与几何的源矩形，
+  # 不裁 form 可视区（与 nup.py:424 `merge_transformed_page(..., expand=False)` 同口径）。
+  lg=$(launcher_gate)
+  python3 - "$par_dir" "$lg" <<'PY' >> "$checks_file"
 import json, os, re, subprocess, sys
 
 par_dir = sys.argv[1]
+launcher_gate_detail = sys.argv[2]
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+if launcher_gate_detail:
+    print(json.dumps({"name": "cli_pdf_output", "ok": False,
+                      "detail": f"红：{launcher_gate_detail}（F1 闸门：判据 2 没确认本轮产物 ⇒ 五组产物检查不执行）"},
+                     ensure_ascii=False))
+    raise SystemExit
 GROUPS = [
-    ("C1", ["--pages", "1-4", "--up", "4", "tmp/a4doc.pdf"]),
-    ("C2", ["--pages", "1-4", "--up", "2", "--trim", "tmp/inv.pdf"]),
-    ("C3", ["--up", "6", "--order", "down", "tmp/slides.pdf"]),
-    ("C4", ["--paper", "a5", "--up", "9", "--margin", "10", "--gutter", "5", "tmp/a4doc.pdf"]),
-    ("R90", ["--pages", "1-4", "--up", "4", "tmp/rot90.pdf"]),
+    ("C1", ["--pages", "1-4", "--up", "4", "tmp/a4doc.pdf"], ["tmp/a4doc.pdf"]),
+    ("C2", ["--pages", "1-4", "--up", "2", "--trim", "tmp/inv.pdf"], ["tmp/inv.pdf"]),
+    ("C3", ["--up", "6", "--order", "down", "tmp/slides.pdf"], ["tmp/slides.pdf"]),
+    ("C4", ["--paper", "a5", "--up", "9", "--margin", "10", "--gutter", "5", "tmp/a4doc.pdf"], ["tmp/a4doc.pdf"]),
+    ("R90", ["--pages", "1-4", "--up", "4", "tmp/rot90.pdf"], ["tmp/rot90.pdf"]),
 ]
 try:
     from pypdf import PdfReader
@@ -3001,6 +3107,43 @@ def stream_bytes(page):
     return page_bytes, form_bytes, raw
 
 
+# 内容流里的 `/Name Do`：画的是哪一个 Form XObject。顺序就是 placement 顺序（impose() 按
+# sheet.placements 逐条 q/cm/Do/Q），所以可以把「第 j 个 form」与「第 j 个 placement」对到同一条
+# 源页上，进而把 /BBox 与**源页 MediaBox** 直接比（F2）。
+DO_RE = re.compile(rb"/([A-Za-z0-9_.]+)[ \t\n]+Do")
+
+
+def nums(v):
+    if v is None:
+        return None
+    try:
+        return [round(float(x), 6) for x in v]
+    except Exception:
+        return None
+
+
+def form_objects(page, raw):
+    """→ (drawn, all_forms)：drawn = [(名字, form)] 按内容流里 `Do` 的出现顺序；
+    all_forms = {名字: form} = /Resources/XObject 里所有 /Subtype /Form（form 本身就是内容流）。"""
+    res = page.get("/Resources")
+    res = res.get_object() if hasattr(res, "get_object") else res
+    xo = res.get("/XObject") if res is not None else None
+    xo = xo.get_object() if hasattr(xo, "get_object") else xo
+    all_forms = {}
+    if xo is not None:
+        for name, ref in xo.items():
+            obj = ref.get_object()
+            if str(obj.get("/Subtype")) == "/Form":
+                all_forms[str(name)] = obj
+    drawn = []
+    for m in DO_RE.finditer(raw):
+        name = "/" + m.group(1).decode()
+        obj = all_forms.get(name)
+        if obj is not None:
+            drawn.append((name, obj))
+    return drawn, all_forms
+
+
 # 内容流里的 `a b c d e f cm`：PDFBox 的 cs.transform 写的就是 plan ctm 的六元组（float32）。
 # 这一层是判据 6 对「拼版几何真的进了 PDF」的断言 —— 注入格 c（impose() 把 ctm 的 e/f 置 0）必须被它抓到。
 CM_RE = re.compile(rb"([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+cm")
@@ -3017,7 +3160,8 @@ def cm_tuples(raw):
 
 
 problems, evidence = [], []
-for label, args in GROUPS:
+trim_note_groups = set()
+for label, args, src_paths in GROUPS:
     pdf = f"{par_dir}/{label}.pdf"
     js = f"{par_dir}/{label}.json"
     for f in (pdf, js):
@@ -3026,6 +3170,23 @@ for label, args in GROUPS:
     if not os.path.exists(NUPCLI):
         problems.append(f"{label}：{NUPCLI} 不存在")
         continue
+    p = subprocess.run([NUPCLI] + list(args) + ["-o", pdf, "--plan-json", js], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0 or not os.path.exists(pdf):
+        problems.append(f"{label}：nupcli exit {p.returncode}（{(p.stderr or p.stdout).strip()[:150]}）")
+        continue
+    try:
+        doc = json.load(open(js, encoding="utf-8"))
+        rd = PdfReader(pdf)
+    except Exception as e:
+        problems.append(f"{label}：产物读不了（{e}）")
+        continue
+    # F2：form 的 /BBox 要跟「来源页的 MediaBox」比，所以要把源 PDF 也开起来；
+    # 来源页由 plan json 的 docIndex（输入文件序号）/ pageIndex（页序号）定位，不靠猜。
+    try:
+        src_docs = [PdfReader(path) for path in src_paths]
+    except Exception as e:
+        src_docs = None
+        problems.append(f"{label}：源 PDF 读不了（{src_paths}：{e}）⇒ Form 的 /BBox 无法与来源页 MediaBox 对齐")
     p = subprocess.run([NUPCLI] + list(args) + ["-o", pdf, "--plan-json", js], capture_output=True, text=True, timeout=300)
     if p.returncode != 0 or not os.path.exists(pdf):
         problems.append(f"{label}：nupcli exit {p.returncode}（{(p.stderr or p.stdout).strip()[:150]}）")
@@ -3055,26 +3216,82 @@ for label, args in GROUPS:
         want = [pl["ctm"] for pl in sh.get("placements") or []]
         if len(cms) != len(want):
             problems.append(f"{label} 第 {i + 1} 页内容流里 {len(cms)} 个 cm，plan 的 placement 是 {len(want)} 个")
+        # F3（review.0 P2 第 3 条）：分量数必须逐 placement 断言 —— zip(got_c, want_c) 会把多的分量静默截掉，
+        # 「五分量 vs 六分量」在旧写法下不报（注入格 f 那一轮：plan_json_parity 报 got=5，判据 6 却绿）。
         for j, (got_c, want_c) in enumerate(zip(cms, want)):
-            dev = max([abs(g - w) for g, w in zip(got_c, want_c)] or [0.0])
+            if len(got_c) != 6 or len(want_c) != 6:
+                problems.append(f"{label} 第 {i + 1} 页第 {j + 1} 个分量数不对：内容流 cm 是 {len(got_c)} 个、plan ctm 是 {len(want_c)} 个（两边都必须恰好 6 个 a b c d e f）：{got_c} / {want_c}")
+                continue
+            dev = max([abs(gv - wv) for gv, wv in zip(got_c, want_c)] or [0.0])
             if dev > 1e-4:      # 内容流是 float32、plan 是 r6 双精度 ⇒ 1e-4 是量化下限不是宽容差
                 problems.append(f"{label} 第 {i + 1} 页第 {j + 1} 个 cm {got_c} ≠ plan ctm {want_c}（最大偏离 {dev:.6g}）")
-        evidence.append(f"{label} p{i + 1}: MediaBox {w}x{h} 页流 {pb} B + form 流 {fb} B cm×{len(cms)}")
+        # ---- F2：Form XObject 层（PdfBoxImposer.normalizeForm 的两个动作必须有判据读）----
+        drawn, all_forms = form_objects(pg, raw)
+        src_refs = [(pl["docIndex"], pl["pageIndex"], float(pl["srcWidthPt"]), float(pl["srcHeightPt"]),
+                     float(pl["srcOriginXpt"]), float(pl["srcOriginYpt"])) for pl in sh.get("placements") or []]
+        if len(drawn) != len(src_refs):
+            problems.append(f"{label} 第 {i + 1} 页内容流里 {len(drawn)} 个 Form `Do`，plan 的 placement 是 {len(src_refs)} 个（不能一一对应就没法说「这个 form 来自哪一页」）")
+        for name, form in sorted(all_forms.items()):
+            if "/Matrix" in form:
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} 带 /Matrix={nums(form.get('/Matrix'))}：normalizeForm 没剥掉 PDFBox 烘进 form 的矩阵 ⇒ I5 转两次（引擎 ctm 已含 /Rotate；实测 rot90 会变成 [0,-1.41513,0.70665,0,0,842]）")
+            try:
+                fsz = len(form.get_data())
+            except Exception as e:
+                fsz = -1
+            if fsz < 200:
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} 内容流 {fsz} B < 200 B（form 就是这页真正被画出来的内容）")
+        for j, (name, form) in enumerate(drawn):
+            if src_docs is None or j >= len(src_refs):
+                continue
+            doc_i, page_i, src_w, src_h, src_ox, src_oy = src_refs[j]
+            try:
+                mb = nums(src_docs[doc_i].pages[page_i].mediabox)
+            except Exception as e:
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} 定位不到来源页 {src_paths[doc_i]} p{page_i + 1}（{e}）")
+                continue
+            bb = nums(form.get("/BBox"))
+            if bb is None or len(bb) != 4:
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} 没有合法 /BBox（值={form.get('/BBox')}）：normalizeForm 必须把 BBox 设成源页 MediaBox（不设就是 PDFBox 自己算的那一份）")
+                continue
+            dev = max(abs(bv - mv) for bv, mv in zip(bb, mb))
+            if dev > 1e-3:
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} /BBox={bb} ≠ 来源页 {src_paths[doc_i]} p{page_i + 1} 的 MediaBox {mb}（档 1e-3：form 的可视区必须原样是源页 MediaBox，不是 PDFBox 烘过矩阵/换过轴的那一份）")
+                continue
+            bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+            if bw + 1e-3 < src_w or bh + 1e-3 < src_h:
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} 的 BBox {bw}×{bh} 装不下 placement 的源矩形 {src_w}×{src_h}")
+            elif not (bb[0] - 1e-3 <= src_ox <= bb[2] + 1e-3 and bb[1] - 1e-3 <= src_oy <= bb[3] + 1e-3):
+                problems.append(f"{label} 第 {i + 1} 页的 Form {name} 的 srcOrigin ({src_ox}, {src_oy}) 落在 BBox {bb} 之外")
+            else:
+                if "--trim" in args:
+                    trim_note_groups.add(label)
+                evidence.append(f"{label} p{i + 1} {name}: 无 /Matrix｜/BBox={bb} = 源 MediaBox（{bw}×{bh} ≥ src {src_w}×{src_h} @({src_ox},{src_oy})）｜流 {len(form.get_data())} B")
+        evidence.append(f"{label} p{i + 1}: MediaBox {w}x{h} 页流 {pb} B + form 流 {fb} B cm×{len(cms)} form×{len(all_forms)}")
 print(json.dumps({"name": "cli_pdf_output", "ok": not problems,
                   "detail": ("红：" + "；".join(problems)) if problems else
-                            f"{len(evidence)} 页产物自洽（页数 / MediaBox ±1e-3 / 内容流 ≥200 B 按「页流 + Form XObject 流」计 / "
-                            f"内容流里的 a b c d e f cm = plan ctm，档 1e-4）：{'；'.join(evidence)}"
-                            "。口径说明：PDFBox 的保矢量拼版把源页内容放进 Form XObject，页流只剩 q/cm/Do/Q —— 只比页流会把合法的 2 页版判红，故两个数字都列出来"},
+                            f"{len(evidence)} 行证据自洽（页数 / 页 MediaBox ±1e-3 / 页内容流 ≥200 B 按「页流 + Form XObject 流」计 / "
+                            f"内容流里的 a b c d e f cm = plan ctm（档 1e-4，且逐 placement 断言两边都恰好 6 个分量）/ "
+                            f"每个 Form XObject 无 /Matrix 且 /BBox = 来源页 MediaBox，form 流 ≥200 B）：{'；'.join(evidence)}"
+                            "。口径说明一：PDFBox 的保矢量拼版把源页内容放进 Form XObject，页流只剩 q/cm/Do/Q —— 只比页流会把合法的 2 页版判红，故两个数字都列出来。"
+                            "口径说明二：form 的 /BBox 比的是**来源页 MediaBox**（不是 srcWidthPt/srcHeightPt）。"
+                            f"--trim 组 {'、'.join(sorted(trim_note_groups)) if trim_note_groups else '（本轮无 trim 组）'} 的 /BBox 仍是整页 MediaBox，而 srcWidthPt/srcHeightPt 是裁后的墨迹盒：trim 只进 ctm 平移与参与几何的源矩形，不裁 form 可视区（与 nup.py:424 merge_transformed_page(..., expand=False) 同口径）"},
                  ensure_ascii=False))
 PY
   guard_segment $? "cli_pdf_output" "S2-P1b §6 CLI 产物块"
 
   # ---- 7) pages_reverse_consumed（brief §6 #7 / B-3）：--pages 与 --reverse 必须改变 plan-json 的页序
-  python3 - <<'PY' >> "$checks_file"
-import json, os, subprocess
+  lg=$(launcher_gate)
+  python3 - "$lg" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
 
+launcher_gate_detail = sys.argv[1]
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
 par = "tmp/S2-P1b.parity"
+if launcher_gate_detail:
+    print(json.dumps({"name": "pages_reverse_consumed", "ok": False,
+                      "detail": f"红：{launcher_gate_detail}（F1 闸门：页序判据跑在未确认的 launcher 上不算证据）"},
+                     ensure_ascii=False))
+    raise SystemExit
 problems, evidence = [], []
 try:
     from pypdf import PdfReader
@@ -3129,11 +3346,18 @@ PY
   #           另比 tmp/rot90.pdf 经 loader 后的 pageRotate 与 nup.py --golden 一致。
   # 四格走 CLI（--plan-json 的 pageRotate + rc），不是私有函数反射：`:pdfbox` 的 normalizeRotate 是
   # public，但 gate 断言的是「loader 对真 PDF 的行为」——反射测一个函数会漏掉「读的是哪个字段」。
-  python3 - <<'PY' >> "$checks_file"
-import json, os, subprocess
+  lg=$(launcher_gate)
+  python3 - "$lg" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
 
+launcher_gate_detail = sys.argv[1]
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
 par = "tmp/S2-P1b.parity"
+if launcher_gate_detail:
+    print(json.dumps({"name": "rotate_normalize", "ok": False,
+                      "detail": f"红：{launcher_gate_detail}（F1 闸门：/Rotate 四格跑在未确认的 launcher 上不算证据）"},
+                     ensure_ascii=False))
+    raise SystemExit
 problems, evidence = [], []
 try:
     from pypdf import PdfReader, PdfWriter
@@ -3205,12 +3429,19 @@ PY
   guard_segment $? "rotate_normalize" "S2-P1b §8 /Rotate 块"
 
   # ---- 9) cli_exit_codes（brief §6 #9 / B-5 / H7 / H8）：**一律比 :cli 自己的 rc**，不跟 nup.py 比。
+  lg=$(launcher_gate)
   # 第 4 格是 brief §7 H6 要求「判据 9 钉住」的那格：混合尺寸的尾部单页（a4test 先成组、slides 塞不进）
   # 必须落在 one-to-one-does-not-fit，不许被 solveSheet 洗成 no-layout。
-  python3 - <<'PY' >> "$checks_file"
-import json, os, subprocess
+  python3 - "$lg" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
 
+launcher_gate_detail = sys.argv[1]
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+if launcher_gate_detail:
+    print(json.dumps({"name": "cli_exit_codes", "ok": False,
+                      "detail": f"红：{launcher_gate_detail}（F1 闸门：退出码是 launcher 的行为，跑在旧 launcher 上测到的不是本轮源码）"},
+                     ensure_ascii=False))
+    raise SystemExit
 CELLS = [
     ("unknown-paper", ["--paper", "a3", "tmp/a4doc.pdf"], 2, None),
     ("margin-200mm", ["--margin", "200", "tmp/a4doc.pdf"], 1, "no-layout"),
@@ -3244,7 +3475,7 @@ else:
     # 已裁的分歧（H8）：nup.py --margin 200 rc=0 且产负 scale —— 只登记，不比
     q = subprocess.run(["tools/nup.py", "--margin", "200", "tmp/a4doc.pdf", "-o", "tmp/S2-P1b.parity/margin200.pdf"],
                        capture_output=True, text=True, timeout=300)
-    evidence.append(f"已裁分歧（decisions 2026-12-120 H8）：nup.py --margin 200 实测 rc={q.returncode}（原型静默产负格子），判据只比 :cli 的 rc")
+    evidence.append(f"已裁分歧（decisions 2026-12-06 H8）：nup.py --margin 200 实测 rc={q.returncode}（原型静默产负格子），判据只比 :cli 的 rc")
 print(json.dumps({"name": "cli_exit_codes", "ok": not problems,
                   "detail": ("红：" + "；".join(problems)) if problems else
                             f"五格全对（比的是 :cli 自己的 rc；LayoutFailure→1、用法错→2、stderr 一行、无堆栈）：{'；'.join(evidence)}"},

@@ -62,10 +62,6 @@ object PdfBoxLoader {
      * 为什么不用 `PDPage.getRotation()`（S2-P1b 实测，`javap -c pdfbox-2.0.31 PDPage.getRotation`）：
      * 它对**不是 90 倍数**的 `/Rotate` 直接返回 0，即静默把 45° 折成「没转」。归一化必须发生在
      * 能看见原值的一层，否则判据 8 的「45° 必须报错」这一格在 PDFBox 侧根本不存在。
-     *
-     * 为什么不用 `PDPage.getRotation()`（S2-P1b 实测，javap `pdfbox-2.0.31`）：它对**不是 90 倍数**的
-     * `/Rotate` 直接返回 0 —— 即静默把 45° 折成「没转」。归一化必须发生在能看见原值的一层，
-     * 否则 45° 这种非法文档会被静默接受（判据 8 的第四格就不存在了）。
      * 读取口径因此与 `nup.py: load_sources()` 一致：只看页面上的 `/Rotate`，没有就当 0。
      */
     fun normalizeRotate(raw: Int): Int {

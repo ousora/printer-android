@@ -24,9 +24,10 @@ import kotlin.system.exitProcess
  * 退出码（brief §2 B-5，判据 9 只比 `:cli` 自己）：
  * `1` = [LayoutFailure]（用户可解释的版面失败，stderr 一行 `code: message`，**不 printStackTrace**）；
  * `2` = 用法错 / 输入错（[IllegalArgumentException]，含闭集外的纸名与档位，见 [run] 里的分诊）。
+ *
+ * [LEGAL_UP] 是这个壳自己的合法档位 = layout-spec §0.4（FR-219）；§0.4 末行把这条定义域限制明确
+ * 交给 `:cli`/UI（`:core` 只查 up ≥ 1）。
  */
-
-/** 合法档位 = layout-spec §0.4（FR-219）；§0.4 末行把这条定义域限制明确交给 `:cli`/UI（`:core` 只查 up ≥ 1）。 */
 private val LEGAL_UP = setOf(1, 2, 4, 6, 9)
 
 private class CliOptions {

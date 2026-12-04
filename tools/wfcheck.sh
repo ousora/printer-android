@@ -56,7 +56,7 @@ for f in "${files[@]}"; do
   rm -f "$tmp"
 done
 
-# ---- 锚点存在性：被引用的 §9.x 必须落在 workflow.md 索引或 workflow-lessons.md 里
+# ---- 锚点存在性：被引用的 §9.x 必须在 workflow-lessons.md 里有正文
 if [ $# -eq 0 ]; then
   python3 - <<'ANCHOR_PY' || fail=1
 import re, subprocess, sys
@@ -81,15 +81,22 @@ if not anchors:
     print("ok   没有 §9.x 引用需要解析")
     sys.exit(0)
 
-skeleton = open("docs/workflow.md", encoding="utf-8").read()
+# 判据必须是"条款正文真的在 lessons 里"，不能只看 workflow.md 索引表那一行：
+# 2026-12-06 审计第 8 条实测——把索引表删掉才报红，说明"正文搬空、只留索引"这种最典型的退化看不见；
+# 而往 lessons 里随手加个标题就能让任意假锚点变绿（反过来也一样成立，所以这里只认 lessons 正文）。
 lessons = open("docs/workflow-lessons.md", encoding="utf-8").read()
-missing = {a: sorted(fs) for a, fs in anchors.items() if a not in skeleton and a not in lessons}
+missing = {}
+for a, fs in anchors.items():
+    tag = a[1:]                                    # §9.r -> 9.r
+    if not re.search(r"(§%s|(?<![\w.])%s(?![\w.]))" % (re.escape(tag), re.escape(tag)), lessons):
+        missing[a] = sorted(fs)
 if missing:
-    print("FAIL 以下事故条款锚点成了死链（workflow.md 索引与 lessons 里都找不到）：")
+    print("FAIL 以下事故条款锚点在 workflow-lessons.md 里找不到正文（索引行不算）：")
     for a, fs in sorted(missing.items()):
         print("     %-6s <- %s" % (a, ", ".join(fs[:3])))
+    print("     修法：把该条款正文写进 docs/workflow-lessons.md，正文里只留一行索引。")
     sys.exit(1)
-print("ok   %d 个 §9.x 锚点全部可解析" % len(anchors))
+print("ok   %d 个 §9.x 锚点在 lessons 里都有正文" % len(anchors))
 ANCHOR_PY
 fi
 

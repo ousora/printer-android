@@ -101,7 +101,9 @@ import json, sys
 # 输出契约（C11，2026-12-06 实测）：一次 S2-P0 gate 的 stdout 是 16,623 字节 / 22 条，其中
 # kotlin_engine_golden 单条 5,368 字节 —— 宿主每跑一次就被灌一次，且绿的细节没有信息量。
 # 规则：绿判据 detail 截到 GREEN_LIMIT；红判据原样保留（那是证据）；全量 JSON 落文件。
-# 总字节仍超 CAP 就把 gate_contract 判红（不新增判据名，同 §9.t 的修法）。
+# 总字节仍超 CAP 时**不**改写任何判据的结论（2026-12-06 审计 N1：曾经把 gate_contract 判红来"表示超限"，
+# 结果一次真实红 + 一条胖绿就能把"判据有没有蒸发"这条契约结论从 stdout 抹掉，而全量文件在 tmp/ 会被清）。
+# 超 CAP 的唯一合法来源是红判据（绿的已截到 40 字）：红是证据，宁可变长。
 GREEN_LIMIT = 160
 CAP = 8192   # 22 条判据实测 6.0 KB；留 ~2 KB 余量给新增判据，红判据永不截断
 trunc = " …[全文 tmp/verify.<sprint>.json]"
@@ -139,16 +141,7 @@ for limit in (GREEN_LIMIT, 120, 80, 40):
     if len(text.encode()) <= CAP:
         break
 
-size = len(text.encode())
-if size > CAP:
-    # 红判据本身就胖（很可能是多条同时红）：把超限这事记在 gate_contract 上，不新开判据名
-    guard = next((c for c in doc["checks"] if c["name"] == "gate_contract"), None)
-    if guard is not None:
-        guard["ok"] = False
-        guard["detail"] = ("输出体积 %d 字节 > 上限 %d（绿的已截到 %d 字、红的保留原样）→ 失败证据过多；"
-                           "先看 tmp/verify.%s.json，把本次失败收敛到一两项再重跑") % (size, CAP, limit, sys.argv[1])
-        doc["passed"] = all(c["ok"] for c in doc["checks"])
-    text = json.dumps(doc, ensure_ascii=False)
+# 超 CAP 只影响可读性，不影响任何判据的 ok/detail：见块头注释（审计 N1）。
 
 print(text)
 sys.exit(0 if doc["passed"] else 1)
@@ -1950,20 +1943,13 @@ PY
 
   emit_result "$sprint" "$checks_file"
   exit $?
-  exit $?
 fi
 
 # 未知 sprint：不许"没实现就当过"
 if [ "$sprint" != "S1-P0" ]; then
   add_check "sprint_id" "false" "verify.sh 目前只实现 S1-P0 的判据（收到 $sprint）"
-  python3 - "$sprint" "$checks_file" <<'PY'
-import json, sys
-checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
-print(json.dumps({"sprint": sys.argv[1],
-                  "passed": all(c["ok"] for c in checks), "checks": checks},
-                 ensure_ascii=False))
-PY
-  exit 1
+  emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
+  exit $?
 fi
 
 # ---------------------------------------------------------------- 1) spec_sections

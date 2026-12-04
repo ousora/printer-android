@@ -28,7 +28,7 @@ CHILD_MB_MAX=1.5           # 单个 child transcript
 
 python3 - "$SESS" "$HOST_MB_MAX" "$IMG_TOKENS_MAX" "$SUMMARY_CHARS_MAX" \
           "$NOTIFY_ONE_BYTES_MAX" "$NOTIFY_TOTAL_KB_MAX" "$CHILD_MB_MAX" <<'PY'
-import json, sys, os, glob, datetime
+import json, sys, os, glob, datetime, re, calendar
 
 path = sys.argv[1]
 HOST_MB_MAX, IMG_TOKENS_MAX, SUMMARY_CHARS_MAX, NOTIFY_ONE_MAX, NOTIFY_TOTAL_KB_MAX, CHILD_MB_MAX = (
@@ -116,7 +116,15 @@ if notifs:
 print()
 print('=== B child transcript ===')
 adir = os.path.join(os.path.dirname(os.path.abspath(path)), 'subagent-artifacts')
-since = os.path.getmtime(path) - 60      # 只算本次会话开始之后的 child，历史 run 不重复判红
+# 只算本次会话开始之后起的 child（历史 run 不该每轮重复判红），基准取**文件名里的会话起始时间**，
+# 不是 mtime：mtime 会被宿主自己后续的输出一直往后推，于是"10:31 跑完的 1.9 MB worker"到 12:26 收尾时
+# 就落到窗口外了 —— 2026-12-06 审计第 6 条实测，当天 4 个胖 child（1.87/1.71/1.63/1.41 MB）全被排除。
+m = re.match(r'(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})', os.path.basename(path))
+if m:
+    y, mo, d, hh, mm, ss = (int(x) for x in m.groups())
+    since = calendar.timegm(datetime.datetime(y, mo, d, hh, mm, ss).timetuple()) - 60
+else:
+    since = os.path.getmtime(path) - 60
 kids = sorted(((os.path.getsize(f) / 1048576, os.path.basename(f)) for f in
                glob.glob(os.path.join(adir, '*_transcript.jsonl')) if os.path.getmtime(f) >= since), reverse=True)
 if not kids:
@@ -147,7 +155,8 @@ if sub_notifs and max(sub_notifs) > NOTIFY_ONE_MAX:
     fail.append('单条子代理通知 %.1f KB > %.1f KB（返回体该只回指针与计数）' % (
         max(sub_notifs) / 1024, NOTIFY_ONE_MAX / 1024))
 if notify_total / 1024 > NOTIFY_TOTAL_KB_MAX:
-    fail.append('通知合计 %.1f KB > %.0f KB' % (notify_total / 1024, NOTIFY_TOTAL_KB_MAX))
+    # 合计口径含插件状态条目（rpiv-todo-state 等）：它们不判单条上限，但一样占宿主的上下文预算
+    fail.append('通知合计 %.1f KB > %.0f KB（含插件状态条目）' % (notify_total / 1024, NOTIFY_TOTAL_KB_MAX))
 if kids and kids[0][0] > CHILD_MB_MAX:
     fail.append('child transcript %.1f MB > %.1f MB（%s）' % (kids[0][0], CHILD_MB_MAX, kids[0][1]))
 

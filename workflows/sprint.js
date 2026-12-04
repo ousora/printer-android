@@ -233,6 +233,13 @@ while (round <= maxFixRounds) {
       };
     }
     emit("验收未过，进入修复轮 " + (round + 1));
+    // 只把**红的**判据交给 fix child：gate stdout 已经瘦到 6 KB，整包再塞回去等于把省下的字节还给下一个 child
+    // （2026-12-06 审计第 5 条）。没有 checks（例如 verify.sh 还不存在）就退回原样，但要短。
+    const red = ((v || {}).checks || []).filter(function (c) { return !c.ok; });
+    const redText = red.length
+      ? "共 " + red.length + " 条失败（红的 detail 未截断；全量 tmp/verify." + sprint + ".json）：\n" +
+        JSON.stringify(red).slice(0, 4000)
+      : JSON.stringify(v).slice(0, 2000);
     lastFix = await runs.run(sprint + ".fix-verify." + round, {
       label: "修复失败的验收项",
       agent: "worker",
@@ -243,10 +250,9 @@ while (round <= maxFixRounds) {
       outputSchema: IMPL_SCHEMA,
       task: [
         BRIEFING,
-        "机械验收 " + verifyCmd + " 未通过。原始输出：",
-        JSON.stringify(v).slice(0, 6000),
+        "机械验收 " + verifyCmd + " 未通过。" + redText,
         "要求：读失败日志，指出是哪个断言/契约失败，最小改动修好它，然后重跑 " + verifyCmd + " 直到通过。",
-        "若 " + verifyCmd + " 本身还不存在：按 docs/workflow.md §6 的契约创建它（S1 的交付物之一就是 tools/verify.sh），",
+        "若 " + verifyCmd + " 本身还不存在：按 docs/workflow.md §6 的契约创建它（只 rg 那一节，不要整读；S1 的交付物之一就是 tools/verify.sh），",
         "但绝不允许把检查写成永远返回 passed 来蒙过——那会在 review 阶段被判定造假。",
         "禁止：为了让它变绿而删除/放宽断言或改期望值——那是造假，会在 review 阶段被拦下。"
       ].join("\n\n")
@@ -287,15 +293,23 @@ while (round <= maxFixRounds) {
   r = (lastReview && lastReview.structuredOutput) || {};
   history.push({ round: round, review_verdict: r.verdict || "unknown" });
   if (!lastReview.ok) {
-    return { sprint: sprint, state: "failed", step: "review", rounds: round, error: lastReview.error, history: history };
+    // runs.run 的结果里**没有 error 字段**（§9.η：旧 no_run_error 断言就是这么恒真的），失败原因在 asyncDir/报告里
+    return { sprint: sprint, state: "failed", step: "review", rounds: round,
+             reason: "review child 未成功返回（ok=false）",
+             report: lastReview.outputReference || null, jobDir: lastReview.asyncDir || null, history: history };
   }
   if (r.verdict !== "block") {
     break;
   }
   if (round >= maxFixRounds) {
+    // 只回条数 + 短标题 + 指针：blockers 全文动辄几 KB，宿主读它只为分派（2026-12-06 审计第 5 条）
+    const blockerTitles = (r.blockers || []).map(function (b) {
+      return String((b && (b.title || b.issue || b.description)) || b).slice(0, 90);
+    });
     return {
       sprint: sprint, state: "review_blocked", rounds: round,
-      blockers: r.blockers || [], report: lastReview.outputReference, history: history
+      blockerCount: blockerTitles.length, blockerTitles: blockerTitles.slice(0, 8),
+      report: lastReview.outputReference, history: history
     };
   }
 

@@ -35,3 +35,15 @@
 1. 先看「几版/每版几格/等效字号」和预览，再点打印。别拿纸试参数。
 2. 票类先点「发票」模板（4 格 + 裁白边）再打，别用默认 1 版一页一张。
 3. 同一批票凑满 4 的倍数（12 张 → 3 张纸），系统界面里只点一次「打印」；重复送 job 就会重复出纸。
+
+## 发布版（release）
+
+```bash
+./gradlew :app:assembleRelease        # 产物 app/build/outputs/apk/release/app-release.apk
+```
+
+- 签名凭据在 `local.properties` 的 `NP_RELEASE_*`（keystore 在 `~/.android-keys/networkprint-release.jks`，**只在本机**）。
+  keystore 丢了就只能换包名重发，已装的应用无法升级。
+- release 与 debug **签名不同** ⇒ 从 debug 换到 release 要先 `adb uninstall com.networkprint.app`（应用不存数据，不会丢东西）。
+- release 里 `--es debug-input` 无效（`BuildConfig.DEBUG` 守着的自测入口），参数面板照常手选。
+- 不 minify（R8 与 PDFBox 反射面未验证），APK ≈ 16.9 MB。

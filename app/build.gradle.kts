@@ -1,3 +1,5 @@
+import java.util.Properties
+
 // :app —— Android 壳（implementation-plan §2、S3-P2a brief §2 D-1/D-2）。
 // 版面几何只有 :core 一份（plan()）；PDF 读写在设备侧另有一份 com.tom_roush.* 的 loader/imposer
 // （宿主 2026-12-06 裁定 B1 路线 2，实测依据见 tmp/reports/S3-P2a.impl.md §1：pdfbox-android 的
@@ -9,6 +11,13 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+// Release 签名凭据：只在 local.properties 里（不入库）。放顶层是为了避开 `android { }` 作用域里
+// `java` 解析成 Java 插件扩展的问题（`java.util.Properties` 在块内会 Unresolved reference）。
+val signingProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
 }
 
 android {
@@ -24,8 +33,19 @@ android {
         applicationId = "com.networkprint.app"
         minSdk = 24                 // implementation-plan §1.1（pdfbox-android 要 19+、Compose 要 21+）
         targetSdk = 36              // 同上（targetSdk 是运行时行为开关，与 compileSdk 不同轴）
-        versionCode = 1
-        versionName = "0.3-p2a"
+        versionCode = 2
+        versionName = "1.0"
+    }
+
+    signingConfigs {
+        if (signingProps.getProperty("NP_RELEASE_STORE_FILE") != null) {
+            create("release") {
+                storeFile = file(signingProps.getProperty("NP_RELEASE_STORE_FILE"))
+                storePassword = signingProps.getProperty("NP_RELEASE_STORE_PASSWORD")
+                keyAlias = signingProps.getProperty("NP_RELEASE_KEY_ALIAS")
+                keyPassword = signingProps.getProperty("NP_RELEASE_KEY_PASSWORD")
+            }
+        }
     }
 
     buildFeatures {
@@ -48,7 +68,11 @@ android {
 
     buildTypes {
         // 侧载用：不 minify。R8 与 PDFBox 的反射面（字体/资源）在 P2a 没有验过，不引入这个变量。
-        getByName("release") { isMinifyEnabled = false }
+        getByName("release") {
+            isMinifyEnabled = false
+            // 只在签名凭据齐备时挂上；否则保持未签名（见上面 signingConfigs 的注释）。
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
 
     packaging {

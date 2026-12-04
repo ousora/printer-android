@@ -16,7 +16,10 @@ nupgeom.py —— **归因参照实现**（不是交付物、不是引擎）。
 
 用法：
   python3 tools/nupgeom.py --fixture tests/fixtures/G01.json          # 单用例 → stdout JSON
-  python3 tools/nupgeom.py --fixtures tests/fixtures --out tmp/nupgeom # 12 用例 → tmp/nupgeom/Gxx.json
+  python3 tools/nupgeom.py --fixtures tests/fixtures --out tmp/nupgeom # 清单里的全部用例 → tmp/nupgeom/GNN.json
+
+用例清单不写死在本文件里（S2-P0b §R-3）：`--fixtures` 模式从 `tests/golden/manifest.txt`
+（`tools/gen_golden.sh` 的 `^gen ` 行的机械派生物）读 id。**只读 id**，不读它的任何数值。
 """
 from __future__ import annotations
 
@@ -400,14 +403,23 @@ def run_fixture(fx: dict) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description="S2-P0 归因参照实现（纯几何，无 pypdf/gs）")
     ap.add_argument("--fixture", help="单个 fixture JSON")
-    ap.add_argument("--fixtures", help="fixture 目录（跑 G01..G12）")
+    ap.add_argument("--fixtures", help="fixture 目录（跑用例清单里的全部用例）")
+    ap.add_argument("--manifest", default="tests/golden/manifest.txt",
+                    help="用例清单（gen_golden.sh 的 ^gen 行派生；只取每行的 id）")
     ap.add_argument("--out", help="输出目录（每个用例一个 JSON）")
     ap.add_argument("--compare", help="基准目录：跑完后逐字段对比并打印最大偏差")
     args = ap.parse_args()
     if not args.fixture and not args.fixtures:
         ap.error("给 --fixture 或 --fixtures 之一")
-    files = ([args.fixture] if args.fixture
-             else sorted(os.path.join(args.fixtures, f"G{i:02d}.json") for i in range(1, 13)))
+    if args.fixture:
+        files = [args.fixture]
+    else:
+        if not os.path.isfile(args.manifest):
+            raise SystemExit(f"nupgeom: 找不到用例清单 {args.manifest}（先跑 tools/gen_golden.sh；不许退化成写死的序号表）")
+        cases = [ln.split("\t")[0] for ln in open(args.manifest, encoding="utf-8") if ln.strip()]
+        if not cases:
+            raise SystemExit(f"nupgeom: 用例清单 {args.manifest} 是空的")
+        files = [os.path.join(args.fixtures, f"{c}.json") for c in sorted(cases)]
     results = {}
     for f in files:
         with open(f, encoding="utf-8") as fh:
@@ -453,7 +465,7 @@ def main() -> None:
         if bad:
             print("RED: " + "; ".join(bad[:10]))
             raise SystemExit(1)
-        print("nupgeom 参照实现：12 用例全部落在容差内")
+        print(f"nupgeom 参照实现：{len(results)} 用例全部落在容差内")
     else:
         for case, doc in results.items():
             print(json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False))

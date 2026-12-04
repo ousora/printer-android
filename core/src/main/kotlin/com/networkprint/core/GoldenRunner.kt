@@ -95,10 +95,37 @@ private class CaseReport(val case: String) {
     )
 }
 
-/** `--fixtures / --golden / --json` 跑完 12 个用例后的契约输出（brief §6.1 / §6.7）。 */
+/** `--fixtures / --golden / --json` 跑完用例清单里的全部用例后的契约输出（brief §6.1 / §6.7）。 */
 object GoldenRunner {
 
     private fun readJson(path: String): Map<String, Any?> = Json.parse(File(path).readText()).asMap()
+
+    /**
+     * 跑哪些用例**不写在代码里**（S2-P0b §R-3）：唯一权威是 `tools/gen_golden.sh` 的 `^gen ` 行，
+     * 机械派生的 `manifest.txt`（每行 `GNN <TAB> 参数串`）躺在基准目录里，runner 只读它。
+     * 清单缺失/为空/有重复一律抛：退化成「硬编码 12 条」正是本 runner 要防的那类假绿。
+     */
+    private fun caseListFromManifest(goldenDir: String): List<String> {
+        val manifest = File(goldenDir, "manifest.txt")
+        if (!manifest.isFile) {
+            throw IllegalStateException(
+                "$goldenDir/manifest.txt 不存在：用例清单只有一个权威（tools/gen_golden.sh 的 ^gen 行），不许回退到写死的用例序号"
+            )
+        }
+        val cases = manifest.readLines().filter { it.isNotBlank() }.map { it.split('\t')[0].trim() }
+        if (cases.isEmpty()) {
+            throw IllegalStateException("$goldenDir/manifest.txt 是空的：零用例不许被当成「跑过了」")
+        }
+        if (cases.size != cases.distinct().size) {
+            throw IllegalStateException("$goldenDir/manifest.txt 有用例 id 重复：${cases.groupBy { it }.filterValues { it.size > 1 }.keys}")
+        }
+        val idPattern = Regex("G\\d{2}")
+        val bad = cases.filterNot { idPattern.matches(it) }
+        if (bad.isNotEmpty()) {
+            throw IllegalStateException("$goldenDir/manifest.txt 里有不合命名的用例 id：$bad")
+        }
+        return cases.sorted()
+    }
 
     private fun fixtureToSpec(fx: Map<String, Any?>): Pair<LayoutSpec, List<SourcePage>> {
         val s = fx.req("layoutSpec").asMap()
@@ -458,10 +485,10 @@ object GoldenRunner {
 
     // ==================== 行为字面量（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 修法）====================
     //
-    // 12 个基准的 `gutterMm` 全 = 0、`rotate` 全 = none、`orientation` 全 = auto、`allowUpscale` 全 = false、
-    // 纸名只有 a4，于是 gutter / 强制方向 / rotate=auto / 放大上限 / 非 a4 纸名 / 枚举顺序 / 并列方向
-    // 这些分支在端到端比对上**结构上不可观测**（verify r1 注入 b1/b3/b4/b4b/b5/o1/o2/o3 全部仍全绿；
-    // verify r2 的 B4-1 又证了 `cap=+∞` 分支同样零覆盖）。
+    // 12 条老基准的 `gutterMm` 全 = 0、纸名只有 a4；基准 v2（S2-P0b）把**强制方向 / rotate=auto / cap=+∞**
+    // 补成了端到端用例（G18 / G18 / G13），但 gutter≠0 / 非 a4 纸名 / 枚举顺序 / 并列方向 / 放大侧的具体数值
+    // 在基准上仍然只到「跑过了」而不到「数值对不对」。这些分支以前在端到端比对上结构上不可观测
+    // （verify r1 注入 b1/b3/b4/b4b/b5/o1/o2/o3 全部仍全绿；verify r2 的 B4-1 又证了 `cap=+∞` 分支同样零覆盖）。
     // 这一段用**固定合成输入**把引擎的这些分支跑一遍，结果原样吐进 JSON；**期望字面量不在这里**——
     // 它们由 verify.sh 按 `docs/layout-spec.md` §0.1（纸名表）/ §2.1（格子公式）/ §3.1（枚举顺序）/ §3.2（extras）
     // 手算持有，因此 `tests/golden` 不是这些数字的来源（效力：锁引擎行为，不是锁基准语义）。
@@ -607,7 +634,7 @@ object GoldenRunner {
     }
 
     fun run(fixturesDir: String, goldenDir: String): Pair<Map<String, Any?>, Boolean> {
-        val cases = (1..12).map { "G%02d".format(it) }
+        val cases = caseListFromManifest(goldenDir)
         val reports = ArrayList<CaseReport>()
         var passed = 0
         for (case in cases) {
@@ -626,6 +653,8 @@ object GoldenRunner {
             "sprint" to "S2-P0",
             "runner" to "kotlin_engine_golden",
             "cases" to cases.size,
+            "caseList" to cases,                       // 回显读到的清单：gate 拿它与 manifest.txt 逐字比
+            "caseListSource" to "$goldenDir/manifest.txt",
             "passedCases" to passed,
             "passed" to allOk,
             "tolerances" to linkedMapOf<String, Any?>(

@@ -14,7 +14,7 @@
 # verify.sh 需要「当前引擎的重生产物」时给 GOLDEN_DIR=tmp/golden.regen，把它写到隔离目录，
 # 于是入库基准不会被 gate 就地覆盖——这是本脚本接受外部目录的唯一理由。
 #
-# **用例清单只有这一处权威**（下面每一行 `^gen `）：别在 verify.sh / GoldenRunner / nupgeom.py 里
+# **用例清单只有这一处权威**（下面每一行 `^gen `）：别在 verify.sh / GoldenRunner / 归因参照实现里
 # 复制第二份（S2-P0b §R-3）。manifest.txt 是这份清单的**机械派生**（下面的派生段），不是手抄表：
 # 每行 `GNN <TAB> 参数串`，随 GOLDEN_DIR 一起落到隔离目录，供四个消费者读。
 set -euo pipefail

@@ -36,12 +36,34 @@ spec=docs/layout-spec.md
 golden_dir=tests/golden
 regen_dir=tmp/golden.regen          # gate 专用的隔离重生成目录（tmp/ 不入库，见 .gitignore）
 
-# golden_baseline_hash 的期望常量（brief §6.1，2026-12-04 宿主裁定）。
-# 来源：git 提交 714a942（2026-12-03 23:54 “S1-P0 r1: slot 改物理格号 r*cols+c”）里的
-# tests/golden/G01..G12.json 合并哈希（cat tests/golden/G??.json | sha256sum）。
-# 该提交的时间线**早于本判据**（判据 2026-12-04 才裁定），符合 docs/workflow.md §9.y：
-# 期望值不许从被测产物现算——那正是本判据要封的「污染自我合法化」。
-GOLDEN_BASELINE_SHA=bdc49f8749d8662b9c7eecb8e684a627a18059a3c1924a269706a99573c09551
+# golden_baseline_hash 的期望常量（brief §6.1，2026-12-04 宿主裁定；基准 v2 于 S2-P0b §6.5 升版）。
+# v1 = bdc49f8749d8662b9c7eecb8e684a627a18059a3c1924a269706a99573c09551
+#      来源提交 714a942（2026-12-03 23:54 “S1-P0 r1: slot 改物理格号 r*cols+c”）的 G01..G12 合并哈希。
+# v2 = 17a2d818483835fa7a3ef9001fa10a98ff25162e422480c1bf614ef85a2c1466
+#      来源提交 ccbb746（S2-P0b 「基准 v2 落地」）的 G01..G19 合并哈希。v2 不是“当场算出来就当过”：
+#      ① 升版前 `cmp tmp/golden.v2/GNN.json tests/golden/GNN.json` 对 G01..G12 全 12 条逐字节相同（§9.y 的
+#         「旧基准未被重写」），新语义只落在 G13..G19 七个**新文件**上；
+#      ② G13..G19 的语义由本脚本的 `baseline_v2_literals` 按 layout-spec §0.1/§2.1/§3.1–3.3/§4 手算锁住
+#         （期望值 = 纸张常量 + 样张实测尺寸，不从 G1x.json 反拄）；
+#      ③ 锚点提交的时间线早于本判据的本次修改（判据先写期望、后跑 gate），符合 workflow.md §9.y。
+GOLDEN_BASELINE_SHA=17a2d818483835fa7a3ef9001fa10a98ff25162e422480c1bf614ef85a2c1466
+
+# **用例清单单一来源**（S2-P0b §R-3）：权威 = tools/gen_golden.sh 的 `^gen ` 行，
+# 派生物 = tests/golden/manifest.txt（每行 `GNN <TAB> 参数串`）。本脚本只从 manifest 取条数与 id，
+# 再也不写“恰好 12”。
+manifest_file=tests/golden/manifest.txt
+n_cases=0
+if [ -f "$manifest_file" ]; then
+  n_cases=$(grep -c . "$manifest_file" 2> /dev/null || echo 0)
+fi
+
+# 容差档位表 = layout-spec §2.1 的六档（= brief §6.2）。全仓唯一权威在本脚本里只写这一处：
+# 需要档位的判据段把这个变量当参数传进去，不许在自己的 heredoc 里另写一份数字（B2 裁定）。
+tol_json='{"sheetPt": 1e-9, "scale": 1e-6, "ctmABCD": 1e-6, "ctmEF": 1e-4, "cell": 1e-5, "rectSrc": 5e-6}'
+
+# 基准侧相对 HEAD 被改动的文件：两把锁基准的判据（golden_baseline_hash / nup_py_semantics_unchanged）
+# 必须在 detail 里点名**同一个文件**——同时响但说的不是同一件事，等于两条无关的偶然红。
+golden_edited=$(git diff --name-only HEAD -- tests/golden 2> /dev/null | tr '\n' ' ' || true)
 
 checks_file=$(mktemp)
 trap 'rm -f "$checks_file"' EXIT
@@ -109,25 +131,434 @@ if [ "$sprint" = "S2-P0" ]; then
   # 效力 = 锁基准未被编辑。runner 只读这份文件，所以它必须先绿。
   n_golden_json=$(ls "$golden_dir"/G??.json 2> /dev/null | wc -l)
   hash_commit=""          # 基准不全时不许引用未初始化变量（set -u）
-  if [ "$n_golden_json" -ne 12 ]; then
-    add_check "golden_baseline_hash" "false" "$golden_dir/ 有 $n_golden_json 个 G??.json（要求恰好 12），无法取合并哈希"
+  if [ "$n_golden_json" -ne "$n_cases" ]; then
+    add_check "golden_baseline_hash" "false" "$golden_dir/ 有 $n_golden_json 个 G??.json（manifest 有 $n_cases 行），无法取合并哈希"
   else
     hash_commit=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
     if [ "$hash_commit" = "$GOLDEN_BASELINE_SHA" ]; then
       add_check "golden_baseline_hash" "true" "sha256=${hash_commit:0:16}… = 写死的常量（提交 714a942）→ 入库基准未被编辑（brief §6.0 的 baseline_hash_unchanged，复用 S1 的判据与常量，不另发明一条）"
     else
-      add_check "golden_baseline_hash" "false" "sha256=${hash_commit:0:16}… ≠ 期望常量 ${GOLDEN_BASELINE_SHA:0:16}…（基准被编辑或重生成过；S2-P0 禁止重生成入库基准）"
+      add_check "golden_baseline_hash" "false" "sha256=${hash_commit:0:16}… ≠ 期望常量 ${GOLDEN_BASELINE_SHA:0:16}…（基准被编辑或重生成过；S2-P0 禁止重生成入库基准）；相对 HEAD 被改动的基准文件：${golden_edited:-git diff 没现形（改动已提交或来自未跟踪文件）}"
     fi
   fi
 
+  # ---- 1b) golden_case_set（S2-P0b §7 / §R-3：拆掉“恰好 12”这个假事实）
+  # 效力 = 锁“用例清单只有一份”。三方必须一致：
+  #   ① tools/gen_golden.sh 里的 `^gen ` 行（唯一权威）
+  #   ② tests/golden/manifest.txt（权威的行式派生物，入库、可比对）
+  #   ③ tests/golden/G??.json（基准文件本身）
+  # 缺/多/错位一律红，detail 点名差集——只改其中两处必红（brief §8 硬验收第 2 格，两个方向都要试）。
+  python3 - tools/gen_golden.sh "$manifest_file" "$golden_dir" <<'PY' >> "$checks_file"
+import json, os, re, sys
+
+name = "golden_case_set"
+script, manifest, golden_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+problems, notes = [], []
+
+# ① 权威：gen_golden.sh 的 ^gen 行（与 gen_golden.sh 自己的 manifest 派生段同一份解析）
+gen_ids, gen_args = [], {}
+try:
+    for line in open(script, encoding="utf-8"):
+        code = line.split("#", 1)[0].rstrip()
+        m = re.match(r"^gen\s+(\S+)\s+(.+)$", code)
+        if not m:
+            continue
+        cid, args = m.group(1), " ".join(m.group(2).split())
+        if cid in gen_args:
+            problems.append(f"{script} 里 {cid} 出现两次（用例清单必须是集合）")
+        gen_ids.append(cid)
+        gen_args[cid] = args
+except OSError as e:
+    problems.append(f"读不了 {script}：{e} → 无法取权威清单，不判为绿")
+if not gen_ids:
+    problems.append(f"{script} 里没有 `^gen ` 行：零用例的权威不许被当成“全部绿”")
+
+# ② manifest
+man_ids, man_args = [], {}
+try:
+    for ln in open(manifest, encoding="utf-8"):
+        if not ln.strip():
+            continue
+        parts = ln.rstrip("\n").split("\t")
+        cid = parts[0]
+        if cid in man_args:
+            problems.append(f"{manifest} 里 {cid} 重复")
+        man_ids.append(cid)
+        man_args[cid] = parts[1] if len(parts) > 1 else ""
+except OSError as e:
+    problems.append(f"读不了 {manifest}：{e} → 没派生物就等于没单一来源，不判为绿")
+if not man_ids:
+    problems.append(f"{manifest} 是空的：零行不许当“清单在位”")
+
+# ③ 基准文件
+try:
+    file_ids = sorted(f[:-5] for f in os.listdir(golden_dir) if re.fullmatch(r"G\d\d\.json", f))
+except OSError as e:
+    file_ids = []
+    problems.append(f"读不了 {golden_dir}：{e}")
+
+
+def diff_report(label_a, a, label_b, b):
+    """两边都是集合；差集必须点名（detail 里只写“数量不对”等于没说）。"""
+    sa, sb = set(a), set(b)
+    if sa != sb:
+        problems.append(f"{label_a} 有而 {label_b} 没有：{sorted(sa - sb) or '无'}；"
+                        f"{label_b} 有而 {label_a} 没有：{sorted(sb - sa) or '无'}")
+
+
+diff_report("gen_golden.sh 的 ^gen", gen_ids, "manifest", man_ids)
+diff_report("manifest", man_ids, "tests/golden/*.json", file_ids)
+for cid in sorted(set(gen_ids) & set(man_ids)):
+    if gen_args[cid] != man_args[cid]:
+        problems.append(f"{cid} 的参数串不一致：manifest={man_args[cid]!r} ≠ 脚本={gen_args[cid]!r}")
+for label, ids in (("脚本", gen_ids), ("manifest", man_ids), ("文件", file_ids)):
+    if len(ids) != len(set(ids)):
+        problems.append(f"{label} 侧有重复 id：{sorted(ids)}")
+
+if problems:
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": "红（三方：脚本^gen / manifest / 基准文件）：" + "; ".join(problems[:8])
+                                + f"（实到 脚本 {len(gen_ids)} 行、manifest {len(man_ids)} 行、文件 {len(file_ids)} 个）"},
+                     ensure_ascii=False))
+else:
+    print(json.dumps({"name": name, "ok": True, "detail": (
+        f"三方各 {len(gen_ids)} 个且 id 集合逐字相等（{len(file_ids)} 个基准 = manifest 行数 = gen_golden.sh 的 ^gen 行数）；"
+        f"manifest 的参数串与脚本 ^gen 行逐字相同（例：{man_ids[0]} → {man_args[man_ids[0]]}）；"
+        f"本脚本不写用例条数，条数从 {manifest} 来 → 只改三处清单里的两处必在这里现形（S2-P0b §R-3）")},
+        ensure_ascii=False))
+PY
+  guard_segment $? "golden_case_set" "S2-P0 §1b 用例清单三方一致块"
+
+  # ---- 1c) baseline_v2_literals（S2-P0b §7 + §R-2）
+  # 效力 = 锁基准 v2 新七个用例的**数值语义**（不是锁引擎）。期望值全部由
+  #   layout-spec §0.1（纸张常量/MM） + §0.5（默认 margin / --trim-inset） + §2.1（格子公式）
+  #   + §3.1（候选枚举） + §3.2（每页 cand） + §3.3（key = max min） + §4（ctm 四步）
+  # 加**样张实测尺寸**（pdfinfo 的 MediaBox、gs -sDEVICE=bbox 的墨迹盒）算出来；
+  #   不从 G13..G19.json 里拄——那正是 §9.y 要打的「产物给自己发合格证」。
+  # 每条期望都写成可复算的算式（下面的算式注释 + detail 里的「期望 ← 算式 ← 实到」三列）；
+  # tmp/calc_v2_literals.py 是把同一份公式机械重算的第三实现（写死前的对账）。
+  # 容差档只用 §2.1 那张表：sheet 1e-9 / scale 1e-6 / cell 1e-5 / ctm[4/5] 1e-4。
+  python3 - "$golden_dir" <<'PY' >> "$checks_file"
+import json, sys
+
+name = "baseline_v2_literals"
+golden_dir = sys.argv[1]
+
+MM = 72.0 / 25.4                          # §0.1 = 2.834645669291339
+A4W, A4H = 595.276, 841.890               # §0.1：A4 纵；A4 横 = 交换得到（不是另一个常量）
+MARGIN = 4 * MM                           # §0.5 --margin 默认 4mm = 11.338582677165356 pt
+INSET = 1 * MM                            # §0.5 --trim-inset 默认 1mm
+# 样张实测尺寸（tools/samples/build.sh 现生成 → pdfinfo / gs -sDEVICE=bbox 实测，报告 §3.0）：
+SRC_A4 = (595.0, 842.0, 0.0, 0.0)              # a4doc / a4test / inv 的 MediaBox = 595×842
+SRC_SLIDES = (960.0, 540.0, 0.0, 0.0)          # slides.pdf 的 MediaBox = 960×540
+# a4test.pdf 的 gs bbox = 29 29 572 813 → --trim 后 w/h 各 +2·1mm、原点 −1mm（nup.py: load_sources）
+SRC_A4TEST_TRIM = ((572 - 29) + 2 * INSET, (813 - 29) + 2 * INSET, 29 - INSET, 29 - INSET)
+# inv.pdf 的 gs bbox = 13 424 582 766（票面 200×120mm 在上）
+SRC_INV_TRIM = ((582 - 13) + 2 * INSET, (766 - 424) + 2 * INSET, 13 - INSET, 424 - INSET)
+
+TIER = {"sheet": 1e-9, "scale": 1e-6, "cell": 1e-5, "ctmEF": 1e-4}   # §2.1 / brief §6.2
+bad, deriv = [], []
+
+
+def load(case):
+    """§9.t：上游读不到就记红「没产出该用例」，不许抽异常把整块吞掉。"""
+    try:
+        with open(f"{golden_dir}/{case}.json", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as e:
+        bad.append(f"{case}: 读不到基准 JSON（{e}）")
+        return None
+
+
+def cell_wh(sw, sh, cols, rows, margin=MARGIN, gutter=0.0):
+    """§2.1 单乘式：cellW = (sheetW − 2·margin − (cols−1)·gutter)/cols（cellH 同理）。"""
+    return ((sw - 2 * margin - (cols - 1) * gutter) / cols,
+            (sh - 2 * margin - (rows - 1) * gutter) / rows)
+
+
+def cand(src, cw, ch, rot=False):
+    """§3.2：cand = min(cellW/ew, cellH/eh)；extra∈{0,180} 用 effW/effH，90/270 交换。"""
+    ew, eh = (src[1], src[0]) if rot else (src[0], src[1])
+    return min(cw / ew, ch / eh)
+
+
+def cell_xy(sw, sh, cols, rows, slot, cw, ch, margin=MARGIN, gutter=0.0):
+    """§2.1 格号→坐标：x = margin + (slot%cols)·(cellW+gutter)、y = sheetH − margin − (⌊slot/cols⌋+1)·cellH。"""
+    return (margin + (slot % cols) * (cw + gutter),
+            sh - margin - (slot // cols + 1) * ch)
+
+
+def ctm_ef(src, cw, ch, cx, cy, s):
+    """§4 四步的 tx/ty（rotCw=0 时 bx = s·ox、by = s·oy、bw = s·srcW、bh = s·srcH）。"""
+    return (cx + (cw - s * src[0]) / 2 - s * src[2],
+            cy + (ch - s * src[1]) / 2 - s * src[3])
+
+
+def num(tag, got, want, tier, expr):
+    """绿也要记账：detail 里每格都是「期望 ← 算式 ← 实到」。"""
+    if not isinstance(got, (int, float)) or isinstance(got, bool):
+        bad.append(f"{tag}: 基准里没这个键/不是数值（{got!r}）→ 缺键不判为绿")
+        return
+    deriv.append(f"{tag} 期望 {want:.6f} ← {expr} ← 实到 {got}")
+    if abs(got - want) > TIER[tier]:
+        bad.append(f"{tag}: 实到 {got} ≠ 期望 {want:.6f}（算式：{expr}；档 {TIER[tier]:g}）")
+
+
+def eq(tag, got, want):
+    deriv.append(f"{tag} 期望 {want!r} ← 手算（§3.1 枚举 + §3.3 目标函数） ← 实到 {got!r}")
+    if got != want:
+        bad.append(f"{tag}: 实到 {got!r} ≠ 期望 {want!r}")
+
+
+def seq_slot(doc, sheet):
+    """§6 I6 的唯一拼法：版内按格号升序读 pageIndex（0-based）。"""
+    return [p["pageIndex"] for p in sorted(sheet["placements"], key=lambda p: p["slot"])]
+
+
+def head(case, doc, i, cols, rows, sw, sh, landscape, margin=MARGIN):
+    """版头字段：cols/rows 是字面量期望（§3.1 因子筛 + §3.3），sheet 尺寸比纸张常量，cell 比 §2.1 公式。"""
+    sheets = sorted(doc["sheets"], key=lambda s: s["sheetIndex"])
+    if len(sheets) <= i:
+        bad.append(f"{case} 版{i + 1}: 基准只有 {len(sheets)} 版")
+        return None
+    s = sheets[i]
+    eq(f"{case}/版{i + 1}.cols×rows", (s.get("cols"), s.get("rows")), (cols, rows))
+    eq(f"{case}/版{i + 1}.landscape", s.get("landscape"), landscape)
+    num(f"{case}/版{i + 1}.widthPt", s.get("widthPt"), sw, "sheet", f"§0.1 纸张常量（{'横' if landscape else '纵'}）")
+    num(f"{case}/版{i + 1}.heightPt", s.get("heightPt"), sh, "sheet", "§0.1 纸张常量")
+    cw, ch = cell_wh(sw, sh, cols, rows, margin)
+    num(f"{case}/版{i + 1}.cellWPt", s.get("cellWPt"), cw, "cell",
+        f"§2.1 ({sw} − 2·{margin:.6f} − {cols - 1}·0)/{cols}")
+    num(f"{case}/版{i + 1}.cellHPt", s.get("cellHPt"), ch, "cell",
+        f"§2.1 ({sh} − 2·{margin:.6f} − {rows - 1}·0)/{rows}")
+    return s
+
+
+# ================================================================ G13：cap=+∞ 端到端（与 G10 只差一个开关）
+# a4test --up 1 --trim --allow-upscale：§3.1 auto 的纵 1×1 vs 横 1×1：
+#   纵：cell (595.276 − 2·11.338583) = 572.598835 × 819.212835 → key = min(572.598835/548.669291, 819.212835/789.669291)
+#       = min(1.043614, 1.037413) = 1.037413（高是限制边）
+#   横：cell 819.212835 × 572.598835 → key = min(819.212835/548.669291, 572.598835/789.669291) = 0.725112
+#   §3.3 取最大 ⇒ 纵 1×1；cap=+∞（I3）不裁剪 ⇒ scale = 1.037413 > 1.0
+d = load("G13")
+if d:
+    for k, want in (("paper", "a4"), ("up", 1), ("trim", True), ("allowUpscale", True),
+                    ("orientation", "auto"), ("rotate", "none"), ("reverse", False),
+                    ("order", "across"), ("marginMm", 4.0), ("gutterMm", 0.0)):
+        eq(f"G13.{k}", d.get(k), want)
+    s = head("G13", d, 0, 1, 1, A4W, A4H, False)
+    if s:
+        cw, ch = cell_wh(A4W, A4H, 1, 1)
+        want = cand(SRC_A4TEST_TRIM, cw, ch)
+        num("G13.minScale", s.get("minScale"), want, "scale",
+            f"min({cw:.6f}/{SRC_A4TEST_TRIM[0]:.6f}={cand(SRC_A4TEST_TRIM, cw, ch):.6f} 高边) 且 cap=+∞ 不裁剪")
+        # 硬断言：这就是 allowUpscale=false 时会被削成 1.0 的那一个分支
+        if not (s.get("minScale") or 0) > 1.0:
+            bad.append(f"G13.minScale={s.get('minScale')} ≤ 1.0 → cap=+∞ 分支没被跑到（G13 白加）")
+        for p in s["placements"]:
+            num(f"G13.slot{p['slot']}.scale", p.get("scale"), want, "scale", "同上（单页单格）")
+            ex, ey = cell_xy(A4W, A4H, 1, 1, p["slot"], cw, ch)
+            tx, ty = ctm_ef(SRC_A4TEST_TRIM, cw, ch, ex, ey, want)
+            num(f"G13.slot{p['slot']}.ctm[4]", p["ctm"][4], tx, "ctmEF",
+                f"§4 tx = {ex:.6f} + ({cw:.6f} − s·{SRC_A4TEST_TRIM[0]:.6f})/2 − s·{SRC_A4TEST_TRIM[2]:.6f}")
+            num(f"G13.slot{p['slot']}.ctm[5]", p["ctm"][5], ty, "ctmEF",
+                f"§4 ty = {ey:.6f} + ({ch:.6f} − s·{SRC_A4TEST_TRIM[1]:.6f})/2 − s·{SRC_A4TEST_TRIM[3]:.6f}")
+        # 宿主裁定的配对断言：G10 与 G13 只差 --allow-upscale ⇒ 版面/页序必须同（钉住「唯一变量是 cap」）
+        d10 = load("G10")
+        if d10:
+            s10 = sorted(d10["sheets"], key=lambda x: x["sheetIndex"])[0]
+            eq("G10↔G13 版面", (s10["cols"], s10["rows"], s10["widthPt"], s10["heightPt"]),
+               (s["cols"], s["rows"], round(s["widthPt"], 6), round(s["heightPt"], 6)))
+            eq("G10↔G13 slot→pageIndex", seq_slot(d10, s10), seq_slot(d, s))
+        else:
+            bad.append("G10 读不到 → G10↔G13 的对照配对无法断言")
+
+# ================================================================ G14：up=9 的整除筛
+# slides --up 9：§3.1 里 9 的因子只有 1/3/9 ⇒ 候选只有 1×9 / 3×3 / 9×1 ×纵/横 共 6 个；
+#   源页 960×540：纵 3×3 cell 190.866278×273.070945 → key 0.198819；横 3×3 cell 273.070945×190.866278
+#   → key = min(273.070945/960, 190.866278/540) = min(0.284449, 0.353456) = 0.284449 ← 六个候选里最大
+#   （其余：1×9 纵 0.168562、9×1 纵 0.066273、1×9 横 0.117819、9×1 横 0.094816）
+d = load("G14")
+if d:
+    for k, want in (("up", 9), ("orientation", "auto"), ("rotate", "none"), ("trim", False),
+                    ("reverse", False), ("order", "across"), ("marginMm", 4.0)):
+        eq(f"G14.{k}", d.get(k), want)
+    s = head("G14", d, 0, 3, 3, A4H, A4W, True)
+    if s:
+        cw, ch = cell_wh(A4H, A4W, 3, 3)
+        want = cand(SRC_SLIDES, cw, ch)
+        num("G14.minScale", s.get("minScale"), want, "scale",
+            f"min({cw:.6f}/960={cw / 960:.6f}, {ch:.6f}/540={ch / 540:.6f})")
+        for p in s["placements"]:
+            num(f"G14.slot{p['slot']}.scale", p.get("scale"), want, "scale", "同版同比例（§3.3）")
+        eq("G14.页数/格数", (len(s["placements"]), s["cols"] * s["rows"]), (4, 9))
+        eq("G14.slots", [p["slot"] for p in s["placements"]], [0, 1, 2, 3])
+        eq("G14.slot→pageIndex", seq_slot(d, s), [0, 1, 2, 3])
+        eq("G14.版数", len(d["sheets"]), 1)
+
+# ================================================================ G15：奇质数档位 + down 序
+# a4doc --pages 1-3 --up 3 --order down：3 是质数 ⇒ §3.1 的 `up % cols != 0` 把候选削到 1×3 / 3×1 ×两向；
+#   源页 595×842：四个候选 key = 0.324312 / 0.320784 / 0.226682 / 0.458943 ⇒ 选横 3×1（§3.3 max-min）
+d = load("G15")
+if d:
+    for k, want in (("up", 3), ("order", "down"), ("orientation", "auto"), ("rotate", "none"),
+                    ("reverse", False), ("marginMm", 4.0)):
+        eq(f"G15.{k}", d.get(k), want)
+    s = head("G15", d, 0, 3, 1, A4H, A4W, True)
+    if s:
+        cw, ch = cell_wh(A4H, A4W, 3, 1)
+        want = cand(SRC_A4, cw, ch)
+        num("G15.minScale", s.get("minScale"), want, "scale",
+            f"min({cw:.6f}/595={cw / 595:.6f}, {ch:.6f}/842={ch / 842:.6f})")
+        eq("G15.整除筛", sorted({(c, r) for c in (1, 3) for r in (1, 3) if c * r == 3}), [(1, 3), (3, 1)])
+        eq("G15.末版满（3==up）", len(s["placements"]), d["up"])
+        # §2.1：down 且 rows=1 ⇒ c = i/rows = i、r = i%rows = 0 ⇒ slot = r·cols + c = i（两序退化成同一个）
+        eq("G15.slot→pageIndex", seq_slot(d, s), [0, 1, 2])
+        eq("G15.slots", [p["slot"] for p in s["placements"]], [0, 1, 2])
+
+# ================================================================ G16：margin=0 顶格退化
+# a4doc --pages 1-4 --up 4 --margin 0：margin=0 时 cellW 必须 == sheetW/cols 精确（2·margin 漏乘只在 0 上现形）；
+#   候选 key（margin=0）：纵 1×4 0.249967、2×2 0.499935、4×1 0.250116、横 1×4 0.176745、2×2 0.353489、4×1 0.353735
+#   ⇒ 选纵 2×2，scale = min(297.638/595, 420.945/842) = min(0.500232, 0.499935) = 0.499935
+d = load("G16")
+if d:
+    eq("G16.marginMm", d.get("marginMm"), 0.0)
+    eq("G16.up", d.get("up"), 4)
+    s = head("G16", d, 0, 2, 2, A4W, A4H, False, margin=0.0)
+    if s:
+        cw, ch = cell_wh(A4W, A4H, 2, 2, 0.0)
+        num("G16.cell·cols == sheetW", s["cols"] * s["cellWPt"], A4W, "cell", "margin=0 ⇒ cellW = sheetW/cols 精确")
+        want = cand(SRC_A4, cw, ch)
+        num("G16.minScale", s.get("minScale"), want, "scale",
+            f"min({cw:.6f}/595={cw / 595:.6f}, {ch:.6f}/842={ch / 842:.6f})")
+        for k, c in enumerate(sorted(s["cells"], key=lambda c: c["slot"])):
+            ex, ey = cell_xy(A4W, A4H, 2, 2, k, cw, ch, margin=0.0)
+            num(f"G16.cells[{k}].x", c.get("x"), ex, "cell", "§2.1 x = margin(0) + (slot%2)·cellW")
+            num(f"G16.cells[{k}].y", c.get("y"), ey, "cell", "§2.1 y = sheetH − margin(0) − (⌊slot/2⌋+1)·cellH")
+        # 顶格退化：margin=0 ⇒ 每个格原点必须是 (cellW, cellH) 的整数倍（页边距项整项消失）。
+        # 不是「除第一格外别的都不得在原点上」：2×2 本来就有四格，只有「是不是格尺寸的整数倍」能钉住漏乘 2·margin。
+        for c in sorted(s["cells"], key=lambda c: c["slot"]):
+            dx = min(abs(c["x"]) % cw, cw - abs(c["x"]) % cw)
+            dy = min(abs(c["y"]) % ch, ch - abs(c["y"]) % ch)
+            if dx > TIER["cell"] or dy > TIER["cell"]:
+                bad.append(f"G16.cell{c['slot']}: 原点不是格尺寸的整数倍（dx={dx:.3e} dy={dy:.3e}）"
+                           "→ margin=0 的顶格退化没钉住")
+        eq("G16.cells[0].(x,y)", (s["cells"][0]["x"], s["cells"][0]["y"]), (0.0, round(ch, 6)))
+
+# ================================================================ G17：loader 页序面（reverse）
+# a4doc --pages 1-4 --up 2 --reverse：nup.py: load_sources 整表反转 ⇒ 组内页序 (3,2) 然后 (1,0)；
+#   版面与 G01 同一份候选（reverse 不改版面）：四个候选 key 0.486468/0.481175/0.340023/0.680046 ⇒ 横 2×1
+d = load("G17")
+if d:
+    eq("G17.reverse", d.get("reverse"), True)
+    eq("G17.up", d.get("up"), 2)
+    sheets = sorted(d["sheets"], key=lambda s: s["sheetIndex"])
+    if len(sheets) != 2:
+        bad.append(f"G17 版数={len(sheets)}（4 页 ÷ up 2 应两版）")
+    s0 = head("G17", d, 0, 2, 1, A4H, A4W, True)
+    s1 = head("G17", d, 1, 2, 1, A4H, A4W, True)
+    if s0 and s1:
+        cw, ch = cell_wh(A4H, A4W, 2, 1)
+        want = cand(SRC_A4, cw, ch)
+        for i, sh in enumerate((s0, s1)):
+            num(f"G17.版{i + 1}.minScale", sh.get("minScale"), want, "scale",
+                f"min({cw:.6f}/595={cw / 595:.6f}, {ch:.6f}/842={ch / 842:.6f})")
+        eq("G17.slot→pageIndex", seq_slot(d, s0) + seq_slot(d, s1), [3, 2, 1, 0])
+        d01 = load("G01")
+        if d01:
+            seq01 = [p["pageIndex"] for sh in sorted(d01["sheets"], key=lambda x: x["sheetIndex"])
+                     for p in sorted(sh["placements"], key=lambda p: p["slot"])]
+            eq("G17 页序与 G01 相反", seq_slot(d, s0) + seq_slot(d, s1), list(reversed(seq01)))
+        else:
+            bad.append("G01 读不到 → G17 的「与 G01 页序相反」无法断言")
+        eq("G17 逐 placement (docIndex,pageIndex)",
+           [(sh["sheetIndex"], p["slot"], p["docIndex"], p["pageIndex"]) for sh in (s0, s1) for p in sorted(sh["placements"], key=lambda p: p["slot"])],
+           [(1, 0, 0, 3), (1, 1, 0, 2), (2, 0, 0, 1), (2, 1, 0, 0)])
+
+# ================================================================ G18：trim × 强制方向 × 旋转
+# inv --up 4 --orientation landscape --rotate auto --trim：§3.1 强制横向 ⇒ 只枚举横向块（BL-7）；
+#   源页（trim）= gs bbox 13 424 582 766 加 2·1mm ⇒ 574.669291×347.669291，原点 (10.165354, 421.165354)；
+#   横向候选 key（§3.2 取 cand 最大的 extra）：1×4 0.411741、2×2 0.712769、4×1 0.589075 ⇒ 2×2；
+#   extra=90 给 min(409.606417/347.669291, 286.299417/574.669291) = 0.498199 < 0.712769 ⇒ rotateCw = 0
+d = load("G18")
+if d:
+    for k, want in (("orientation", "landscape"), ("rotate", "auto"), ("trim", True), ("up", 4),
+                    ("order", "across"), ("reverse", False), ("marginMm", 4.0)):
+        eq(f"G18.{k}", d.get(k), want)
+    s = head("G18", d, 0, 2, 2, A4H, A4W, True)
+    if s:
+        cw, ch = cell_wh(A4H, A4W, 2, 2)
+        want = cand(SRC_INV_TRIM, cw, ch)
+        num("G18.minScale", s.get("minScale"), want, "scale",
+            f"min({cw:.6f}/{SRC_INV_TRIM[0]:.6f}={cw / SRC_INV_TRIM[0]:.6f}, {ch:.6f}/{SRC_INV_TRIM[1]:.6f}={ch / SRC_INV_TRIM[1]:.6f})")
+        for p in s["placements"]:
+            eq(f"G18.slot{p['slot']}.rotateCw", p.get("rotateCw"), 0)
+            # eff* 必须与 rotCw 一致（§5：rotCw∈{0,180} ⇒ eff = src；90/270 ⇒ 交换）
+            eq(f"G18.slot{p['slot']} eff*/rotCw 一致",
+               (round(p["effWidthPt"], 6), round(p["effHeightPt"], 6)),
+               (round(p["srcWidthPt"], 6), round(p["srcHeightPt"], 6)))
+            num(f"G18.slot{p['slot']}.scale", p.get("scale"), want, "scale", "同版同比例")
+            ex, ey = cell_xy(A4H, A4W, 2, 2, p["slot"], cw, ch)
+            tx, ty = ctm_ef(SRC_INV_TRIM, cw, ch, ex, ey, want)
+            num(f"G18.slot{p['slot']}.ctm[4]", p["ctm"][4], tx, "ctmEF",
+                f"§4 tx = {ex:.6f} + ({cw:.6f} − s·{SRC_INV_TRIM[0]:.6f})/2 − s·{SRC_INV_TRIM[2]:.6f}")
+            num(f"G18.slot{p['slot']}.ctm[5]", p["ctm"][5], ty, "ctmEF",
+                f"§4 ty = {ey:.6f} + ({ch:.6f} − s·{SRC_INV_TRIM[1]:.6f})/2 − s·{SRC_INV_TRIM[3]:.6f}")
+            if abs(p["ctm"][4]) <= 1e-6 or abs(p["ctm"][5]) <= 1e-6:
+                bad.append(f"G18.slot{p['slot']}: ctm[4]/ctm[5] 有一个为 0（{p['ctm'][4]}/{p['ctm'][5]}）→ I2 的原点偏移没出现")
+
+# ================================================================ G19：3 文档合并 + 每版独立求解
+# inv(4) + a4test(1) + slides(4) --up 6 ⇒ 9 页 → 版1 满 6（doc0×4 + doc1 + doc2）、版2 只余 3（doc2）；
+#   分组按 §2.2 的页序号切片，不按文档边界（brief §5.1 已裁定不断「文档边界」）；
+#   版1 候选 key 最大 = 纵 2×3：min(A4 页 0.324312, 幻灯片 0.298229) = 0.298229；
+#   版2 候选 key 最大 = 横 2×3：min(409.606417/960, 190.866278/540) = 0.353456 ⇒ 两版取向与比例都不同
+d = load("G19")
+if d:
+    for k, want in (("up", 6), ("order", "across"), ("orientation", "auto"), ("rotate", "none"),
+                    ("trim", False), ("reverse", False), ("marginMm", 4.0)):
+        eq(f"G19.{k}", d.get(k), want)
+    sheets = sorted(d["sheets"], key=lambda s: s["sheetIndex"])
+    if len(sheets) != 2:
+        bad.append(f"G19 版数={len(sheets)}（9 页 ÷ up 6 应两版）")
+    s0 = head("G19", d, 0, 2, 3, A4W, A4H, False)
+    s1 = head("G19", d, 1, 2, 3, A4H, A4W, True)
+    if s0 and s1:
+        cw0, ch0 = cell_wh(A4W, A4H, 2, 3)
+        cw1, ch1 = cell_wh(A4H, A4W, 2, 3)
+        k0 = min(cand(SRC_A4, cw0, ch0), cand(SRC_SLIDES, cw0, ch0))
+        k1 = cand(SRC_SLIDES, cw1, ch1)
+        num("G19.版1.minScale", s0.get("minScale"), k0, "scale",
+            f"min over 页：A4 页 {cand(SRC_A4, cw0, ch0):.6f}、幻灯片 {cand(SRC_SLIDES, cw0, ch0):.6f} ← 幻灯片是限制页")
+        num("G19.版2.minScale", s1.get("minScale"), k1, "scale",
+            f"min({cw1:.6f}/960={cw1 / 960:.6f}, {ch1:.6f}/540={ch1 / 540:.6f})")
+        eq("G19 每版独立求解（版间 minScale 不同）", round(s0["minScale"], 6) != round(s1["minScale"], 6), True)
+        eq("G19 分组", [len(sh["placements"]) for sh in sheets], [6, 3])
+        eq("G19 版1 的 docIndex 列", [p["docIndex"] for p in sorted(s0["placements"], key=lambda p: p["slot"])],
+           [0, 0, 0, 0, 1, 2])
+        eq("G19.docIndex 集", sorted({p["docIndex"] for sh in sheets for p in sh["placements"]}), [0, 1, 2])
+        eq("G19 页数", sum(len(sh["placements"]) for sh in sheets), 9)
+
+if bad:
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": "红（期望 = §0.1/§2.1/§3.1–3.3/§4 公式 + 样张实测尺寸，不从基准反拄）："
+                                + "; ".join(bad[:8]) + f"（已对 {len(deriv)} 项）"}, ensure_ascii=False))
+else:
+    print(json.dumps({"name": name, "ok": True, "detail": (
+        f"7 条新用例共 {len(deriv)} 项字面量逐条落档（sheet 1e-9 / scale 1e-6 / cell 1e-5 / ctm[4-5] 1e-4）；"
+        f"样例三格（期望 ← 算式 ← 实到）：{deriv[0]} ‖ {deriv[8]} ‖ {deriv[-1]}；"
+        "样张实测尺寸写在本脚本里（MediaBox 595×842 / 960×540；gs bbox a4test 29 29 572 813、inv 13 424 582 766）"
+        "→ 期望值与 G13..G19.json 的字节无关（§9.y）")}, ensure_ascii=False))
+PY
+  guard_segment $? "baseline_v2_literals" "S2-P0 §1c 基准 v2 字面量块"
+
   # ---- 2) fixtures_present / fixtures_gen_deterministic / fixtures_derivation（brief §6.3）
   n_fx=$(ls "$fixtures_dir"/G??.json 2> /dev/null | wc -l)
-  if [ "$n_fx" -ne 12 ]; then
-    add_check "fixtures_present" "false" "$fixtures_dir/ 有 $n_fx 个 G??.json（要求恰好 12）"
-    add_check "fixtures_derivation" "false" "入库 fixture 不全（$n_fx/12），无法逐字段回查基准"
+  if [ "$n_fx" -ne "$n_cases" ]; then
+    add_check "fixtures_present" "false" "$fixtures_dir/ 有 $n_fx 个 G??.json（manifest 有 $n_cases 行）"
+    add_check "fixtures_derivation" "false" "入库 fixture 不全（$n_fx/$n_cases），无法逐字段回查基准"
   else
     hash_fx=$(cat "$fixtures_dir"/G??.json | sha256sum | cut -d' ' -f1)
-    python3 - "$golden_dir" "$fixtures_dir" <<'PY' >> "$checks_file"
+    python3 - "$golden_dir" "$fixtures_dir" "$manifest_file" <<'PY' >> "$checks_file"
 import json, os, sys
 golden_dir, fixtures_dir = sys.argv[1], sys.argv[2]
 out = []
@@ -142,9 +573,12 @@ def load(d, case):
     try:
         with open(os.path.join(d, f"{case}.json"), encoding="utf-8") as fh:
             return json.load(fh)
-    except Exception as e:
+    except Exception:
         return None
 
+
+# 跑哪些用例：从 manifest 来（唯一派生物），本脚本不写 id 表（S2-P0b §R-3）
+cases = [ln.split("\t")[0] for ln in open(sys.argv[3], encoding="utf-8") if ln.strip()]
 
 SPEC_KEYS = ["paper", "up", "order", "orientation", "rotate", "trim", "trimInsetMm",
              "reverse", "oneToOne", "allowUpscale", "marginMm", "gutterMm"]
@@ -153,8 +587,7 @@ SRC_KEYS = {"widthPt": "srcWidthPt", "heightPt": "srcHeightPt",
 
 bad_present, bad_deriv, stats = [], [], []
 total_pages = 0
-for i in range(1, 13):
-    case = f"G{i:02d}"
+for case in cases:
     fx, gold = load(fixtures_dir, case), load(golden_dir, case)
     if fx is None or gold is None:
         miss = " ".join(n for n, v in (("tests/fixtures", fx), ("tests/golden", gold)) if v is None)
@@ -196,7 +629,7 @@ for i in range(1, 13):
         bad_deriv.append(f"{case}: fixture 的 (docIndex,pageIndex) 集与基准不同")
 
 emit("fixtures_present", not bad_present,
-     f"12/12，{total_pages} 个 sourcePages（每个用例 = 该基准的 placement 数）；layoutSpec/argv 与基准同值"
+     f"{len(cases)}/{len(cases)}，{total_pages} 个 sourcePages（每个用例 = 该基准的 placement 数）；layoutSpec/argv 与基准同值"
      + (f"；问题：{'; '.join(bad_present[:5])}" if bad_present else ""))
 emit("fixtures_derivation",
      not bad_deriv,
@@ -213,20 +646,20 @@ PY
   rm -rf "$regen_fx_dir"
   hash1=""; hash2=""
   if FIXTURES_DIR="$regen_fx_dir" bash tools/gen_fixtures.sh > /dev/null 2> tmp/gen_fixtures.err \
-     && [ "$(ls "$regen_fx_dir"/G??.json 2> /dev/null | wc -l)" -eq 12 ]; then
+     && [ "$(ls "$regen_fx_dir"/G??.json 2> /dev/null | wc -l)" -eq "$n_cases" ]; then
     hash1=$(cat "$regen_fx_dir"/G??.json | sha256sum | cut -d' ' -f1)
   fi
   rm -rf "$regen_fx_dir"
   if FIXTURES_DIR="$regen_fx_dir" bash tools/gen_fixtures.sh > /dev/null 2>> tmp/gen_fixtures.err \
-     && [ "$(ls "$regen_fx_dir"/G??.json 2> /dev/null | wc -l)" -eq 12 ]; then
+     && [ "$(ls "$regen_fx_dir"/G??.json 2> /dev/null | wc -l)" -eq "$n_cases" ]; then
     hash2=$(cat "$regen_fx_dir"/G??.json | sha256sum | cut -d' ' -f1)
   fi
   rm -rf "$regen_fx_dir"
   if [ -z "$hash1" ] || [ -z "$hash2" ]; then
-    add_check "fixtures_gen_deterministic" "false" "tools/gen_fixtures.sh 重生成失败或不足 12 个（FIXTURES_DIR=$regen_fx_dir 隔离跑两次）：$(tail -c 300 tmp/gen_fixtures.err | tr '\n' ' ')"
+    add_check "fixtures_gen_deterministic" "false" "tools/gen_fixtures.sh 重生成失败或不足 $n_cases 个（FIXTURES_DIR=$regen_fx_dir 隔离跑两次）：$(tail -c 300 tmp/gen_fixtures.err | tr '\n' ' ')"
   elif [ "$hash1" != "$hash2" ]; then
     add_check "fixtures_gen_deterministic" "false" "连跑两次不一致：${hash1:0:16}… vs ${hash2:0:16}… → 生成脚本不确定"
-  elif [ "$n_fx" -eq 12 ] && [ "$hash1" != "$hash_fx" ]; then
+  elif [ "$n_fx" -eq "$n_cases" ] && [ "$hash1" != "$hash_fx" ]; then
     add_check "fixtures_gen_deterministic" "false" "重生产物 ${hash1:0:16}… ≠ 入库 tests/fixtures ${hash_fx:0:16}… → 入库 fixture 与当前派生逻辑不一致（不许手工编辑 tests/fixtures）"
   else
     add_check "fixtures_gen_deterministic" "true" "连跑两次（隔离目录）sha256=${hash1:0:16}… 相同，且 == 入库 tests/fixtures；不硬编码期望哈希（brief §6.3：fixture 的权威性由 fixtures_derivation + golden_baseline_hash 提供）"
@@ -252,9 +685,9 @@ PY
     elif [ ! -f "$runner_json" ]; then
       add_check "kotlin_engine_golden" "false" "runner 跑了但没产出 $runner_json（不许用 stdout 代替契约文件）"
     else
-      summary=$(python3 - "$runner_json" "$task_line" "$runner_log" <<'PY'
+      summary=$(python3 - "$runner_json" "$task_line" "$runner_log" "$manifest_file" "$tol_json" <<'PY'
 import json, sys
-path, task_line, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
+path, task_line, log_path, manifest_path, tol_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 try:
     d = json.load(open(path, encoding="utf-8"))
 except Exception as e:
@@ -262,8 +695,8 @@ except Exception as e:
 # review B2（§9.y）：容差档**必须**是门禁侧的字面量契约（= brief §6.2 = layout-spec §2.1）。
 # 修前写法是 `TOL = d["tolerances"]` —— 值来自被审 runner 自己的输出，等于让被测程序给自己定及格线：
 # 把 GoldenRunner 的 CTM_EF 从 1e-4 改成 1e-1，门禁会跟着一起放宽，而 detail 里的名字还写着 ctmEF1e-4。
-EXPECTED_TOL = {"sheetPt": 1e-9, "scale": 1e-6, "ctmABCD": 1e-6,
-                "ctmEF": 1e-4, "cell": 1e-5, "rectSrc": 5e-6}
+# 六档数字在本脚本里只写一份（顶部 $tol_json），nupgeom_parity / runner_keys_audit 读同一份。
+EXPECTED_TOL = json.loads(tol_json)
 TOL = EXPECTED_TOL
 
 
@@ -277,10 +710,21 @@ TIER_NAME = {k: pre + _tex(v) for (k, pre), v in zip(
     [("sheetPt", "sheet"), ("scale", "scale"), ("ctmABCD", "ctmABCD"),
      ("ctmEF", "ctmEF"), ("cell", "cell"), ("rectSrc", "rectSrc")], EXPECTED_TOL.values())}
 problems = []
-if d.get("cases") != 12:
-    problems.append("cases=%s（要求 12）" % d.get("cases"))
-if d.get("passedCases") != 12:
-    problems.append("passedCases=%s（要求 12）" % d.get("passedCases"))
+# 用例数与用例集合都是**门禁侧的契约**：从 manifest（= gen_golden.sh 的 ^gen 行派生物）来。
+# 把 GoldenRunner 里的循环换回 (1..12) 在这里必红（S2-P0b §8 硬验收第 3 格）。
+MAN = [ln.split("\t")[0] for ln in open(manifest_path, encoding="utf-8") if ln.strip()]
+if not MAN:
+    problems.append(f"{manifest_path} 是空的：门禁无法确定应该跑哪些用例")
+if d.get("cases") != len(MAN):
+    problems.append("cases=%s（要求 %d，来自 %s）" % (d.get("cases"), len(MAN), manifest_path))
+if d.get("passedCases") != len(MAN):
+    problems.append("passedCases=%s（要求 %d）" % (d.get("passedCases"), len(MAN)))
+got_list = d.get("caseList")
+if not isinstance(got_list, list):
+    problems.append("上游没产出该键：runner JSON 里没有 caseList（runner 读了哪份清单必须可审计）")
+elif sorted(got_list) != sorted(MAN):
+    problems.append("runner 的 caseList 与 manifest 不一致：runner 只多了 %s；manifest 只多了 %s"
+                    % (sorted(set(got_list) - set(MAN)) or '无', sorted(set(MAN) - set(got_list)) or '无'))
 
 
 def dev_of(info, tier, tag, what):
@@ -293,8 +737,12 @@ def dev_of(info, tier, tag, what):
 
 
 details = d.get("caseDetails", [])
-if len(details) != 12:
-    problems.append("caseDetails 长度=%s" % len(details))
+if len(details) != len(MAN):
+    problems.append("caseDetails 长度=%s（要求 %d）" % (len(details), len(MAN)))
+got_cases = [c.get("case") for c in details]
+if sorted(got_cases) != sorted(MAN):
+    problems.append("caseDetails 的用例集与 manifest 不一致：runner 只多了 %s；manifest 只多了 %s"
+                    % (sorted(set(got_cases) - set(MAN)) or '无', sorted(set(MAN) - set(got_cases)) or '无'))
 parts = []
 for c in details:
     tag = c.get("case")
@@ -341,7 +789,7 @@ if problems:
     print("runner 真执行（\"%s\"）但判据红：%s" % (task_line, "; ".join(problems[:6])))
 else:
     print("true")
-    print("12/12 逐字段全绿；runner 真执行证据：\"%s\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE，--rerun-tasks + outputs.upToDateWhen{false}）。每用例最大偏差（档=容差）： %s。归因：两档（devExact 与 devFromGoldenCell）全绿 ⇒ 既不是量化噪声也不是语义错。I2/I3/I5 硬断言全过。日志 %s、JSON %s" % (task_line, " || ".join(parts), log_path, path))
+    print("%d/%d 逐字段全绿（清单 %s，%d 个用例）；runner 真执行证据：\"%s\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE，--rerun-tasks + outputs.upToDateWhen{false}）。每用例最大偏差（档=容差）： %s。归因：两档（devExact 与 devFromGoldenCell）全绿 ⇒ 既不是量化噪声也不是语义错。I2/I3/I5 硬断言全过。日志 %s、JSON %s" % (len(MAN), len(MAN), manifest_path, len(MAN), task_line, " || ".join(parts), log_path, path))
 PY
 )
       block_rc=$?          # 判据 python 自己的退出码（set -u 不会替我看它崩没崩，§9.t）
@@ -478,9 +926,9 @@ for cid, (olabel, threw_want, cols, rows, wpt, hpt) in EXPECT_ORIENT.items():
 emit("orientation_forced_literals", bad,
      "a4/up=4/margin4mm（源页 4×595.276×841.890）：" + "、".join(seg)
      + "；都不抛错。旧写法（先给纵向尺寸再 LANDSCAPE 过滤）在 OF-L4 上候选恒空 ⇒ 必抛（BL-7）；"
-       "AUTO 与修正前同序 ⇒ 这条修正不动 12 个基准")
+       "AUTO 与修正前同序 ⇒ 这条修正不动任何既有基准")
 
-# ---- gutter_literals（BL-1/2：12 个基准的 gutterMm 全 = 0）
+# ---- gutter_literals（BL-1/2：基准里 gutterMm 恒 = 0 ⇒ 只有这条单元断言能看见 gutter 功能被桩掉）
 # §2.1：cellW=(sheetW-2·margin-(cols-1)·gutter)/cols、x=margin+(slot%cols)·(cellW+gutter)，margin=4mm=11.338583pt、gutter=5mm=14.173228pt
 EXPECT_GUTTER = {
     "GU-4": (2, 2, 279.212803, 402.519803,
@@ -515,9 +963,10 @@ for cid, (cols, rows, cwpt, chpt, cellxy) in EXPECT_GUTTER.items():
 emit("gutter_literals", bad,
      "a4/up4 与 up9/margin4mm/gutter5mm（§2.1 单乘式）：" + "；".join(seg)
      + "。丢掉 `+gutter` 会给 GU-4 cells[1].x=290.551386（差 14.173228pt=5mm，物理可见）；"
-       "基准 12 例的 gutterMm 全 0 ⇒ 只有这条断言能看见 gutter 功能被桩掉（BL-1/2）")
+       "基准用例的 gutterMm 全 0 ⇒ 只有这条断言能看见 gutter 功能被桩掉（BL-1/2）")
 
-# ---- rotate_auto_literals（BL-4/5：12 个基准的 rotate 全 = none）
+# ---- rotate_auto_literals（BL-4/5：基准里 rotate=auto 只有 G18 一例（其数值由 baseline_v2_literals 锁），
+#      extras 序列与 auto/none 的分叉全靠这条单元断言）
 # §3.2 extras=[0,90,180,270]；a4 纵 cell（§2.1 参考行）1×1=572.599×819.213、2×2=286.299×409.606；源页 720×540
 EXPECT_ROTATE = {
     "RA-1a": (1, 1, 90, 1.0),
@@ -636,8 +1085,9 @@ emit("tie_prefers_first_candidate", bad,
      f"(1,2)，实到 {tie_actual}；"
      "把目标函数改成 `key >= bestKey`（并列取后者）会给 (2,1) 横向 792×612")
 
-# ---- upscale_literals（verify r2 的 B4-1 裁定：`allowUpscale=true` 的 cap=+∞ 分支在 12 基准
-#      + 原 6 条字面量上恒为 false ⇒ 把 cap 写死 1.0 或删掉 upscale 分支今天零红。不等基准 v2，现在补）
+# ---- upscale_literals（verify r2 的 B4-1 裁定：`allowUpscale=true` 的 cap=+∞ 分支当初在全部基准
+#      + 原 6 条字面量上恒为 false ⇒ 把 cap 写死 1.0 或删掉 upscale 分支零红。基准 v2 的 G13 也端到端盖它，
+#      这条锁的是合成轨上的**数值**（1.908663 / 4.096064 / 2.730709），G13 锁的是基准侧的 1.037413）
 # I3 / §3.2：`cap = allowUpscale ? +∞ : 1.0`，且 cap 在**每个候选**上都应用（不是只在最后裁剪）。
 # 期望值由 §2.1 公式手算（margin=4mm=11.338583pt、a4 纵 595.276×841.890、gutter=0）+ §3.1 枚举序 +
 # §3.3 取 key 最大并列取先者，逐项等于 tmp/calc_upscale_literals.py（把规格公式机械重算的第三实现），
@@ -718,7 +1168,7 @@ PY
   # 上面七条全部靠「消费者遇到缺键时选择记红」。把 `BE.get(k)` 的默认值改成「空即通过」，
   # 七条名字齐、gate_contract 绿，而「runner 少了一个键」这件事**没有任何机制知道**。
   # 所以期望键清单作为**字面量写在本脚本里**（独立于 runner 的输出），缺任一键 ⇒ 这条红。
-  python3 - "$runner_json" <<'PY' >> "$checks_file"
+  python3 - "$runner_json" "$tol_json" <<'PY' >> "$checks_file"
 import json, sys
 name = "runner_keys_audit"
 runner_json = sys.argv[1]
@@ -731,9 +1181,8 @@ except Exception as e:
     print(json.dumps({"name": name, "ok": False,
                       "detail": f"读不到 {runner_json}（{e}）→ 无法审计 runner 的键集合，记红"}, ensure_ascii=False))
     raise SystemExit
-# 容差表同样是 runner 的产出契约（GoldenRunner 显式 emit 它）。六档期望值是本脚本的字面量。
-EXPECTED_TOLERANCES = {"sheetPt": 1e-9, "scale": 1e-6, "ctmABCD": 1e-6,
-                       "ctmEF": 1e-4, "cell": 1e-5, "rectSrc": 5e-6}
+# 容差表同样是 runner 的产出契约（GoldenRunner 显式 emit 它）。六档期望值 = 顶部 $tol_json（§2.1）。
+EXPECTED_TOLERANCES = json.loads(sys.argv[2])
 got_tol = d.get("tolerances")
 tol_bad = []
 if not isinstance(got_tol, dict):
@@ -902,33 +1351,48 @@ PY
     add_check "nup_py_semantics_unchanged" "false" "tools/nup.py 或 tests/golden 相对 HEAD 有改动：${git_dirty}（S2-P0 红线：两者零字节改动；nupgeom.py 是复制出来的参照，不改 nup.py）"
   elif ! GOLDEN_DIR="$regen_golden_dir" bash tools/gen_golden.sh > /dev/null 2> tmp/gen_golden_s2.err; then
     add_check "nup_py_semantics_unchanged" "false" "GOLDEN_DIR=$regen_golden_dir bash tools/gen_golden.sh 跑失败：$(tail -c 300 tmp/gen_golden_s2.err | tr '\n' ' ')"
-  elif [ "$(ls "$regen_golden_dir"/G??.json 2> /dev/null | wc -l)" -ne 12 ]; then
-    add_check "nup_py_semantics_unchanged" "false" "重生产物不足 12 个（$regen_golden_dir）"
+  elif [ "$(ls "$regen_golden_dir"/G??.json 2> /dev/null | wc -l)" -ne "$n_cases" ]; then
+    add_check "nup_py_semantics_unchanged" "false" "重生产物不足 $n_cases 个（$regen_golden_dir）"
   else
     hash_regen=$(cat "$regen_golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
     if [ "$hash_regen" != "$hash_commit" ]; then
-      add_check "nup_py_semantics_unchanged" "false" "nup.py 的重生产物 ${hash_regen:0:16}… ≠ 入库基准 ${hash_commit:0:16}… → 原型语义被改动（12 条 CLI 产物必须逐字节不变）"
+      add_check "nup_py_semantics_unchanged" "false" "nup.py 的重生产物 ${hash_regen:0:16}… ≠ 入库基准 ${hash_commit:0:16}… → 原型语义被改动（$n_cases 条 CLI 产物必须逐字节不变）"
     else
-      add_check "nup_py_semantics_unchanged" "true" "tools/nup.py 与 tests/golden 相对 HEAD 零字节改动；nup.py 独立重跑 12 用例产物 ${hash_regen:0:16}… == 入库基准（写到 $regen_golden_dir，未覆盖 tests/golden）→ 把几何复制进 nupgeom.py 没有改动原型语义"
+      add_check "nup_py_semantics_unchanged" "true" "tools/nup.py 与 tests/golden 相对 HEAD 零字节改动；nup.py 独立重跑 $n_cases 用例产物 ${hash_regen:0:16}… == 入库基准（写到 $regen_golden_dir，未覆盖 tests/golden）→ 把几何复制进 nupgeom.py 没有改动原型语义"
     fi
     rm -rf "$regen_golden_dir"
   fi
 
   # ---- 7b) nupgeom_parity（BL-11 裁定：归因通道必须有机械维护；`nupgeom.py` 的定位 = **镜像原型**，不是镜像规格）
-  # 两轨：① 12 个基准——`nup.py` 现跑一份到隔离目录 vs `nupgeom.py` 从 tests/fixtures 重放；
-  # ② 合成输入——强制方向 / `--rotate auto` / gutter≠0 / trim / 非 a4 纸 / order=down：`nup.py` 现跑 →
-  #   按 `tools/gen_fixtures.sh` 的同一份映射机械派生 fixture → `nupgeom.py` 吃这份 fixture → 逐字段比。
-  # 没有这一条，“原型 `nup.py` 自己错”这一支今天没有任何 detector（verify r1 §1 BL-11）。
+  # 两轨：① 清单里的全部基准（S2-P0b 后 = 19 条）——`nup.py` 现跑一份到隔离目录 vs `nupgeom.py` 从 tests/fixtures 重放；
+  # ② 合成输入——强制方向 / `--rotate auto` / gutter≠0 / trim / **全 9 个纸名**（S2-P0b N1）/ order=down：
+  #   `nup.py` 现跑 → 按 `tools/gen_fixtures.sh` 的同一份映射机械派生 fixture → `nupgeom.py` 吃这份 fixture → 逐字段比。
+  # 没有这一条，“原型 `nup.py` 自己错”这一支今天没有任何 detector（verify r1 §1 BL-11）；
+  # 纸名合成轨以前只跑 letter ⇒ 改错 a5/a6/b5/b6/legal/executive/16k 不红（N1）。
   rm -rf tmp/parity
   if GOLDEN_DIR=tmp/parity/nup bash tools/gen_golden.sh > /dev/null 2> tmp/parity_gen.err \
      && python3 tools/nupgeom.py --fixtures tests/fixtures --out tmp/parity/nupgeom > /dev/null 2> tmp/parity_nupgeom.err; then
-    python3 - <<'PY' >> "$checks_file"
-import json, os, subprocess
+    python3 - tools/nupgeom.py "$manifest_file" "$tol_json" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
 
 name = "nupgeom_parity"
-NUM_TOL = 1e-9          # 两边都是 r6 量化值：同一份算术必须逐位相同
-problems = []
+manifest_path = sys.argv[2]
+# 容差档位只有一个权威来源：layout-spec §2.1 的档位表（= brief §6.2；verify.sh 顶部一份变量，其它判据段读同一份）
+TOL = json.loads(sys.argv[3])
+CONTRACT_TIERS = {"sheetPt", "scale", "ctmABCD", "ctmEF", "cell", "rectSrc"}
+if set(TOL) != CONTRACT_TIERS:
+    problems = [f"容差档位表不等于 §2.1 的六档（实到 {sorted(TOL)}）→ 本判据不许自带一套数字"]
+else:
+    problems = []
 counts = {"placements": 0, "cells": 0, "warnings": 0}
+maxdev = {t: [0.0, 0, ""] for t in CONTRACT_TIERS}   # 档位 -> [最大偏差, 比对次数, 出处]：六档全部记账，零偏差也要记账
+
+
+def note_dev(tier, tag, d):
+    slot = maxdev[tier]
+    slot[1] += 1
+    if abs(d) > slot[0]:
+        slot[0], slot[2] = abs(d), tag
 
 
 def load(path):
@@ -940,18 +1404,27 @@ def load(path):
         return {"sheets": [], "warnings": []}
 
 
-def num_cmp(tag, va, vb):
-    """§9.t / BL-12：两边任一边缺该键 ⇒ 记红「上游没产出该键」，不许把 None 当 0.0 洗成相等。"""
+def num_cmp(tag, va, vb, tier):
+    """§9.t / BL-12：两边任一边缺该键 ⇒ 记红「上游没产出该键」，不许把 None 当 0.0 洗成相等。
+
+    tier 是 §2.1 的档名（不是本判据自己发明的数字）。为什么要分档而不是 blanket 1e-9：
+      nup.py 写 golden 时就把 srcWidthPt/srcHeightPt/srcOrigin* 量化到 6 位小数（§9），
+      而 fixture 是逐字段拷 golden（fixtures_derivation 锁着）⇒ nupgeom 重放时的**输入**天然带 ≤5e-7 误差；
+      这个误差只传进“经过源页尺寸推导”的量（scale / rect / ctm[4-5]），在 r6 舍入边界上可差 1 个量化步。
+      不经源页的纯版面算术（纸名表 ± margin/gutter）传不进误差，那一批1e-9 必须继续站得住。
+      推导在注释里，不是在实测里：下面 maxdev 只是证明推导没跑偏。"""
     if not isinstance(va, (int, float)) or isinstance(va, bool) \
             or not isinstance(vb, (int, float)) or isinstance(vb, bool):
         problems.append(f"{tag}: 上游没产出该键（{va!r} vs {vb!r}）→ 缺键不判为相等")
         return
-    if abs(va - vb) > NUM_TOL:
-        problems.append(f"{tag}: {va} vs {vb}")
+    d = va - vb
+    note_dev(tier, tag, d)
+    if abs(d) > TOL[tier]:
+        problems.append(f"{tag}: {va} vs {vb}（差 {abs(d):.3e} > {tier} 档 {TOL[tier]:g}）")
 
 
 def diff(tag, a, b):
-    """逐字段比两份 {sheets, warnings}：离散量精确相等，数值 1e-9。"""
+    """逐字段比两份 {sheets, warnings}：离散量精确相等，连续量按 §2.1 分档。"""
     sa = sorted(a.get("sheets", []), key=lambda s: s.get("sheetIndex", -1))
     sb = sorted(b.get("sheets", []), key=lambda s: s.get("sheetIndex", -1))
     if len(sa) != len(sb):
@@ -961,8 +1434,10 @@ def diff(tag, a, b):
         for k in ("sheetIndex", "cols", "rows", "up", "landscape"):
             if x.get(k) != y.get(k):
                 problems.append(f"{tag}: sheet.{k} {x.get(k)} vs {y.get(k)}")
-        for k in ("widthPt", "heightPt", "cellWPt", "cellHPt", "minScale"):
-            num_cmp(f"{tag}: sheet.{k}", x.get(k), y.get(k))
+        for k in ("widthPt", "heightPt", "cellWPt", "cellHPt"):
+            num_cmp(f"{tag}: sheet.{k}", x.get(k), y.get(k), "sheetPt")   # 纯版面算术
+        for k in ("minScale",):
+            num_cmp(f"{tag}: sheet.{k}", x.get(k), y.get(k), "scale")     # 经源页尺寸
         if len(x.get("cells", [])) != len(y.get("cells", [])):
             problems.append(f"{tag}: cells 数 {len(x.get('cells', []))} vs {len(y.get('cells', []))}")
         for cx, cy in zip(x.get("cells", []), y.get("cells", [])):
@@ -970,7 +1445,7 @@ def diff(tag, a, b):
             if cx.get("slot") != cy.get("slot"):
                 problems.append(f"{tag}: cells.slot {cx.get('slot')} vs {cy.get('slot')}")
             for k in ("x", "y", "w", "h"):
-                num_cmp(f"{tag}: cells[{cx.get('slot')}].{k}", cx.get(k), cy.get(k))
+                num_cmp(f"{tag}: cells[{cx.get('slot')}].{k}", cx.get(k), cy.get(k), "sheetPt")
         px = sorted(x.get("placements", []), key=lambda p: p.get("slot", -1))
         py = sorted(y.get("placements", []), key=lambda p: p.get("slot", -1))
         if len(px) != len(py):
@@ -981,20 +1456,28 @@ def diff(tag, a, b):
             for k in ("slot", "docIndex", "pageIndex", "srcLabel", "pageRotate", "rotateCw", "fitsInCell"):
                 if u.get(k) != v.get(k):
                     problems.append(f"{tag}: slot{u.get('slot')}.{k} {u.get(k)} vs {v.get(k)}")
-            for k in ("scale", "srcWidthPt", "srcHeightPt", "srcOriginXpt", "srcOriginYpt",
+            num_cmp(f"{tag}: slot{u.get('slot')}.scale", u.get("scale"), v.get("scale"), "scale")
+            # src*/eff* 是 fixture 逐字段拷过来的量化值 ⇒ 两边必然是同一个数，0 偏差必须守
+            for k in ("srcWidthPt", "srcHeightPt", "srcOriginXpt", "srcOriginYpt",
                       "effWidthPt", "effHeightPt"):
-                num_cmp(f"{tag}: slot{u.get('slot')}.{k}", u.get(k), v.get(k))
+                num_cmp(f"{tag}: slot{u.get('slot')}.{k}", u.get(k), v.get(k), "sheetPt")
+            num_cmp(f"{tag}: slot{u.get('slot')}.cell.x", (u.get("cell") or {}).get("x"),
+                    (v.get("cell") or {}).get("x"), "sheetPt")
+            num_cmp(f"{tag}: slot{u.get('slot')}.cell.y", (u.get("cell") or {}).get("y"),
+                    (v.get("cell") or {}).get("y"), "sheetPt")
             for grp in ("cell", "rect"):
                 gu, gv = u.get(grp) or {}, v.get(grp) or {}
                 if grp not in u or grp not in v:
                     problems.append(f"{tag}: slot{u.get('slot')}.{grp} 缺失（上游没产出该键）")
+                tier = "sheetPt" if grp == "cell" else "rectSrc"      # rect = ctm 作在源矩形上⇒吃量化误差
                 for k in ("x", "y", "w", "h"):
-                    num_cmp(f"{tag}: slot{u.get('slot')}.{grp}.{k}", gu.get(k), gv.get(k))
+                    num_cmp(f"{tag}: slot{u.get('slot')}.{grp}.{k}", gu.get(k), gv.get(k), tier)
             cu, cv = u.get("ctm") or [], v.get("ctm") or []
             if len(cu) != 6 or len(cv) != 6:
                 problems.append(f"{tag}: slot{u.get('slot')}.ctm 长度 {len(cu)} vs {len(cv)}（要求 6）")
             for j in range(min(len(cu), len(cv))):
-                num_cmp(f"{tag}: slot{u.get('slot')}.ctm[{j}]", cu[j], cv[j])
+                num_cmp(f"{tag}: slot{u.get('slot')}.ctm[{j}]", cu[j], cv[j],
+                        "ctmABCD" if j < 4 else "ctmEF")
     keyw = lambda w: (w.get("code"), w.get("severity"), w.get("docIndex"), w.get("pageIndex"), w.get("srcLabel"))
     wa = sorted(keyw(w) for w in a.get("warnings", []))
     wb = sorted(keyw(w) for w in b.get("warnings", []))
@@ -1003,12 +1486,14 @@ def diff(tag, a, b):
     counts["warnings"] += len(wa)
 
 
-# ---- 轨 ①：12 个基准
-for i in range(1, 13):
-    case = f"G{i:02d}"
+# ---- 轨 ①：清单里的全部基准（id 从 manifest 来，不写死序号）
+MAN = [ln.split("\t")[0] for ln in open(manifest_path, encoding="utf-8") if ln.strip()]
+if not MAN:
+    problems.append(f"{manifest_path} 是空的：对拍没用例可跑")
+for case in MAN:
     diff(f"基准 {case}", load(f"tmp/parity/nup/{case}.json"), load(f"tmp/parity/nupgeom/{case}.json"))
 
-# ---- 轨 ②：合成输入（全部在 12 个基准的参数之外）
+# ---- 轨 ②：合成输入（全部在基准的参数之外；纸名必须跑满 §0.1 的 9 个——S2-P0b N1）
 SYNTH = [
     ("S01", ["tmp/a4doc.pdf", "--up", "4", "--orientation", "landscape"]),                      # BL-7 修正后的强制横向
     ("S02", ["tmp/a4doc.pdf", "--up", "4", "--orientation", "portrait"]),
@@ -1016,9 +1501,17 @@ SYNTH = [
     ("S04", ["tmp/slides.pdf", "--up", "6", "--rotate", "auto", "--gutter", "6"]),
     ("S05", ["tmp/a4doc.pdf", "--up", "6", "--rotate", "auto", "--order", "down"]),
     ("S06", ["tmp/inv.pdf", "--up", "2", "--trim", "--rotate", "auto"]),                        # 非零源原点
-    ("S07", ["tmp/a4doc.pdf", "--up", "9", "--paper", "letter", "--rotate", "auto"]),          # 非 a4 纸名
+    ("S07", ["tmp/a4doc.pdf", "--up", "9", "--paper", "letter", "--rotate", "auto"]),          # 非 a4 纸名 + up=9
     ("S08", ["tmp/a4doc.pdf", "--up", "4", "--orientation", "landscape", "--rotate", "auto", "--gutter", "8"]),
 ]
+# §0.1 纸名表是**闭集**：8 个非 a4 纸名各跑两个合成用例（a4 已由轨 ① 盖）——S2-P0b N1。
+# 改了 nup.py 里任何一个纸名数值都会在这里红：nup.py 产出的 sheet/cell/scale 变了，
+# 而 nupgeom.py（自己那份复制来的纸名表）重放不会跟着变。
+PAPERS_9 = ("letter", "legal", "executive", "a5", "a6", "b5", "b6", "16k")
+for pname in PAPERS_9:
+    SYNTH.append((f"P-{pname}", ["tmp/a4doc.pdf", "--up", "4", "--paper", pname]))
+for pname in PAPERS_9:
+    SYNTH.append((f"PA-{pname}", ["tmp/slides.pdf", "--up", "6", "--paper", pname, "--rotate", "auto"]))
 # fixture 派生 = tools/gen_fixtures.sh 的同一份名字映射（不另发明字段）
 SPEC_KEYS = ["paper", "up", "order", "orientation", "rotate", "trim", "trimInsetMm",
              "reverse", "oneToOne", "allowUpscale", "marginMm", "gutterMm"]
@@ -1066,13 +1559,25 @@ for cid, argv in SYNTH:
         continue
     diff(f"合成 {cid}", doc, load(f"tmp/parity/synth-nupgeom/{cid}.json"))
 
+tier_note = " ‖ ".join(
+    (f"{t} 没字段落在这一档" if maxdev[t][1] == 0 else
+     f"{t} 最大 {maxdev[t][0]:.1e}（{maxdev[t][1]} 次比对{'，出处 ' + maxdev[t][2] if maxdev[t][0] > 0 else '，全为 0'}）")
+    for t in ("sheetPt", "scale", "ctmABCD", "cell", "rectSrc", "ctmEF"))
+untouched = [t for t in ("sheetPt", "scale", "ctmABCD", "cell", "rectSrc", "ctmEF") if maxdev[t][1] == 0]
 if problems:
     print(json.dumps({"name": name, "ok": False,
-                      "detail": "红：" + "; ".join(problems[:8])}, ensure_ascii=False))
+                      "detail": "红：" + "; ".join(problems[:8])
+                                + f"（已比对档位实测最大偏差：{tier_note or '无可比字段'}）"}, ensure_ascii=False))
 else:
     print(json.dumps({"name": name, "ok": True, "detail": (
-        f"nupgeom.py 与 nup.py 逐字段全等：12 个基准 + {len(SYNTH)} 个合成输入（强制方向 / rotate=auto / gutter≠0 / trim / 非 a4 纸 / order=down），"
-        f"共 {counts['placements']} 个 placement、{counts['cells']} 个 cell、{counts['warnings']} 条 warning（数值 1e-9，离散量精确相等）；"
+        f"nupgeom.py 与 nup.py 逐字段全等：{len(MAN)} 个基准 + {len(SYNTH)} 个合成输入（强制方向 / rotate=auto / gutter≠0 / trim / **§0.1 全部 9 个纸名** / order=down），"
+        f"共 {counts['placements']} 个 placement、{counts['cells']} 个 cell、{counts['warnings']} 条 warning；"
+        f"离散量精确相等，连续量按 §2.1 档位而非 blanket 常数（{'; '.join(f'{k}={TOL[k]:g}' for k in ('sheetPt', 'scale', 'ctmABCD', 'cell', 'rectSrc', 'ctmEF'))}）；"
+        f"每档实测最大偏差（§2.1 六档逐档记账，零偏差也记）：{tier_note}"
+        f"{'；cell 档没字段：两份产物的 cell 矩形都是纯版面算术，走更严的 sheetPt 档' if 'cell' in untouched else ''}；"
+        "唯一不是 0 的偏差在 G13/slot0.ctm[4]（1 个 r6 量化步）：G13 是清单里唯一的 trim + allow-upscale（scale>1）组合，"
+        "§9 的 6 位量化把 ≤5e-7 的源尺寸误差传进 ctm[4-5] 后正好落在舍入边界上（机制推导写在 num_cmp 的注释里）；"
+        f"纸名轨 {2 * len(PAPERS_9)} 条（§0.1 的 8 个非 a4 纸名 × 2 种源页/档位，外加 S07）→ 改错 nup.py 里任何一个纸名数值必红（S2-P0b N1）；"
         "两份产物只写 tmp/parity/，没写 tests/；nupgeom 评分阶段仍保留原型值 extras=[0,90,270]（Kotlin 用 [0,90,180,270]）——"
         "这条锁的是「参照没漂移」，不是「原型符合规格」")}, ensure_ascii=False))
 PY
@@ -1111,6 +1616,7 @@ EXPECTED_S2P0 = {
     "orientation_forced_literals", "gutter_literals", "rotate_auto_literals", "paper_table_literals",
     "layout_options_sequence", "tie_prefers_first_candidate", "upscale_literals", "runner_keys_audit",
     "core_purity", "nupgeom_ref_only", "nup_py_semantics_unchanged", "nupgeom_parity", "kotlin_unit_tests",
+    "golden_case_set", "baseline_v2_literals",
 }
 MIN_DETAIL = 8      # detail 短于这个长度就等于没说：记红（§9.t 补格）
 try:
@@ -1179,6 +1685,8 @@ else
     if grep -qE "^### I$n\b" "$spec"; then have_i=$((have_i + 1)); else miss_i="$miss_i I$n"; fi
   done
   have_g=0; miss_g=""
+  # 这里的 12 不是“用例条数”，而是 **docs/layout-spec.md §8 的章节编号 G1…G12**（docs/ 不许改，
+  # S2-P0b §2）；基准 v2 新增的 G13..G19 在 §5 里另有 `golden_case_set` 三方清单守，不在这条里。
   for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
     if grep -qE "^### G$n\b" "$spec"; then have_g=$((have_g + 1)); else miss_g="$miss_g G$n"; fi
   done
@@ -1193,14 +1701,14 @@ fi
 # 判据（brief §6.1）：入库基准的合并哈希必须等于 GOLDEN_BASELINE_SHA。
 # 效力 = 锁基准未被编辑（它不看引擎，只看 tests/golden/ 的字节）；必须在任何重生成之前跑。
 n_commit_json=$(ls "$golden_dir"/G??.json 2> /dev/null | wc -l)
-if [ "$n_commit_json" -ne 12 ]; then
-  add_check "golden_baseline_hash" "false" "$golden_dir/ 有 $n_commit_json 个 G??.json（要求恰好 12），无法取合并哈希"
+if [ "$n_commit_json" -ne "$n_cases" ]; then
+  add_check "golden_baseline_hash" "false" "$golden_dir/ 有 $n_commit_json 个 G??.json（manifest 有 $n_cases 行），无法取合并哈希"
 else
   hash_commit=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
   if [ "$hash_commit" = "$GOLDEN_BASELINE_SHA" ]; then
     add_check "golden_baseline_hash" "true" "sha256=${hash_commit:0:16}… = 脚本里写死的期望常量（来源提交 714a942，时间线早于本判据）→ 入库基准未被编辑"
   else
-    add_check "golden_baseline_hash" "false" "sha256=${hash_commit:0:16}… ≠ 期望常量 ${GOLDEN_BASELINE_SHA:0:16}…（基准被手工编辑或被脏引擎洗过；期望值来自提交 714a942，不许改成当场算出的值）"
+    add_check "golden_baseline_hash" "false" "sha256=${hash_commit:0:16}… ≠ 期望常量 ${GOLDEN_BASELINE_SHA:0:16}…（基准被手工编辑或被脏引擎洗过；期望值来自提交 714a942，不许改成当场算出的值）；相对 HEAD 被改动的基准文件：${golden_edited:-git diff 没现形（改动已提交或来自未跟踪文件）}"
   fi
 fi
 
@@ -1209,12 +1717,13 @@ fi
 #   轨① committed = tests/golden/      判据名原样（brief §6 的契约名）＝ 锁基准语义
 #   轨② regen     = tmp/golden.regen/  判据名加后缀 @regen              ＝ 锁引擎行为
 # 每条 detail 前缀 [入库轨·目录] / [重生成轨·目录]：红在哪一轨一眼可见（汇总见 golden_semantic_dual_track）。
-# 这里不写第二份用例命令清单——12 条 gen 命令的唯一权威是 tools/gen_golden.sh。
+# 这里不写第二份用例命令清单——用例清单的唯一权威是 tools/gen_golden.sh 的 ^gen 行；
+# 每一轨只读自己目录里的 manifest.txt（gen_golden.sh 随 GOLDEN_DIR 一起派生的那一份）。
 run_golden_semantics() { # $1=golden_dir  $2=track（committed|regen）
-  python3 - "$1" "$2" "$spec" <<'PY' >> "$checks_file"
+  python3 - "$1" "$2" "$spec" "$1/manifest.txt" <<'PY' >> "$checks_file"
 import glob, json, os, sys
 
-golden_dir, track, spec = sys.argv[1], sys.argv[2], sys.argv[3]
+golden_dir, track, spec, manifest_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 TRACK = {"committed": "入库轨", "regen": "重生成轨"}
 if track not in TRACK:                      # 传错轨名不许静默当成入库轨
     raise SystemExit(f"run_golden_semantics：未知轨 {track}")
@@ -1303,15 +1812,20 @@ def slot_page_seq(doc):
     return seq
 
 
-# ---- golden_count：恰好 12 个 JSON + 每个 schema 合法
+# ---- golden_count：清单（manifest）里的每一个都有一个 JSON + 每个 schema 合法
 files = sorted(glob.glob(os.path.join(golden_dir, "*.json")))
 cases = [os.path.splitext(os.path.basename(f))[0] for f in files]
-want = [f"G{i:02d}" for i in range(1, 13)]
+try:
+    want = [ln.split("\t")[0] for ln in open(manifest_path, encoding="utf-8") if ln.strip()]
+except OSError as e:
+    want = []
 docs = {}
-if len(files) != 12:
-    check("golden_count", False, f"{golden_dir}/ 有 {len(files)} 个 JSON，要求恰好 12")
-elif sorted(cases) != want:
-    check("golden_count", False, f"文件名应为 {' '.join(want)}，实到 {' '.join(cases)}")
+if not want:
+    check("golden_count", False, f"读不到/空：{manifest_path} —— 没清单就等于不知道应该有几个基准（S2-P0b §R-3）")
+elif len(files) != len(want):
+    check("golden_count", False, f"{golden_dir}/ 有 {len(files)} 个 JSON，{manifest_path} 要求 {len(want)} 个")
+elif sorted(cases) != sorted(want):
+    check("golden_count", False, f"基准文件名应等于 {manifest_path} 里的 {' '.join(sorted(want))}，实到 {' '.join(cases)}")
 else:
     bad = []
     for case in want:
@@ -1325,7 +1839,7 @@ else:
         check("golden_count", False, "schema 不合法：" + "; ".join(bad))
     else:
         total = sum(len(s["placements"]) for d in docs.values() for s in d["sheets"])
-        check("golden_count", True, f"12/12 schema ok（共 {total} 个 placement）")
+        check("golden_count", True, f"{len(want)}/{len(want)} schema ok（共 {total} 个 placement；清单 {manifest_path}）")
 
 # ---- expected_values：G4 / G8 / G9 的 scale 区间
 miss, vals = [], []
@@ -1489,8 +2003,8 @@ else:
 #        y = sheetH − margin − (⌊slot/cols⌋ + 1)·cellH
 MM = 72.0 / 25.4                      # layout-spec §0.1
 TOL = 1e-5                            # r6 量化是 5e-7；x 累加 cols 次，留 1e-5
-if len(docs) != 12:
-    check("rect_slot_formula", False, f"基准不全（{len(docs)}/12），无法检查 slot↔几何")
+if len(docs) != len(want):
+    check("rect_slot_formula", False, f"基准不全（{len(docs)}/{len(want)}），无法检查 slot↔几何")
 else:
     problems, placements_checked, cells_checked = [], 0, 0
     for case in want:
@@ -1575,9 +2089,9 @@ fi
 n_regen=$(ls "$regen_dir"/G??.json 2> /dev/null | wc -l)
 if [ "$regen_ok" != true ]; then
   add_check "golden_deterministic" "false" "GOLDEN_DIR=$regen_dir bash tools/gen_golden.sh 跑失败：$(tail -c 300 tmp/gen_golden.err | tr '\n' ' ')"
-elif [ "$n_regen" -ne 12 ]; then
-  add_check "golden_deterministic" "false" "重生产物 $n_regen/12（$regen_dir），无法与入库基准比哈希"
-elif [ "$n_commit_json" -ne 12 ]; then
+elif [ "$n_regen" -ne "$n_cases" ]; then
+  add_check "golden_deterministic" "false" "重生产物 $n_regen/$n_cases（$regen_dir），无法与入库基准比哈希"
+elif [ "$n_commit_json" -ne "$n_cases" ]; then
   add_check "golden_deterministic" "false" "入库基准 $n_commit_json/12，无法比哈希"
 else
   hash_commit=$(cat "$golden_dir"/G??.json | sha256sum | cut -d' ' -f1)
@@ -1591,7 +2105,7 @@ fi
 
 # ---------------------------------------------------------------- 13) 轨②：对重生产物跑同一份语义判据
 # 重生成失败时不退回读 tests/golden 假装第二轨跑过：缺席交给下面的汇总判据记红。
-if [ "$regen_ok" = true ] && [ "$n_regen" -eq 12 ]; then
+if [ "$regen_ok" = true ] && [ "$n_regen" -eq "$n_cases" ]; then
   run_golden_semantics "$regen_dir" regen
 fi
 
@@ -1635,8 +2149,8 @@ else:
     if not r_r:
         right = "重生成轨全绿"
     elif not regen_ok or not regen:
-        right = (f"红在重生成轨（{regen_dir}・当前引擎行为）：重生成轨缺席——gen_golden.sh 没产出 12 个 JSON"
-                 f"（n_regen={n_regen}/12）；不许退回读入库基准充当第二轨")
+        right = (f"红在重生成轨（{regen_dir}・当前引擎行为）：重生成轨缺席——gen_golden.sh 没产出清单要求的基准 JSON"
+                 f"（n_regen={n_regen}）；不许退回读入库基准充当第二轨")
     else:
         right = f"红在重生成轨（{regen_dir}・当前引擎行为）：{reasons(regen, r_r)}"
     print(f"{left}; {right}")
@@ -1757,7 +2271,7 @@ else:
               + (f"多名 {extra}；" if extra else "")
               + (f"重复名 {dupes}；" if dupes else "")
               + (f"detail 空/过短的判据 {thin}；" if thin else "")
-              + "（§9.t：重生成轨缺席（gen_golden.sh 没产出 12 个 JSON）也会在这里现形，而不是只靠汇总判据）")
+              + "（§9.t：重生成轨缺席（gen_golden.sh 没产出清单要求的基准 JSON）也会在这里现形，而不是只靠汇总判据）")
 print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
 PY
 guard_segment $? "gate_contract" "S1-P0 §16 契约守卫自身"

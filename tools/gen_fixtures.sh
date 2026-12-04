@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# tools/gen_fixtures.sh —— 从已锚定的黄金基准派生 S2-P0 的引擎输入快照 tests/fixtures/G01..G12.json。
+# tools/gen_fixtures.sh —— 从已锚定的黄金基准派生引擎输入快照 tests/fixtures/GNN.json（基准 v2：G01..G19）。
 #
 # 为什么要有这一层（brief §6.4 结论）：`:core` 不读 PDF、不调 ghostscript，
-# 但 12 个用例的求解输入必须能机械回放。基准 JSON 里已经带着每个 placement 的
+# 但每个用例（清单见 manifest）的求解输入必须能机械回放。基准 JSON 里已经带着每个 placement 的
 # `srcWidthPt/srcHeightPt/srcOriginXpt/srcOriginYpt/pageRotate`（trim 后的摆放矩形），
 # 把它们机械提取出来就是引擎的 `SourcePage[]`。
 #
 # 纪律：
-#   · 只读 tests/golden/*.json（S2-P0 的基准是只读物，brief §3 红线），只写 tests/fixtures/。
+#   · 只读 tests/golden/*.json（基准是只读物，brief §3 红线），只写 tests/fixtures/。
+#   · **用例清单不写死在这里**：跑哪些用例只从 `$GOLDEN_DIR/manifest.txt` 来（S2-P0b §R-3）。
 #   · 逐字段断言（fixtures_derivation）：每个 sourcePages[i] 必须逐字段等于该用例基准里
 #     某个 placement 的同名字段——**不许手抄、不许现算**（现算就等于把基准重跑一遍）。
 #   · 确定性：sort_keys + 固定缩进 + 结尾换行，无时间戳 / mtime / 绝对路径。
@@ -26,19 +27,34 @@ if [ ! -d "$golden_dir" ]; then
   echo "gen_fixtures: 找不到 $golden_dir（基准缺失，先跑 tools/gen_golden.sh）" >&2
   exit 1
 fi
+manifest="$golden_dir/manifest.txt"
+if [ ! -f "$manifest" ]; then
+  echo "gen_fixtures: 找不到 $manifest（用例清单的唯一派生物；先跑 tools/gen_golden.sh）" >&2
+  exit 1
+fi
+n_cases=$(grep -c . "$manifest")
+if [ "$n_cases" -eq 0 ]; then
+  echo "gen_fixtures: $manifest 是空的（零用例不算「清单在位」）" >&2
+  exit 1
+fi
 n_golden=$(ls "$golden_dir"/G??.json 2> /dev/null | wc -l)
-if [ "$n_golden" -ne 12 ]; then
-  echo "gen_fixtures: $golden_dir 有 $n_golden 个 G??.json（要求恰好 12）" >&2
+if [ "$n_golden" -ne "$n_cases" ]; then
+  echo "gen_fixtures: $golden_dir 有 $n_golden 个 G??.json，manifest 有 $n_cases 行（不一致）" >&2
   exit 1
 fi
 
 mkdir -p "$fixtures_dir"
 
-python3 - "$golden_dir" "$fixtures_dir" <<'PY'
+python3 - "$golden_dir" "$fixtures_dir" "$manifest" <<'PY'
 import json, os, sys
 
-golden_dir, fixtures_dir = sys.argv[1], sys.argv[2]
+golden_dir, fixtures_dir, manifest_path = sys.argv[1], sys.argv[2], sys.argv[3]
 failures = []
+
+cases = [ln.split("\t")[0] for ln in open(manifest_path, encoding="utf-8") if ln.strip()]
+if len(cases) != len(set(cases)):
+    print(f"gen_fixtures: {manifest_path} 里有用例 id 重复", file=sys.stderr)
+    sys.exit(1)
 
 
 def load(case):
@@ -70,15 +86,14 @@ SRC_KEYS = {
     "rotate": "pageRotate",
 }
 
-for i in range(1, 13):
-    case = f"G{i:02d}"
+for case in cases:
     doc = load(case)
     sheets = sorted(doc["sheets"], key=lambda s: s["sheetIndex"])
     placements = [p for s in sheets for p in s["placements"]]
 
     spec = {k: doc[v] for k, v in SPEC_KEYS.items()}
     # 引擎输入顺序 = 源文件顺序（docIndex 递增、文件内 pageIndex 递增，layout-spec §1-4/§1-5）。
-    # reverse=true 时 nup.py: load_sources 会整表反转，这里同构（12 个基准今天全是 false）。
+    # reverse=true 时 nup.py: load_sources 会整表反转，这里同构（基准 v2 里 G17 就是 reverse=true）。
     pages = sorted(placements, key=lambda p: (p["docIndex"], p["pageIndex"]))
     if spec["reverse"]:
         pages = list(reversed(pages))
@@ -152,5 +167,5 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 count=$(ls "$fixtures_dir"/G??.json 2> /dev/null | wc -l)
-[ "$count" -eq 12 ] || { echo "gen_fixtures: $fixtures_dir 只有 $count/12" >&2; exit 1; }
-echo "fixtures: $count/12 → $fixtures_dir/"
+[ "$count" -eq "$n_cases" ] || { echo "gen_fixtures: $fixtures_dir 只有 $count/$n_cases 个（manifest 有 $n_cases 行）" >&2; exit 1; }
+echo "fixtures: $count/$n_cases → $fixtures_dir/"

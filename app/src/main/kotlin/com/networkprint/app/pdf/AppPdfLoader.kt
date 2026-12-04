@@ -37,7 +37,7 @@ import java.io.IOException
  * 与 `:pdfbox` **故意不同**的一条（写明白，不藏着）：裁白边的**尺**。`:pdfbox` 的墨迹盒来自 ghostscript 的
  * `%%BoundingBox:`（与原型同一把尺，layout-spec §1 第 3 条）；Android 上没有 `gs` 进程 ⇒ 设备侧改用
  * [AppInkTrim]（200 dpi 位图 + 灰度阈值 235）求墨迹盒，再交给**同一份** `:core` 的 `resolveSourceRect`
- * （退化/越界 ⇒ 退回 MediaBox + `trim-inactive` warning，与桌面同一条路径）。两把尺的差只由
+ * （退化/越界/这一页渲不出来 ⇒ 退回 MediaBox + `trim-inactive` warning，与桌面同一条路径）。两把尺的差只由
  * `device_trim_no_content_cut`（300 dpi、阈值 250、四边各 ≥1pt 的反证）兜底，**不放宽 parity 的容差**
  * （parity 只覆盖 trim=false）。图片输入**不裁**（整张即内容），勾了 trim 时发一条 `trim-inactive` 说明。
  *
@@ -102,8 +102,11 @@ internal object AppPdfLoader {
      * （`BitmapFactory` 读尺寸 + 无损重嵌，2026-12-06 宿主更正后的口径：手机解不出来的才拒绝，给人话）；
      * 其余走 `PDDocument.load`。输入顺序就是 `files` 的顺序，不排序（裁定 H2）。
      *
+     * 裁白边的退化（没墨迹/贴边/越界）与**这一页渲不出位图**都只是这一页退回整页 + 一条 `trim-inactive`
+     * （不静默）：渲页失败是**按页**降级（评审 N5），不会把整份工作流打死成 rc=2——rc=2 只留给用法错。
+     *
      * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法 / 手机解不出的图片格式（用法错，rc=2）
-     * @throws IOException 文件读不了或加密；或渲页求墨迹盒时 pdfbox-android 报错
+     * @throws IOException 文件读不了或加密
      */
     fun load(context: Context, files: List<String>, trim: Boolean): AppSourceBundle {
         require(files.isNotEmpty()) { "至少一个输入文件" }
@@ -164,6 +167,8 @@ internal object AppPdfLoader {
                     )
                     val rotate = normalizeRotate(rawRotate(page, label))
                     val ink = if (renderer != null) {
+                        // 渲页失败/OOM 已经在 [AppInkTrim.inkBox] 里按页降级成 Outcome(null, …)（评审 N5）：
+                        // 这里只负责把它落成一条 trim-inactive，其余页照旧裁。
                         val outcome = AppInkTrim.inkBox(renderer, i, page, rotate, media, label)
                         if (outcome.ink == null) {
                             warnings += trimInactive(docIndex, i, label, "墨迹盒退化，这页退回 MediaBox（裁白边没生效）：" + outcome.note)

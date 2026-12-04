@@ -13,6 +13,10 @@ import java.util.Locale
  * 找「比阈值暗」的像素包 → 折回**页的用户空间**（未旋转的 CropBox 坐标，y 向上，与 `:pdfbox` 的
  * `gs -sDEVICE=bbox` 的 `%%BoundingBox:` 同一个坐标系）。
  *
+ * 两头不是同一个方向，别混：位图是**显示方向**（`PDFRenderer` 已按 `/Rotate` 转好），所以 90/270 时
+ * 位图的横轴对应 `cropBox.height`、纵轴对应 `cropBox.width` ⇒ 像素↔pt 的分母要跟着换轴，折回时再按
+ * 同一个 `/Rotate` 转回用户空间（评审 B1：不换轴 = 长宽比被当成 1，A4 上差 1.414 倍，盒会越出 MediaBox）。
+ *
  * 为什么不是 ghostscript：桌面 `:pdfbox` 的裁边尺是 gs 的 bbox 设备；Android 上没有 gs 进程。
  * 这里换的是**另一把尺**（200 dpi 位图 + 灰度阈值），所以设备 trim 与桌面 gs 口径的差由
  * `device_trim_gain` 的 detail 报备、由 `device_trim_no_content_cut`（宿主 300 dpi、更严阈值 250、
@@ -36,8 +40,12 @@ internal object AppInkTrim {
     private const val MIN_AREA_RATIO = 0.02
     private const val MAX_AREA_RATIO = 0.99
 
-    /** 退化保护：墨迹盒任一边离页面边界 <1pt（贴边）⇒ 退回整页（宁可不裁，也不许裁掉内容）。 */
-    private const val EDGE_MARGIN_PT = 1.0
+    /**
+     * 退化保护：墨迹盒任一边离页面边界 <[SAFETY_PT]（贴边）⇒ 退回整页（宁可不裁，也不许裁掉内容）。
+     * 为什么是 SAFETY_PT 而不是 1pt（评审 N4）：源矩形 = 墨迹盒 ± 安全带 ⇒ 贴边判据若比安全带松，
+     * 结果能比 MediaBox 外扩 1pt，与「贴边即退回整页」自相矛盾。
+     */
+    private const val EDGE_MARGIN_PT = SAFETY_PT
 
     /** 一次判定的结果：`ink` 为 null = 退化 / 没墨迹，`note` 是给 `trim-inactive` 的人话原因。 */
     data class Outcome(val ink: RectPt?, val note: String)
@@ -47,14 +55,33 @@ internal object AppInkTrim {
      * [rotate] 是已归一化的 `/Rotate`（0/90/180/270，与 pdfbox 渲染时用的是同一个值）；
      * [media] 用来判面积比与贴边（渲染走 CropBox，退化按页面的 MediaBox 判）。
      */
-    fun inkBox(renderer: PDFRenderer, pageIndex: Int, page: PDPage, rotate: Int, media: RectPt, label: String): Outcome {
+    fun inkBox(renderer: PDFRenderer, pageIndex: Int, page: PDPage, rotate: Int, media: RectPt, label: String): Outcome =
+        try {
+            measure(renderer, pageIndex, page, rotate, media, label)
+        } catch (e: Exception) {
+            unmeasurablePage(e, label)
+        } catch (e: OutOfMemoryError) {
+            unmeasurablePage(e, label)
+        }
+
+    /**
+     * 渲一页失败（pdfbox-android 抛错或 200 dpi 位图把堆吃光）只作废**这一页**的裁白边（评审 N5）：
+     * 退成「没有墨迹盒」⇒ 调用方退回 MediaBox + 一条 `trim-inactive`。不许把整份工作流打死成 rc=2：
+     * 其余页照旧按同一把尺裁，用户看到的是一份打了的文档 + 一行「这页没裁」。
+     */
+    private fun unmeasurablePage(e: Throwable, label: String): Outcome =
+        Outcome(null, "这一页渲不出位图（${e.javaClass.simpleName}: ${e.message}），裁白边跳过：$label")
+
+    private fun measure(renderer: PDFRenderer, pageIndex: Int, page: PDPage, rotate: Int, media: RectPt, label: String): Outcome {
         val crop: PDRectangle = page.cropBox
         val bitmap = renderer.renderImageWithDPI(pageIndex, RENDER_DPI, ImageType.RGB)
         try {
             val box = inkPixelBox(bitmap) ?: return Outcome(null, "整页没有墨迹（阈值 <$INK_LUMA_THRESHOLD）：$label")
             // 位图尺寸是 floor(边*scale)（pdfbox 的实现），所以像素↔pt 用**实际位图尺寸**反推，不自己假设 dpi 取整。
-            val pxPerPtX = bitmap.width.toDouble() / crop.width.toDouble()
-            val pxPerPtY = bitmap.height.toDouble() / crop.height.toDouble()
+            // 90/270 的位图是横过来的（显示方向的宽 = cropBox 的高）⇒ 分母跟着换轴（评审 B1）。
+            val swap = rotate == 90 || rotate == 270
+            val pxPerPtX = bitmap.width.toDouble() / (if (swap) crop.height else crop.width).toDouble()
+            val pxPerPtY = bitmap.height.toDouble() / (if (swap) crop.width else crop.height).toDouble()
             val ink = pageRect(box, rotate, crop, pxPerPtX, pxPerPtY)
             val areaRatio = (ink.w * ink.h) / (media.w * media.h)
             if (areaRatio < MIN_AREA_RATIO) {
@@ -73,7 +100,7 @@ internal object AppInkTrim {
                 val nearestGap = gaps.min()
                 return Outcome(
                     null,
-                    String.format(Locale.ROOT, "墨迹盒贴页边（最小间隙 %.2fpt < 1.0pt）：%s", nearestGap, label),
+                    String.format(Locale.ROOT, "墨迹盒贴页边（最小间隙 %.2fpt < %.1fpt）：%s", nearestGap, EDGE_MARGIN_PT, label),
                 )
             }
             return Outcome(ink, "")
@@ -119,6 +146,8 @@ internal object AppInkTrim {
      * 像素包围盒 → 页面用户空间矩形。位图像素坐标是**显示方向**（pdfbox 渲染时已按 `/Rotate` 转好，
      * 并用 CropBox 的左上角当 (0,0)），这里按同一个约定折回去；四个角都映射一次再取轴对齐包围盒
      * （90/270 会让 x/y 互换）。像素边取 `[i, i+1)` ⇒ 取整误差 ≤1 像素，且方向朝外（宁可多包）。
+     * [pxPerPtX]/[pxPerPtY] 必须是**显示方向**的两个比例尺（90/270 时分子是位图宽、分母是 crop 的高），
+     * 与下面的 when 分支成对：换轴只换分母、不换公式（评审 B1 的四种 rot 自查见 tmp/reports/S5-P4.fix.1.md）。
      */
     private fun pageRect(box: IntArray, rotate: Int, crop: PDRectangle, pxPerPtX: Double, pxPerPtY: Double): RectPt {
         val u0 = box[0] / pxPerPtX

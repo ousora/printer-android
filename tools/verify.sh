@@ -7337,10 +7337,10 @@ PY
     run_round nodpi --es input "$pdf_list" --ei up 4 --es paper a4 --es order across --es margin 4
     nodpi_note="$round_note"
     python3 - "$dir/logcat.dpi.txt" "$dir/plan.dpi.json" "$dir/logcat.nodpi.txt" "$dir/plan.nodpi.json" \
-              "$hint_tsv" "$dpi_note" "$nodpi_note" "$fresh_note" "$DPI_TOL_HALF" <<'PY' >> "$checks_file"
-import json, math, re, sys
+              "$hint_tsv" "$dpi_note" "$nodpi_note" "$fresh_note" "$DPI_TOL_HALF" "$samples_dir" <<'PY' >> "$checks_file"
+import json, math, os, re, sys
 
-log_img, plan_img, log_pdf, plan_pdf, tsv, dpi_note, nodpi_note, fresh_note, half_raw = sys.argv[1:10]
+log_img, plan_img, log_pdf, plan_pdf, tsv, dpi_note, nodpi_note, fresh_note, half_raw, samples_dir = sys.argv[1:11]
 half = float(half_raw)
 HINT_RE = re.compile(r"这格是照片：(\S+) p1 原图 (\d+)×(\d+)px，缩放后约 (\d+) dpi")
 problems, evidence = [], []
@@ -7382,6 +7382,27 @@ def plan_images(path):
     return out
 
 
+def jpeg_dims(path):
+    """源 JPEG 的 SOF 尺寸（与判据 7 的 jpeg_dims 同一把尺）：提示里的「原图 W×H」必须与它相等。"""
+    b = open(path, "rb").read()
+    i = 2
+    while i + 9 < len(b):
+        if b[i] != 0xFF:
+            i += 1
+            continue
+        m = b[i + 1]
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6])
+        if m == 0x01 or 0xD0 <= m <= 0xD9:
+            i += 2
+            continue
+        seg = (b[i + 2] << 8) | b[i + 3]
+        if seg <= 0:
+            break
+        i += 2 + seg
+    raise ValueError(f"读不出 JPEG 的 SOF：{path}")
+
+
 got = hints_from_log(log_img)
 exp = plan_images(plan_img)
 if exp is None:
@@ -7398,6 +7419,13 @@ if not problems:
             problems.append(f"提示落在 {key}：这一格在设备 plan 里不是图片格")
             continue
         scale, want = exp[key]
+        try:
+            wsrc, hsrc = jpeg_dims(os.path.join(samples_dir, label))
+        except Exception as e:
+            problems.append(f"{key}：源 JPEG 的 SOF 尺寸读不出（{e}）")
+            continue
+        if (wpx, hpx) != (wsrc, hsrc):
+            problems.append(f"{key}：提示里的原图 {wpx}×{hpx}px ≠ 源 JPEG 的 SOF {wsrc}×{hsrc}（提示把尺寸说错了）")
         if abs(dpi - want) > half:
             problems.append(f"{key}：提示里的 dpi={dpi} ≠ round(72/scale)={want}（scale={scale:.6f}，取整档 ±{half}）")
         rows.append((key, wpx, hpx, dpi, scale, want, "ok" if abs(dpi - want) <= half else "DIFF"))
@@ -7668,10 +7696,36 @@ PY
     add_check "device_trim_no_content_cut" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
     add_check "device_trim_gain" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
   else
-    trim_inputs=$(ls "$samples_dir"/inv-*.pdf "$samples_dir"/inv-*.jpg 2>/dev/null | sort)
+    # trim 轮的输入 = 12 张基准样本 + 1 张 /Rotate 90 的派生样本（评审 B2）：**只进 trim 轮**，
+    # parity 轮的 12 个输入与它那 431 个字段一个字节不动（判据 3 的参照系不许因加样本而漂）。
+    # 为什么非有 rot90 这一格：12 张基准样本的 pageRotate 全 0 ⇒ 换轴错了判据也恒真（评审 B1 就是这么漏掉的）。
+    trim_dir=$dir/samples
+    trim_push_note=""
+    rm -rf "$trim_dir"
+    mkdir -p "$trim_dir"
+    cp "$samples_dir"/inv-*.pdf "$samples_dir"/inv-*.jpg "$trim_dir"/
+    timeout 120 python3 - "$samples_dir/inv-01.pdf" "$trim_dir/inv-13-rot90.pdf" > "$dir/rot90.gen.txt" 2>&1 <<'PY'
+# 派生样本：同内容、只把 /Rotate 改成 90（pypdf 只动这一个键，内容流一个字节不改）
+import sys
+from pypdf import PdfReader, PdfWriter
+
+src, dst = sys.argv[1], sys.argv[2]
+reader = PdfReader(src)
+writer = PdfWriter()
+page = reader.pages[0]
+page.rotate(90)
+writer.add_page(page)
+with open(dst, "wb") as fh:
+    writer.write(fh)
+rot = PdfReader(dst).pages[0].get("/Rotate")
+assert int(rot) % 360 == 90, f"派生样本的 /Rotate 不是 90：{rot}"
+print(f"已派生 {dst}（源 {src}，/Rotate {rot}）")
+PY
+    trim_gen_rc=$?
+    [ "$trim_gen_rc" -ne 0 ] && trim_push_note="$trim_push_note rot90 派生样本造不出来（python3 exit $trim_gen_rc，日志 $dir/rot90.gen.txt）；"
+    trim_inputs=$(ls "$trim_dir"/inv-*.pdf "$trim_dir"/inv-*.jpg 2>/dev/null | sort)
     trim_ntot=$(printf '%s\n' "$trim_inputs" | grep -c .)
     trim_dev_list=""
-    trim_push_note=""
     for f in $trim_inputs; do
       b=$(basename "$f")
       trim_dev_list="$trim_dev_list${trim_dev_list:+,}$dev_in/$b"
@@ -7681,7 +7735,7 @@ PY
       dsha=$(timeout 60 adb -s "$device" shell sha256sum "$dev_in/$b" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
       [ "$lsha" != "$dsha" ] && trim_push_note="$trim_push_note $b 设备上 sha $dsha ≠ 本机 $lsha;"
     done
-    [ "$trim_ntot" -ne 12 ] && trim_push_note="$trim_push_note 样本共 $trim_ntot 个（要 8 PDF + 4 JPG = 12）"
+    [ "$trim_ntot" -ne 13 ] && trim_push_note="$trim_push_note 样本共 $trim_ntot 个（要 9 PDF + 4 JPG = 13：基准 8+4 + 1 张 /Rotate 90）"
     # 宿主那把尺：每份 PDF 在 300 dpi 渲一页灰阶（图片源不渲：整张即内容，见 brief §2b A5）
     mkdir -p "$dir/trim300"
     trim_render_note=""
@@ -7689,6 +7743,8 @@ PY
       case "$f" in
         *.pdf)
           b=$(basename "$f" .pdf)
+          # 上一轮的同名渲染先删（评审 N8）：历史残留会让 glob 拿到 2 份，偶发红不指向真因
+          rm -f "$dir/trim300/$b"-*.pgm
           timeout 120 pdftoppm -gray -r 300 -f 1 -l 1 "$f" "$dir/trim300/$b" > "$dir/trimrender.$b.txt" 2>&1
           [ $? -ne 0 ] && trim_render_note="$trim_render_note 渲不了 $b（exit $?，日志 $dir/trimrender.$b.txt）；"
           ;;
@@ -7701,15 +7757,22 @@ PY
     WANT_RC=0; WANT_FILES=1
     run_round trim --es input "$trim_dev_list" --ez trim true --ei up 4 --es paper a4 --es order across --es margin 4
     trim_round_note="$round_note"
-    python3 - "$dir/plan.trim.json" "$samples_dir" "$dir/trim300" "$trim_nup_rc" \
-              "$trim_round_note" "$fresh_note" "$trim_push_note" "$trim_render_note" <<'PY' >> "$checks_file"
+    python3 - "$dir/plan.trim.json" "$trim_dir" "$dir/trim300" "$trim_nup_rc" \
+              "$trim_round_note" "$fresh_note" "$trim_push_note" "$trim_render_note" \
+              "$dir/trim.linux.plan.json" <<'PY' >> "$checks_file"
 import glob, json, os, re, subprocess, sys
 
-plan_p, samples_dir, render_dir, nup_rc_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+trim_dir, render_dir, nup_rc_raw = sys.argv[2], sys.argv[3], sys.argv[4]
+plan_p = sys.argv[1]
 round_note, fresh_note, push_note, render_note = sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]
+linux_p = sys.argv[9]
 nup_rc = int(nup_rc_raw)
 INK_THRESHOLD = 250          # 宿主那把尺更严（设备侧 235）：淡底纹/浅章都算内容
 MIN_MARGIN_PT = 1.0
+TOL_SELF = 2.0               # rot90 格 vs rot0 孪生格（同一把尺，只该差在位图取整）
+TOL_GS = 3.0                 # rot90 格 vs gs 那把尺：整数 %%BoundingBox 向外取整 ≤1pt/边 + 1mm inset 2.835 vs 2pt 安全带
+ROT90_LABEL = "inv-13-rot90.pdf p1"
+TWIN_LABEL = "inv-01.pdf p1"  # rot0 孪生：同内容、/Rotate 0 ⇒ 墨迹在页用户空间里与 rot90 那张同一块
 problems, evidence = [], []
 
 
@@ -7762,12 +7825,16 @@ def page_geometry(path):
 
 
 def to_page(box, w, h, media, rot):
-    """位图像素包围盒（显示方向）→ 页面用户空间（未旋转、y 向上），与设备侧 AppInkTrim 的折算同一条约定。"""
+    """位图像素包围盒（显示方向）→ 页面用户空间（未旋转、y 向上），与设备侧 AppInkTrim 的折算同一条约定。
+    位图是**显示方向**（pdftoppm 已按 /Rotate 转好）⇒ 90/270 时它的横轴对应页面的**高**、纵轴对应**宽**，
+    所以像素↔pt 的分母跟着换轴（评审 B2：这里原来与设备侧复制了同一个未换轴的算式，而 12 个基准样本的
+    pageRotate 全 0 ⇒ 这对判据对 rot 90/270 恒真，换轴错了也看不见）。"""
     bx0, by0, bx1, by1 = media
     pw = bx1 - bx0
     ph = by1 - by0
-    sx = w / pw
-    sy = h / ph
+    swap = rot in (90, 270)
+    sx = w / (ph if swap else pw)
+    sy = h / (pw if swap else ph)
     u0, v0 = box[0] / sx, box[1] / sy
     u1, v1 = (box[2] + 1) / sx, (box[3] + 1) / sy
     xs, ys = [], []
@@ -7812,9 +7879,9 @@ if render_note:
 if not os.path.isfile(plan_p):
     problems.append(f"设备 trim 轮 plan 没拉到（{plan_p}）：{round_note}")
 
-sources = sorted(glob.glob(os.path.join(samples_dir, "inv-*.pdf")) + glob.glob(os.path.join(samples_dir, "inv-*.jpg")))
-if len(sources) != 12:
-    problems.append(f"样本 {len(sources)} 个（要 8 PDF + 4 JPG = 12）")
+sources = sorted(glob.glob(os.path.join(trim_dir, "inv-*.pdf")) + glob.glob(os.path.join(trim_dir, "inv-*.jpg")))
+if len(sources) != 13:
+    problems.append(f"样本 {len(sources)} 个（要 9 PDF + 4 JPG = 13：基准 12 + 1 张 /Rotate 90）")
 
 plan = None
 if not problems:
@@ -7828,8 +7895,8 @@ if plan is not None:
     for sheet in plan.get("sheets") or []:
         for pl in sheet.get("placements") or []:
             by_label[str(pl.get("srcLabel"))] = pl
-    if len(by_label) != 12:
-        problems.append(f"设备 trim 轮 placements 的 srcLabel 去重后 {len(by_label)} 个（要 12）")
+    if len(by_label) != 13:
+        problems.append(f"设备 trim 轮 placements 的 srcLabel 去重后 {len(by_label)} 个（要 13）")
     for path in sources:
         name = os.path.basename(path)
         label = name + " p1"
@@ -7874,11 +7941,77 @@ if plan is not None:
                 f"[{dx:.2f},{dy:.2f} {dw:.2f}×{dh:.2f}]（四边余量 {','.join(f'{m:.2f}' for m in margins)}pt）"
             )
 
+    # ---- B2 的 rot90 那一格：换轴错了这里必红（12 张基准样本的 pageRotate 全 0，看不出来） ----
+    pl90 = by_label.get(ROT90_LABEL)
+    pl0 = by_label.get(TWIN_LABEL)
+    if pl90 is None:
+        problems.append(f"{ROT90_LABEL}：设备 plan 里没有这一格（rot90 样本没进这一轮？）")
+    elif int(pl90.get("pageRotate") or 0) != 90:
+        problems.append(f"{ROT90_LABEL}：pageRotate={pl90.get('pageRotate')!r}，要 90（派生样本的 /Rotate 没进设备 plan）")
+    else:
+        media90, _r90 = page_geometry(os.path.join(trim_dir, "inv-13-rot90.pdf"))
+        mw, mh = media90[2] - media90[0], media90[3] - media90[1]
+        keys = ("srcOriginXpt", "srcOriginYpt", "srcWidthPt", "srcHeightPt")
+        d90 = [float(pl90.get(k)) for k in keys]
+        if abs(d90[2] - mw) <= 1e-6 and abs(d90[3] - mh) <= 1e-6:
+            problems.append(
+                f"{ROT90_LABEL}：源矩形还是整页 MediaBox {d90[2]:.2f}×{d90[3]:.2f}pt（裁白边退化了 ⇒ 这一格证明不了换轴）"
+            )
+        if pl0 is None:
+            problems.append(f"{TWIN_LABEL}：设备 plan 里没有 rot0 孪生格 ⇒ 无从对照换轴")
+        else:
+            d0 = [float(pl0.get(k)) for k in keys]
+            diffs = [a - b for a, b in zip(d90, d0)]
+            if max(abs(v) for v in diffs) > TOL_SELF:
+                problems.append(
+                    f"{ROT90_LABEL}：与同内容的 rot0 孪生 {TWIN_LABEL} 不一致（差 {'/'.join(f'{v:+.2f}' for v in diffs)}pt，"
+                    f"要各 ≤{TOL_SELF}pt；设备 rot90 [{d90[0]:.2f},{d90[1]:.2f} {d90[2]:.2f}×{d90[3]:.2f}] vs rot0 "
+                    f"[{d0[0]:.2f},{d0[1]:.2f} {d0[2]:.2f}×{d0[3]:.2f}]）——/Rotate 只改显示方向，墨迹在页用户空间里不动"
+                )
+            else:
+                evidence.append(
+                    f"{ROT90_LABEL} 与 rot0 孪生 {TWIN_LABEL} 逐字段一致（差 {'/'.join(f'{v:+.2f}' for v in diffs)}pt ≤{TOL_SELF}）"
+                )
+            gs_pl = None
+            lin_rot = None
+            if os.path.isfile(linux_p):
+                try:
+                    lin = json.load(open(linux_p, encoding="utf-8"))
+                    for s in lin.get("sheets") or []:
+                        for p in s.get("placements") or []:
+                            if str(p.get("srcLabel")) == TWIN_LABEL:
+                                gs_pl = p
+                            if str(p.get("srcLabel")) == ROT90_LABEL:
+                                lin_rot = p
+                except Exception as e:
+                    evidence.append(f"gs 旁证读不了（{linux_p}：{e}）")
+            if gs_pl is None:
+                evidence.append(f"gs 旁证没拿到：{linux_p} 里没有 {TWIN_LABEL} 这一格")
+            else:
+                g = [float(gs_pl.get(k)) for k in keys]
+                gd = [a - b for a, b in zip(d90, g)]
+                txt = (
+                    f"gs 旁证（rot0 孪生的 gs 盒）：设备 rot90 [{d90[0]:.2f},{d90[1]:.2f} {d90[2]:.2f}×{d90[3]:.2f}] vs "
+                    f"[{g[0]:.2f},{g[1]:.2f} {g[2]:.2f}×{g[3]:.2f}]，差 {'/'.join(f'{v:+.2f}' for v in gd)}pt"
+                )
+                if max(abs(v) for v in gd) > TOL_GS:
+                    problems.append(f"{ROT90_LABEL}：{txt}（要各 ≤{TOL_GS}pt）")
+                else:
+                    evidence.append(txt + f"（≤{TOL_GS}pt）")
+            if lin_rot is not None:
+                evidence.append(
+                    f"桌面 nupcli --trim 对该页本身是旋转盲的（既有债，已登记 backlog）：linux plan 的 {ROT90_LABEL} = "
+                    f"[{float(lin_rot['srcOriginXpt']):.2f},{float(lin_rot['srcOriginYpt']):.2f} "
+                    f"{float(lin_rot['srcWidthPt']):.2f}×{float(lin_rot['srcHeightPt']):.2f}] ⇒ 只能拿 rot0 孪生格旁证"
+                )
+
 detail = (
-    f"12 个源逐个核过（宿主 300 dpi、阈值 <{INK_THRESHOLD} 求墨迹盒）：" + "；".join(evidence) +
+    f"13 个源逐个核过（宿主 300 dpi、阈值 <{INK_THRESHOLD} 求墨迹盒）：" + "；".join(evidence) +
     f"。口径：PDF 页断言设备 srcOrigin/srcWidth/srcHeight 完整包住宿主盒且四边各 ≥{MIN_MARGIN_PT}pt"
     "（宿主那把尺更严 = 阈值 250 > 设备 235、dpi 300 > 200 ⇒ 这条就是「不许裁掉正常内容」的机械表达）；"
     "图片源不裁（brief §2b A5：整张即内容）⇒ 断言设备源矩形**就等于整张图**（比包住更硬：根本没裁）。"
+    f"rot90 那一格另有三条（B2）：pageRotate==90、真的裁了（≠ MediaBox）、与同内容的 rot0 孪生格逐字段 ≤{TOL_SELF}pt"
+    f"（/Rotate 只改显示方向，墨迹在页用户空间里不动 ⇒ 换轴一错这四条必红）；gs 那把尺只对 rot0 孪生格做旁证（±{TOL_GS}pt）。"
     f"本轮绑定：{round_note}；新鲜度：{fresh_note}"
     if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
 )
@@ -7887,7 +8020,7 @@ PY
     guard_segment $? "device_trim_no_content_cut" "S5-P4 §7 裁白边不裁内容腿"
 
     # ---- 8) device_trim_gain（brief §2b A5 第二条）：trim 开时有赚头 —— minScale ≥ 0.65、等效字号 ≥ 6.0pt、
-    #      sheets == 3 / placements == 12；桌面 gs 口径的同一组数只贴进 detail 作对照（不作断言）。
+    #      sheets == 4 / placements == 13（13 = 12 张基准 + B2 那张 /Rotate 90）；桌面 gs 口径的同一组数只贴进 detail 作对照（不作断言）。
     python3 - "$dir/plan.trim.json" "$dir/trim.linux.plan.json" "$trim_nup_rc" "$trim_round_note" "$fresh_note" <<'PY' >> "$checks_file"
 import json, os, sys
 
@@ -7918,10 +8051,10 @@ dev = read_plan(plan_p, "设备 trim 轮 plan")
 if dev is not None:
     sheets, scales, per_sheet = numbers(dev)
     placements = sum(len(s.get("placements") or []) for s in sheets)
-    if len(sheets) != 3:
-        problems.append(f"设备 trim 轮 sheets = {len(sheets)}，要 3")
-    if placements != 12:
-        problems.append(f"设备 trim 轮 placements = {placements}，要 12")
+    if len(sheets) != 4:
+        problems.append(f"设备 trim 轮 sheets = {len(sheets)}，要 4（13 页 × up 4）")
+    if placements != 13:
+        problems.append(f"设备 trim 轮 placements = {placements}，要 13（12 张基准 + 1 张 /Rotate 90）")
     if not scales:
         problems.append("设备 trim 轮没有任何 placement ⇒ minScale 无从判定")
     else:

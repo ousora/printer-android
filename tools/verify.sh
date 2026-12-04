@@ -4227,6 +4227,12 @@ fi
 # 零调用 add_skipped：brief §6 抬头写死「设备不可用 = 红」，判据 8 再把任何 skipped 算红（双保险）。
 # 顺序不是随意的：判据 5/6 需要判据 1 的子 gate 现跑的 :cli:installDist（Linux 侧 nupcli）与
 # 判据 3/4 的装机结果；装机没成时 5/6 记红而不是 skipped（注入格 c 就是来验这一条）。
+# 宿主 2026-12-06 review r1 裁定（docs/decisions.md 末行）在本分支加两条**闸门**（判据条数不变，仍 8 发射）：
+#   F1 新鲜度：判据 4 里断言「设备上已装的那份 == 本轮构建的那份」（sha256 + lastUpdateTime >= APK mtime），
+#      且 installs_ok 成为判据 5/6 的前置 —— 判据 4 红时 5/6 直接记红（旧代码只在文案里这么写，没实现）。
+#   F2 来源绑定：判据 5 里 push/mkdir/rm/logcat-clear/broadcast 的退出码全部参与判定，设备上那份输入要核
+#      size+sha256，广播前产物必须删干净、广播后两文件必须都在，且清空后的 logcat 里必须有本轮的
+#      `NetworkPrint: selftest rc=0` —— 绑不上就不比对（绿只能来自本轮产出）。
 if [ "$sprint" = "S3-P2a" ]; then
   ENGINE_TIMEOUT=${ENGINE_TIMEOUT:-900}      # 判据 1 的子 gate 里要跑一整轮 S2-P1c（含 gradle + 渲图）
   GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-600}      # 与 S1-P0/S2-P1b 的 gradle_skeleton 同一档
@@ -4256,6 +4262,10 @@ if [ "$sprint" = "S3-P2a" ]; then
   bcast_log=$dir/broadcast.txt
   logcat_dump=$dir/logcat.txt
   adb_devices_txt=$dir/adb-devices.txt
+  installed_apk=$dir/installed-base.apk      # F1-1 的备用路：设备侧 sha256sum 不通时 adb pull 下来本机算
+  installs_ok="no"     # F1-3 的闸门：判据 4 绿（含两条新鲜度断言）才允许判据 5/6 真跑，否则直接记红
+  binding_ok="no"      # F2 的闸门：产物来源绑上本轮广播，才允许判据 6 读 pull 回来的那两份
+  fresh_note=""        # 判据 4 的新鲜度证据原文，写进判据 5 的绿 detail（两条判据必须说同一件事）
 
   # ---- 1) s2p1c_gate（brief §6 #1）：子进程 tools/verify.sh S2-P1c 必须 6/6 全绿；红只记在本条
   if ! command -v timeout > /dev/null 2>&1 || [ ! -x tools/verify.sh ]; then
@@ -4376,8 +4386,14 @@ PY
   fi
   guard_segment 0 "device_online" "S3-P2a §3 设备在线块"
 
-  # ---- 4) app_installs（brief §6 #4）：install -r rc=0 → pm list packages 含包名 → force-stop → am start
-  #      回 Starting: 且 3 s 内 dumpsys activity activities 里出现该包。
+  # ---- 4) app_installs（brief §6 #4 + 宿主 2026-12-06 review r1 裁定 F1）：install -r rc=0 → pm list packages
+  #      含包名 → force-stop → am start 回 Starting: 且 3 s 内 dumpsys activity activities 里出现该包，
+  #      再加两条新鲜度硬断言（裁定 F1-1/F1-2：上一轮 app_installs 红与 ondevice_* 绿同轮出现，
+  #      量的是 28 分钟前的旧 APK，因为设备端跑的是哪一份只进 detail 文本、不进判定）：
+  #        ① 设备上已装的那份（pm path 的 base.apk）的 sha256 == 本机 sha256sum $apk；
+  #        ② dumpsys package 的 lastUpdateTime >= 本轮 APK 的 mtime，两个值都换算到**设备自己的时钟**上比
+  #           （本机 HKT / 设备 CST 同为 +08，实测差 2 s；用设备侧 date 渲染可把 TZ 差消掉）。
+  installs_ok="no"
   if ! command -v adb > /dev/null 2>&1; then
     add_check "app_installs" "false" "没有 adb：装机判据无法判定（本分支不许 skipped）"
   elif [ ! -f "$apk" ]; then
@@ -4394,72 +4410,178 @@ PY
     if grep -q "INSTALL_FAILED_ABORTED" "$install_log" 2>/dev/null; then
       install_reason=" 同一台机器上用 pm install-create/-write/-commit 流式装法也试过，回的同一条：INSTALL_FAILED_ABORTED: User rejected permissions（Honor 包安装器要用户在手机上点允许 / 开「通过 USB 安装」）。"
     fi
+
+    # F1-1：已装 APK 的哈希（主路 = 设备侧 sha256sum；备用路 = adb pull 后本机算）
+    apk_sha=$(sha256sum "$apk" 2>/dev/null | awk '{print $1}')
+    apk_epoch=$(date -r "$apk" +%s 2>/dev/null)
+    apk_stamp=$(date -r "$apk" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+    installed_paths=$(timeout 60 adb -s "$device" shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p')
+    installed_path=$(printf '%s\n' "$installed_paths" | head -1)
+    installed_n=$(printf '%s\n' "$installed_paths" | grep -c .)
+    installed_sha=""
+    installed_via="设备侧 sha256sum $installed_path"
+    if [ -n "$installed_path" ]; then
+      installed_sha=$(timeout 120 adb -s "$device" shell sha256sum "$installed_path" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+    fi
+    if ! printf '%s' "$installed_sha" | grep -qE '^[0-9a-f]{64}$'; then
+      installed_sha=""
+      if [ -n "$installed_path" ]; then
+        timeout 180 adb -s "$device" pull "$installed_path" "$installed_apk" > "$dir/pull-installed.txt" 2>&1
+        if [ $? -eq 0 ] && [ -s "$installed_apk" ]; then
+          installed_sha=$(sha256sum "$installed_apk" 2>/dev/null | awk '{print $1}')
+          installed_via="adb pull $installed_path → $installed_apk 后本机 sha256sum"
+        fi
+      fi
+    fi
+
+    # F1-2：lastUpdateTime vs 本轮 APK mtime（两边都用设备侧 date 换算成 epoch 秒）
+    last_update_line=$(timeout 60 adb -s "$device" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' \
+      | grep -oE 'lastUpdateTime=[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}' | head -1)
+    last_update=${last_update_line#lastUpdateTime=}
+    last_update_epoch=""
+    apk_stamp_dev=""; apk_epoch_dev=""
+    if printf '%s' "$last_update" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$'; then
+      last_update_epoch=$(timeout 60 adb -s "$device" shell "date -d '${last_update}' +%s" 2>/dev/null | tr -d '\r\n ')
+    fi
+    if printf '%s' "$apk_epoch" | grep -qE '^[0-9]+$'; then
+      apk_stamp_dev=$(timeout 60 adb -s "$device" shell "date -d '@${apk_epoch}' '+%Y-%m-%d %H:%M:%S'" 2>/dev/null | tr -d '\r\n')
+      apk_epoch_dev=$(timeout 60 adb -s "$device" shell "date -d '@${apk_epoch}' +%s" 2>/dev/null | tr -d '\r\n ')
+    fi
+    dev_now=$(timeout 60 adb -s "$device" shell date +%s 2>/dev/null | tr -d '\r\n ')
+    skew="n/a"
+    printf '%s' "$dev_now" | grep -qE '^[0-9]+$' && skew=$((dev_now - $(date +%s)))
+
+    fresh=""
+    if [ -z "$apk_sha" ]; then
+      fresh="$fresh 本机 $apk 的 sha256 算不出来 ⇒ 新鲜度第一条无从判定；"
+    elif [ -z "$installed_sha" ]; then
+      fresh="$fresh 读不出设备上已装 APK 的 sha256（pm path 原文 [${installed_paths:-空}]，设备侧 sha256sum 与 adb pull 两条路都没成）⇒ 无法证明设备上装的是本轮 APK；"
+    elif [ "$installed_sha" != "$apk_sha" ]; then
+      fresh="$fresh 设备上已装的那份 ≠ 本轮构建的那份：设备 $installed_sha（$installed_via）vs 本机 $apk_sha（$apk，构建于 $apk_stamp）；"
+    fi
+    if [ -z "$last_update_epoch" ] || [ -z "$apk_epoch_dev" ]; then
+      fresh="$fresh 新鲜度第二条无从判定（dumpsys 原文 [$last_update_line]；本轮 APK mtime $apk_stamp 渲染到设备时钟 = [$apk_stamp_dev] / epoch [$apk_epoch_dev]）；"
+    elif [ "$last_update_epoch" -lt "$apk_epoch_dev" ]; then
+      fresh="$fresh lastUpdateTime 早于本轮 APK 的构建时间 ⇒ 设备上跑的是旧构建：设备 lastUpdateTime [$last_update]（epoch $last_update_epoch）< 本轮 APK [$apk_stamp] = 设备时钟上的 [$apk_stamp_dev]（epoch $apk_epoch_dev）；"
+    fi
+
     if [ "$install_rc" -ne 0 ] || [ "$pkgs" -eq 0 ]; then
-      add_check "app_installs" "false" "adb install -r 没成（exit $install_rc；$(tr '\n' ' ' < "$install_log" | tail -c 300)）；pm list packages 命中 $pkgs 条。$install_reason 本分支不许 skipped：判据 5/6 因此也记红"
+      add_check "app_installs" "false" "adb install -r 没成（exit $install_rc；$(tr '\n' ' ' < "$install_log" | tail -c 300)）；pm list packages 命中 $pkgs 条。$install_reason 本分支不许 skipped：installs_ok=no ⇒ 判据 5/6 由闸门直接记红（设备上不是本轮 APK）。"
     elif ! printf '%s' "$start_line" | grep -q "Starting:"; then
-      add_check "app_installs" "false" "am start 没回 Starting:（原文：$start_line）；包已装（pm list packages 命中 $pkgs 条）"
+      add_check "app_installs" "false" "am start 没回 Starting:（原文：$start_line）；包已装（pm list packages 命中 $pkgs 条）；installs_ok=no ⇒ 判据 5/6 由闸门直接记红"
     elif [ "$dump_hit" -eq 0 ]; then
-      add_check "app_installs" "false" "am start 后 3 s 内 dumpsys activity activities 里没有出现 $pkg（原文 am start：$start_line；dumpsys 命中 $dump_hit 条）"
+      add_check "app_installs" "false" "am start 后 3 s 内 dumpsys activity activities 里没有出现 $pkg（原文 am start：$start_line；dumpsys 命中 $dump_hit 条）；installs_ok=no ⇒ 判据 5/6 由闸门直接记红"
+    elif [ -n "$fresh" ]; then
+      add_check "app_installs" "false" "装机三截都过了，但设备上那份不是本轮构建的 APK（宿主裁定 F1）：$fresh 设备−本机时钟差 ${skew}s（所以 lastUpdateTime 与 APK mtime 只比设备自己时钟上的两个 epoch）；本轮 pull 回来的产物一律不算本轮证据 ⇒ 判据 5/6 由 installs_ok 闸门直接记红。"
     else
-      add_check "app_installs" "true" "adb install -r rc=0（$(tr '\n' ' ' < "$install_log" | tail -c 120)）；pm list packages 命中 $pkgs 条 package:$pkg；am force-stop → am start 原文 [$start_line]；3 s 后 dumpsys activity activities 里 $pkg 命中 $dump_hit 行（brief §6 #4 的三截全过）"
+      installs_ok="yes"
+      fresh_note="已装 APK 的 sha256 $installed_sha（$installed_via；pm path 条数 $installed_n）== 本机 sha256sum $apk = $apk_sha；lastUpdateTime [$last_update]（设备 epoch $last_update_epoch）>= 本轮 APK mtime [$apk_stamp] = 设备时钟 [$apk_stamp_dev]（epoch $apk_epoch_dev）；设备−本机时钟差 ${skew}s"
+      add_check "app_installs" "true" "adb install -r rc=0（$(tr '\n' ' ' < "$install_log" | tail -c 120)）；pm list packages 命中 $pkgs 条 package:$pkg；am force-stop → am start 原文 [$start_line]；3 s 后 dumpsys 命中 $dump_hit 行（brief §6 #4 的三截全过）；**新鲜度两条（裁定 F1）**：$fresh_note"
     fi
   fi
   guard_segment 0 "app_installs" "S3-P2a §4 装机判据块"
 
-  # ---- 5) ondevice_plan_matches（brief §6 #5）：自检广播 → adb pull plan.json，与 Linux 侧 nupcli --plan-json 逐字段 1e-6
+  # ---- 5) ondevice_plan_matches（brief §6 #5 + 宿主 2026-12-06 review r1 裁定 F1-3 闸门 + F2 来源绑定）
+  #      F1-3：判据 4 红 ⇒ 这条直接记红。旧代码只在判据 4 的文案里写「判据 5/6 因此也记红」，代码没实现；
+  #      而 app_installs 红与 ondevice_* 绿确实同轮出现过（tmp/verify.S3-P2a.json 上一轮）。
+  #      F2：mkdir/push 的 rc 不许丢（旧代码 `> /dev/null 2>&1` 直接丢掉）；设备上那份输入核 size + sha256；
+  #      广播前产物必须删干净（rc 参与判定 + 用 ls 反证）；logcat 先清，广播后必须读到**本轮**的 selftest rc=0；
+  #      广播的 adb 退出码与 `Broadcast completed: result=` 都必须为 0；广播后两文件必须都在（不在 = 本次没产出）。
+  #      任一不成立 ⇒ 这条直接红，不进比对（旧代码 pull 的是固定路径，UI 遗留文件会被当本轮产物）。
+  rm -f "$dev_plan" "$dev_pdf"
   if ! command -v adb > /dev/null 2>&1 || [ ! -f "$apk" ]; then
     add_check "ondevice_plan_matches" "false" "没有 adb 或没有 APK：设备端自检无从谈起（本分支不许 skipped，brief §6 抬头）"
+  elif [ "$installs_ok" != "yes" ]; then
+    add_check "ondevice_plan_matches" "false" "判据 4 红 ⇒ 设备上那份不是本轮构建的 APK（装机三截或两条新鲜度断言至少一条没成，原文见 app_installs 的 detail）：本轮不 pull、不比对，直接记红（裁定 F1-3：「判据 4 红 ⇒ 5/6 也红」从文案变成代码）"
   else
-    timeout 120 adb -s "$device" shell mkdir -p "/sdcard/Android/data/$pkg/files/in" > /dev/null 2>&1
-    timeout 120 adb -s "$device" push "$input_pdf" "$dev_in" > /dev/null 2>&1
-    timeout 120 adb -s "$device" shell rm -f "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1
-    # 本地旧产物也先抹掉：判据 6 读的就是这两份，留着上一轮的文件会让「本轮没拉到」看起来像「拉到了」
-    # （注入格 c 的期望红集合包含 ondevice_*，旧产物会让判据 6 绿 ⇒ 必须抹）。
-    rm -f "$dev_plan" "$dev_pdf"
-            # 实测结论（tmp/reports/S3-P2a.impl.md §1.4）：adb（uid 2000）发不到 exported=false 的
-            # manifest receiver（`dumpsys activity broadcasts` 原文："skipped by policy at enqueue:
-            # Permission Denial: broadcasting Intent { ... } from null (pid=..., uid=2000) to
-            # com.networkprint.app/.SelfTestReceiver is not exported from uid 10488"）。
-            # 可行的写法是 run-as：广播以 app 自己的 uid 发出，receiver 保持 exported=false（H2 不变）。
-            # `--user 0` 必需：run-as 里不带它会被 UserController 拒（SecurityException：
-            # "broadcast asks to run as user -2 but is calling from uid u0a488"）。
-            timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 \
-              -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" \
-              --es input "$dev_in" --ei up "$task_up" --es order "$task_order" \
-              --es paper "$task_paper" --es margin "$task_margin" > "$bcast_log" 2>&1
+    f2=""
+    timeout 120 adb -s "$device" shell mkdir -p "/sdcard/Android/data/$pkg/files/in" > "$dir/mkdir-in.txt" 2>&1
+    mkdir_rc=$?
+    if [ "$mkdir_rc" -ne 0 ]; then f2="$f2 adb shell mkdir -p 失败（exit $mkdir_rc：$(tr '\n' ' ' < "$dir/mkdir-in.txt" | tail -c 160)）；"; fi
+    timeout 120 adb -s "$device" push "$input_pdf" "$dev_in" > "$dir/push-input.txt" 2>&1
+    push_rc=$?
+    if [ "$push_rc" -ne 0 ]; then f2="$f2 adb push $input_pdf → $dev_in 失败（exit $push_rc：$(tr '\n' ' ' < "$dir/push-input.txt" | tail -c 160)）——旧代码把这里的 rc 丢了，上一轮 result=2 的归因就分不清是 push 没成还是设备读不到；"; fi
+    # 裁定 F2-3：push 完必须核「设备上那份 == 本机这份」（stat 的 size + 设备侧 sha256sum）
+    local_in_size=$(wc -c < "$input_pdf" 2>/dev/null | tr -d ' \n')
+    local_in_sha=$(sha256sum "$input_pdf" 2>/dev/null | awk '{print $1}')
+    dev_in_size=$(timeout 60 adb -s "$device" shell stat -c "%s" "$dev_in" 2>/dev/null | tr -d '\r\n ')
+    dev_in_sha=$(timeout 60 adb -s "$device" shell sha256sum "$dev_in" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+    if [ "$local_in_size" != "$dev_in_size" ]; then f2="$f2 设备上的输入与本机不是同一份：size 本机 $local_in_size vs 设备 stat -c %s = $dev_in_size（$dev_in）；"; fi
+    if [ -z "$dev_in_sha" ] || [ "$local_in_sha" != "$dev_in_sha" ]; then f2="$f2 设备上的输入与本机不是同一份：sha256 本机 [$local_in_sha] vs 设备 [$dev_in_sha]（读不出也算红）；"; fi
+    # 裁定 F2-1：广播前删掉两个产物 + 反证删干净了；否则「本轮没产出」与「上一轮遗留」分不开
+    timeout 120 adb -s "$device" shell rm -f "$dev_out/plan.json" "$dev_out/out.pdf" > "$dir/rm-artifacts.txt" 2>&1
+    rm_rc=$?
+    if [ "$rm_rc" -ne 0 ]; then
+      f2="$f2 广播前删设备产物失败（exit $rm_rc：$(tr '\n' ' ' < "$dir/rm-artifacts.txt" | tail -c 200)）；"
+    else
+      # 反证：ls 同时读两个文件，rc=0 = 两个都还在（不能 grep 文本：`ls: … No such file` 里也含文件名）
+      if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" > "$dir/rm-verify.txt" 2>&1; then
+        f2="$f2 rm -f 的 rc=0 但设备上 $dev_out 里这两个产物还在（ls 原文 [$(tr '\n' ' ' < "$dir/rm-verify.txt")]）⇒ 产物不是本轮独占；"
+      fi
+    fi
+    # 先清 logcat：之后读到的 NetworkPrint 行只能来自本轮（brief §5 的 -s NetworkPrint:* 口径；
+    # 旧写法 `-t 800` + 不限 tag 在这台 Honor 上只覆盖 ~2 s，真正的 selftest 行会被安装器遥测顶出去）。
+    timeout 60 adb -s "$device" shell logcat -c > "$dir/logcat-clear.txt" 2>&1
+    clear_rc=$?
+    if [ "$clear_rc" -ne 0 ]; then f2="$f2 adb logcat -c 失败（exit $clear_rc）⇒ 设备自报的 selftest rc 绑不到本轮；"; fi
+    # 实测结论（tmp/reports/S3-P2a.impl.md §1.4）：adb（uid 2000）发不到 exported=false 的 manifest receiver
+    # （`dumpsys activity broadcasts` 原文："skipped by policy at enqueue: Permission Denial: broadcasting Intent
+    # { ... } from null (pid=..., uid=2000) to com.networkprint.app/.SelfTestReceiver is not exported from uid 10488"）。
+    # 可行的写法是 run-as：广播以 app 自己的 uid 发出，receiver 保持 exported=false（H2 不变）。
+    # `--user 0` 必需：run-as 里不带它会被 UserController 拒（SecurityException：
+    # "broadcast asks to run as user -2 but is calling from uid u0a488"）。
+    timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 \
+      -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" \
+      --es input "$dev_in" --ei up "$task_up" --es order "$task_order" \
+      --es paper "$task_paper" --es margin "$task_margin" > "$bcast_log" 2>&1
     bcast_rc=$?
-    # 自检在后台线程跑（goAsync + thread）：轮询产物，最长 60 s
+    bcast_result_line=$(grep -oE 'Broadcast completed: result=[0-9-]+' "$bcast_log" 2>/dev/null | tail -1)
+    if [ "$bcast_rc" -ne 0 ]; then f2="$f2 am broadcast 的 adb 退出码 $bcast_rc（原文 [$(tr '\n' ' ' < "$bcast_log" | tail -c 300)]）；"; fi
+    if [ "$bcast_result_line" != "Broadcast completed: result=0" ]; then f2="$f2 广播没回 result=0（原文 [${bcast_result_line:-没有 Broadcast completed 行}]）；"; fi
+    # 自检在后台线程跑（goAsync + thread）：轮询产物，最长 60 s。两文件必须**同时**在（裁定 F2-1）。
     pulled="no"
+    pull_plan_rc=1
+    pull_pdf_rc=1
     for _ in $(seq 1 20); do
       if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1; then
         timeout 120 adb -s "$device" pull "$dev_out/plan.json" "$dev_plan" > /dev/null 2>&1
+        pull_plan_rc=$?
         timeout 120 adb -s "$device" pull "$dev_out/out.pdf" "$dev_pdf" > /dev/null 2>&1
-        if [ -s "$dev_plan" ] && [ -s "$dev_pdf" ]; then pulled="yes"; break; fi
+        pull_pdf_rc=$?
+        if [ "$pull_plan_rc" -eq 0 ] && [ "$pull_pdf_rc" -eq 0 ] && [ -s "$dev_plan" ] && [ -s "$dev_pdf" ]; then pulled="yes"; break; fi
       fi
       sleep 3
     done
-    # 设备日志：只取最近 800 行再筛（adb logcat -d 全量在这台机器上是几 MB）。筛 selftest 的 tag 与崩溃行：
-    # 崩溃行是「设备上那份构建 ≠ 本轮源码」的现形处（旧构建在自检结尾抛 FATAL EXCEPTION: selftest）。
-    timeout 60 adb -s "$device" shell logcat -d -t 800 > "$logcat_dump" 2>&1
+    timeout 60 adb -s "$device" shell "logcat -d -s 'NetworkPrint:*' 'AndroidRuntime:E'" > "$logcat_dump" 2>&1
     grep -E "NetworkPrint|AndroidRuntime|FATAL EXCEPTION|selftest" "$logcat_dump" > "$logcat_dump.filtered" 2>/dev/null || true
-    # 设备端跑的是哪一份构建：判据 4 红时这一点必须现形（否则「APK 是本轮的、设备上跑的是上一轮」会被判据 5 的绿掩盖）
+    selftest_line=$(grep -m1 -E "selftest rc=" "$logcat_dump.filtered" 2>/dev/null | tr -d '\r')
+    if ! printf '%s' "$selftest_line" | grep -q "selftest rc=0"; then
+      f2="$f2 本轮设备日志里没有 selftest rc=0 那一行（清过缓冲区后 logcat -s NetworkPrint:* 原文 [${selftest_line:-无}]）⇒ 产物没绑上这次广播（为什么不能只看 am broadcast：实测 goAsync 的 result 不会回到发送端，输入不存在时它照样打 result=0）；"
+    fi
+    if [ "$pulled" != "yes" ]; then f2="$f2 广播后 60 s 内 $dev_out/{plan.json,out.pdf} 没同时出现或没拉到非空文件（pull rc：plan=$pull_plan_rc out=$pull_pdf_rc）⇒ 本次没产出；"; fi
+    binding_ok="no"
+    [ -z "$f2" ] && binding_ok="yes"
     dev_build=$(timeout 60 adb -s "$device" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -E "versionName=|lastUpdateTime=" | tr '\n' ' ')
     apk_stamp=$(date -r "$apk" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
-    if [ ! -x "$nupcli_bin" ]; then
+    if [ -n "$f2" ]; then
+      add_check "ondevice_plan_matches" "false" "产物来源绑定没成立（裁定 F2）：$f2 广播原文 [$(tr '\n' ' ' < "$bcast_log" | tail -c 200)]（broadcast exit $bcast_rc）；本轮设备日志尾 [$(tail -c 300 "$logcat_dump.filtered" | tr '\n' ' ')]；设备上那份构建 [$dev_build]，本轮 APK 构建于 $apk_stamp。口径：绑不上就不比对——绿只能来自「本轮删干净 → 本轮广播 rc=0 → 本轮两文件都在」这条链。"
+    elif [ ! -x "$nupcli_bin" ]; then
       add_check "ondevice_plan_matches" "false" "Linux 侧参照 $nupcli_bin 不存在（判据 1 的子 gate 应当现跑 :cli:installDist）：没有参照就没有「逐字段一致」这回事"
-    elif [ "$pulled" != "yes" ]; then
-      add_check "ondevice_plan_matches" "false" "自检广播后 60 s 内没拿到 $dev_out/{plan.json,out.pdf}（广播原文 [$(tr '\n' ' ' < "$bcast_log" | tail -c 200)]，broadcast exit $bcast_rc）；自检日志尾：$(tail -c 400 "$logcat_dump.filtered" | tr '\n' ' ')。口径：装机/广播/产物任一环节没成 ⇒ 这条红，不记 skipped"
     else
       timeout "$ENGINE_TIMEOUT" "$nupcli_bin" --up "$task_up" --order "$task_order" --margin "$task_margin" \
         --paper "$task_paper" -o "$linux_pdf" --plan-json "$linux_plan" "$input_pdf" > "$dir/nupcli.txt" 2>&1
       nup_rc=$?
-      python3 - "$dev_plan" "$linux_plan" "$parity" "$nup_rc" "$input_pdf" "$task_up" "$task_order" "$task_margin" "$task_paper" "$dev_pdf" "$dev_in" "$dev_build" "$apk_stamp" "$(tail -c 300 "$logcat_dump.filtered" | tr '\n' ' ')" <<'PY' >> "$checks_file"
+      binding_note="push rc=$push_rc / 设备输入 sha256 $dev_in_sha / stat size $dev_in_size / rm rc=$rm_rc / logcat -c rc=$clear_rc / pull rc plan=$pull_plan_rc out=$pull_pdf_rc / broadcast rc $bcast_rc + [$bcast_result_line]"
+      python3 - "$dev_plan" "$linux_plan" "$parity" "$nup_rc" "$input_pdf" "$task_up" "$task_order" "$task_margin" "$task_paper" "$dev_pdf" "$dev_in" "$dev_build" "$apk_stamp" "$(tail -c 300 "$logcat_dump.filtered" | tr '\n' ' ')" "$fresh_note" "$selftest_line" "$binding_note" <<'PY' >> "$checks_file"
 import json, os, sys
 
 dev_p, lin_p, parity_p, nup_rc_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 input_pdf, up, order, margin, paper = sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8], sys.argv[9]
 dev_pdf, dev_in = sys.argv[10], sys.argv[11]
 dev_build, apk_stamp, log_tail = sys.argv[12], sys.argv[13], sys.argv[14]
+fresh_note = sys.argv[15] if len(sys.argv) > 15 else ""        # 判据 4 的新鲜度两条原文（同一件事只能有一个说法）
+selftest_line = sys.argv[16] if len(sys.argv) > 16 else ""      # 本轮设备自报的 rc（清空后的 logcat）
+binding_note = sys.argv[17] if len(sys.argv) > 17 else ""       # 本轮 push/rm/pull/broadcast 的 rc 链
 nup_rc = int(nup_rc_raw)
 TOL = 1e-6          # brief §6 #5：逐字段 1e-6（比 layout-spec §2.1 的 ctmABCD 档更严：同一份 :core 没有理由差更多）
 
@@ -4549,7 +4671,9 @@ diff_rows = sum(1 for r in rows if r[4] == "DIFF")
 detail = (
     f"0 差异：{len(rows)} 个字段全部相等或 |Δ| ≤ {TOL}（brief §6 #5 要逐字段 1e-6）；"
     f"输入 {input_pdf}，参数 --up {up} --order {order} --margin {margin} --paper {paper}（两侧同一个文件、同一串参数）；"
-    f"差异表 {parity_p}（{len(rows)} 行，DIFF 0 行）；设备端产物 {dev_p} + {dev_pdf}（设备上从 {dev_in} 读的输入）；设备上那份构建 [{dev_build}]，本轮 APK 构建于 {apk_stamp} —— 判据 4 红时这两行必须一起看：可能「APK 是本轮的、设备上跑的是上一轮装进去的那份」；本轮设备日志尾 [{log_tail}]（有 FATAL EXCEPTION 就说明设备上那份不是本轮源码）。"
+    f"差异表 {parity_p}（{len(rows)} 行，DIFF 0 行）；设备端产物 {dev_p} + {dev_pdf}（设备上从 {dev_in} 读的输入）；"
+    f"**产物来源绑定（裁定 F2）**：{binding_note}；本轮设备自报那一行 [{selftest_line}]（logcat 缓冲区已清空 ⇒ 只能来自这次广播）；"
+    f"**新鲜度（裁定 F1，判据 4 原文）**：{fresh_note}；本轮设备日志尾 [{log_tail}]。"
     "比 brief 点名的字段多做的一层：sheets[] 的 cols/rows/cells/widthPt/heightPt 与 placements 的 src*/pageRotate —— "
     "设备侧那份 loader（app/pdf/AppPdfLoader.kt）与 :pdfbox 是两份实现，源矩形与 /Rotate 读法只有在这里比过才有依据"
     if not problems else
@@ -4561,10 +4685,18 @@ PY
     fi
   fi
 
-  # ---- 6) ondevice_pdf_valid（brief §6 #6）：页数 / MediaBox / Form 无 /Matrix / /BBox = 源页 MediaBox
+  # ---- 6) ondevice_pdf_valid（brief §6 #6 + 裁定 F1-3）：页数 / MediaBox / Form 无 /Matrix / /BBox = 源页 MediaBox
   #      三条沿用 S2-P1b 判据 6 的口径（pypdf 读）。另加一条「版面页不许带 /Rotate」：注入格 b 的捕手。
-  if ! command -v adb > /dev/null 2>&1 || [ ! -f "$dev_pdf" ] || [ ! -f "$dev_plan" ]; then
-    add_check "ondevice_pdf_valid" "false" "没有 adb 或没 pull 到 $dev_pdf / $dev_plan（判据 5 那一环没成）：本分支不许 skipped ⇒ 记红"
+  #      裁定 F1-3/F2：判据 4 红（设备上不是本轮 APK）或判据 5 的来源绑定没成立 ⇒ 这条直接记红：
+  #      上一轮就出现过「app_installs 红 + 这条绿」，量的却是旧 APK 的产物；只读「本轮绑定上的产物」才绿。
+  if ! command -v adb > /dev/null 2>&1; then
+    add_check "ondevice_pdf_valid" "false" "没有 adb：设备产物无从判定（本分支不许 skipped）"
+  elif [ "$installs_ok" != "yes" ]; then
+    add_check "ondevice_pdf_valid" "false" "判据 4 红 ⇒ 设备上那份不是本轮构建的 APK（原文见 app_installs 的 detail）：本轮 pull 回来的 PDF 不能算本轮产物，直接记红（裁定 F1-3，旧代码只写了文案）"
+  elif [ "$binding_ok" != "yes" ]; then
+    add_check "ondevice_pdf_valid" "false" "判据 5 的产物来源绑定没成立（裁定 F2：rm/push/broadcast/selftest rc 或两文件存在性至少一条没成，原文见 ondevice_plan_matches 的 detail）：不读 PDF，直接记红"
+  elif [ ! -f "$dev_pdf" ] || [ ! -f "$dev_plan" ]; then
+    add_check "ondevice_pdf_valid" "false" "没 pull 到 $dev_pdf / $dev_plan（判据 5 那一环没成）：本分支不许 skipped ⇒ 记红"
   else
     python3 - "$dev_pdf" "$dev_plan" "$input_pdf" <<'PY' >> "$checks_file"
 import json, os, re, sys

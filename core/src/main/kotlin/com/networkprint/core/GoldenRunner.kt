@@ -458,9 +458,10 @@ object GoldenRunner {
 
     // ==================== 行为字面量（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 修法）====================
     //
-    // 12 个基准的 `gutterMm` 全 = 0、`rotate` 全 = none、`orientation` 全 = auto、纸名只有 a4，
-    // 于是 gutter / 强制方向 / rotate=auto / 非 a4 纸名 / 枚举顺序 / 并列方向 这些分支在端到端比对上
-    // **结构上不可观测**（verify r1 注入 b1/b3/b4/b4b/b5/o1/o2/o3 全部仍全绿）。
+    // 12 个基准的 `gutterMm` 全 = 0、`rotate` 全 = none、`orientation` 全 = auto、`allowUpscale` 全 = false、
+    // 纸名只有 a4，于是 gutter / 强制方向 / rotate=auto / 放大上限 / 非 a4 纸名 / 枚举顺序 / 并列方向
+    // 这些分支在端到端比对上**结构上不可观测**（verify r1 注入 b1/b3/b4/b4b/b5/o1/o2/o3 全部仍全绿；
+    // verify r2 的 B4-1 又证了 `cap=+∞` 分支同样零覆盖）。
     // 这一段用**固定合成输入**把引擎的这些分支跑一遍，结果原样吐进 JSON；**期望字面量不在这里**——
     // 它们由 verify.sh 按 `docs/layout-spec.md` §0.1（纸名表）/ §2.1（格子公式）/ §3.1（枚举顺序）/ §3.2（extras）
     // 手算持有，因此 `tests/golden` 不是这些数字的来源（效力：锁引擎行为，不是锁基准语义）。
@@ -488,6 +489,7 @@ object GoldenRunner {
             "order" to spec.order.name.lowercase(Locale.ROOT),
             "orientation" to spec.orientation.name.lowercase(Locale.ROOT),
             "rotate" to spec.rotate.name.lowercase(Locale.ROOT),
+            "allowUpscale" to spec.allowUpscale,          // 开关必须回显：否则“同一开关跑两次”也能凑出两个结果
             "marginMm" to spec.marginMm,
             "gutterMm" to spec.gutterMm,
             "srcPages" to "${pages.size}x${r6(pages.first().widthPt)}x${r6(pages.first().heightPt)}",
@@ -576,6 +578,21 @@ object GoldenRunner {
         sequences += optionSequence("LO-SQ4", "synth-612x612", 4, 612.0 to 612.0, PaperOrientation.AUTO)   // 正方形 ⇒ 两向去重
         // tie_prefers_first_candidate（BL-8）：两个候选 key 相等（都被 100% 封顶）时必须取枚举里先出现的那个
         val tie = planCase("TIE-L2", synthPages(300.0, 300.0, 2), synthSpec("letter", 2, PaperOrientation.AUTO, RotateMode.NONE))
+        // upscale_literals（verify r2 的 B4-1 裁定）：`cap = allowUpscale ? +∞ : 1.0` 的 +∞ 分支在
+        // 12 基准 + 原六条字面量上恒为 false ⇒ 把 cap 写死 1.0 或删掉 upscale 分支今天零红。
+        // 同一份合成输入跑两次（开关 off/on），期望字面量在 verify.sh 按 §2.1/§I3 手算持有。
+        val up1 = synthSpec("a4", 1, PaperOrientation.AUTO, RotateMode.NONE)
+        val up2 = synthSpec("a4", 2, PaperOrientation.AUTO, RotateMode.NONE)
+        val upscale = listOf(
+            planCase("UP1-off", synthPages(300.0, 300.0, 1), up1),
+            planCase("UP1-on", synthPages(300.0, 300.0, 1), up1.copy(allowUpscale = true)),
+            planCase("UP2-off", synthPages(100.0, 100.0, 2), up2),
+            planCase("UP2-on", synthPages(100.0, 100.0, 2), up2.copy(allowUpscale = true)),
+            // UP3：非正方形源页 ⇒ 两候选的 uncapped key 不再相等（纵 1.908663 < 横 2.730709）。
+            // 只有这一对能抓「cap 只在产出阶段裁剪、没在每个候选上应用」（I3 原文）：那样 off 侧会选到横向。
+            planCase("UP3-off", synthPages(300.0, 200.0, 1), up1),
+            planCase("UP3-on", synthPages(300.0, 200.0, 1), up1.copy(allowUpscale = true)),
+        )
 
         return linkedMapOf<String, Any?>(
             "note" to "输入是合成值，不读 tests/golden；期望字面量在 verify.sh 里按 docs/layout-spec.md 手算持有（效力 = 锁引擎行为，不是锁基准语义）",
@@ -585,6 +602,7 @@ object GoldenRunner {
             "paperTable" to paperTable,
             "layoutOptionsSequence" to sequences,
             "tieFirstCandidate" to tie,
+            "upscale" to upscale,
         )
     }
 

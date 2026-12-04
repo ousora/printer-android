@@ -80,10 +80,11 @@ except Exception:
     have = []          # 连结果文件都读不了：那更要补红，不许静默什么都不写
 for name in want:
     if name not in have:
+        cause = (f"该段 python 退出码 {rc}：中途抛异常被 pipefail 吞掉" if str(rc) != "0"
+                 else "该段 python 退出码 0 却没产出这条判据：被改名？被注释掉？被 if 跳过？")
         print(json.dumps({"name": name, "ok": False,
-                          "detail": f"补记的红（{label}）：这段判据没产出 {name}（该段 python 退出码 {rc}，"
-                                    "多半是中途抛异常被 pipefail 吞掉，workflow.md §9.t / BL-12）。"
-                                    "判据缺席 ≠ 判据通过"}, ensure_ascii=False))
+                          "detail": f"补记的红（{label}）：这段判据没产出 {name}（{cause}；"
+                                    "workflow.md §9.t / BL-12）。判据缺席 ≠ 判据通过"}, ensure_ascii=False))
 PY
 }
 
@@ -380,7 +381,8 @@ else:
 PY
   guard_segment $? "r6_rounding_calibration" "S2-P0 §4 r6 校准块"
 
-  # ---- 4b) 六条**行为字面量**判据（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 的修法）
+  # ---- 4b) 七条**行为字面量**判据（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 的修法；
+  #          第 7 条 upscale_literals 是 verify r2 的 B4-1 裁定，不等基准 v2、现在补）
   # 效力 = **锁引擎行为（单元断言）**，不是锁基准语义：输入是 runner 里的合成值，`tests/golden` 不是这些数字的来源。
   # 期望字面量**手写在本脚本里**，来源逐条注明（docs/layout-spec.md §0.1 纸名表 / §2.1 格子公式 / §3.1 枚举顺序 /
   # §3.2 extras / §3.3 目标函数）；写死之前由 tmp/calc_literals.py 把规格公式机械执行一遍对账（报告 §1），
@@ -390,14 +392,15 @@ import json, sys
 
 TOL = 1e-6
 CRITERIA = ["orientation_forced_literals", "gutter_literals", "rotate_auto_literals",
-            "paper_table_literals", "layout_options_sequence", "tie_prefers_first_candidate"]
+            "paper_table_literals", "layout_options_sequence", "tie_prefers_first_candidate",
+            "upscale_literals"]
 
 try:
     RUNNER = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception as e:
     for n in CRITERIA:
         print(json.dumps({"name": n, "ok": False,
-                          "detail": f"读不到 runner JSON（{e}）→ 六条一起红：runner 没跑就等于没断言"},
+                          "detail": f"读不到 runner JSON（{e}）→ 七条一起红：runner 没跑就等于没断言"},
                          ensure_ascii=False))
     raise SystemExit
 # §9.t / BL-12：缺键不许崩块（崩块会把后面的判据一起静默吞掉），逐条记红「上游没产出该键」。
@@ -617,8 +620,83 @@ emit("tie_prefers_first_candidate", bad,
      f"(1,2)，实到 {tie_actual}；"
      "把目标函数改成 `key >= bestKey`（并列取后者）会给 (2,1) 横向 792×612")
 
+# ---- upscale_literals（verify r2 的 B4-1 裁定：`allowUpscale=true` 的 cap=+∞ 分支在 12 基准
+#      + 原 6 条字面量上恒为 false ⇒ 把 cap 写死 1.0 或删掉 upscale 分支今天零红。不等基准 v2，现在补）
+# I3 / §3.2：`cap = allowUpscale ? +∞ : 1.0`，且 cap 在**每个候选**上都应用（不是只在最后裁剪）。
+# 期望值由 §2.1 公式手算（margin=4mm=11.338583pt、a4 纵 595.276×841.890、gutter=0）+ §3.1 枚举序 +
+# §3.3 取 key 最大并列取先者，逐项等于 tmp/calc_upscale_literals.py（把规格公式机械重算的第三实现），
+# **不从引擎输出或 tests/golden 反拄**。比较档 1e-6 = brief §6.2 的 `placement.scale / sheet.minScale` 档。
+#   UP1 a4/up1/300×300：cell 572.598835×819.212835（宽是限制边）→ off 封顶 1.0；on = 572.598835/300 = 1.908663
+#   UP2 a4/up2/100×100：候选 (1,2)/(2,1)×两向，最大 key 落在纵 (1,2)，cell 572.598835×409.606417（高是限制边）
+#         → on = 409.606417/100 = 4.096064；四候选全被 1.0 封顶 ⇒ off 取枚举里先出现的纵 (1,2)
+#   UP3 a4/up1/300×200：非正方形源页 ⇒ 两候选的 uncapped key 不再相等（纵 572.598835/300=1.908663 <
+#         横 819.212835/300=2.730709）。cap 只在产出阶段裁剪、不在每个候选上应用时，off 侧会被选到横向
+#         ⇒ 只有这一对抓得到 I3 的「每个候选上都应用」；UP1/UP2 抓不到（两候选 key 相同）
+EXPECT_UPSCALE = {
+    "UP1": {"src": "300×300", "pages": 1,
+            "off": (1, 1, 595.276, 841.890, 572.598835, 819.212835, 1.0),
+            "on": (1, 1, 595.276, 841.890, 572.598835, 819.212835, 1.908663)},
+    "UP2": {"src": "100×100", "pages": 2,
+            "off": (1, 2, 595.276, 841.890, 572.598835, 409.606417, 1.0),
+            "on": (1, 2, 595.276, 841.890, 572.598835, 409.606417, 4.096064)},
+    "UP3": {"src": "300×200", "pages": 1,
+            "off": (1, 1, 595.276, 841.890, 572.598835, 819.212835, 1.0),
+            "on": (1, 1, 841.890, 595.276, 819.212835, 572.598835, 2.730709)},
+}
+bad, seg = [], []
+lst, gerr = group("upscale")
+if gerr:
+    bad.append(gerr)
+for cid, w in EXPECT_UPSCALE.items():
+    off = pick(lst, f"{cid}-off") if lst is not None else None
+    on = pick(lst, f"{cid}-on") if lst is not None else None
+    if off is None or on is None:
+        miss = " ".join(f"{cid}-{t}" for t, v in (("off", off), ("on", on)) if v is None)
+        bad.append(f"{cid}：runner 没产出开关对里缺 {miss}")
+        continue
+    # 开关必须被 runner 回显：否则“同一个开关跑两次”也能凑出两个结果
+    for tag, cc, want_flag in (("off", off, False), ("on", on, True)):
+        if cc.get("allowUpscale") is not want_flag:
+            bad.append(f"{cid}-{tag}.allowUpscale={cc.get('allowUpscale')} 应为 {want_flag}（runner 没把开关传进去）")
+        if bool(cc.get("threw")):
+            bad.append(f"{cid}-{tag} 抛错：{cc.get('exception')}")
+    if any(bool(c.get("threw")) for c in (off, on)):
+        continue                                    # 抛错已经记红，不再比数值
+    scales = {}
+    for tag, cc, want in (("off", off, w["off"]), ("on", on, w["on"])):
+        cols, rows, sw, sh, cw, ch, scale = want
+        if (cc.get("cols"), cc.get("rows")) != (cols, rows):
+            bad.append(f"{cid}-{tag} 候选={cc.get('cols')}×{cc.get('rows')} ≠ 规格 {cols}×{rows}")
+        num(bad, f"{cid}-{tag}.widthPt", cc.get("widthPt"), sw)
+        num(bad, f"{cid}-{tag}.heightPt", cc.get("heightPt"), sh)
+        num(bad, f"{cid}-{tag}.cellWPt", cc.get("cellWPt"), cw)
+        num(bad, f"{cid}-{tag}.cellHPt", cc.get("cellHPt"), ch)
+        num(bad, f"{cid}-{tag}.minScale", cc.get("minScale"), scale)
+        got = [p.get("scale") for p in (cc.get("placements") or [])]
+        scales[tag] = got
+        if len(got) != w["pages"]:
+            bad.append(f"{cid}-{tag} placement 数={len(got)} ≠ 合成输入页数 {w['pages']}")
+        for k, v in enumerate(got):
+            num(bad, f"{cid}-{tag}.placements[{k}].scale", v, scale)
+        # 两条方向相反的硬断言：封顶侧必须 ≤ 1.0，放大侧必须 > 1.0
+        if not all(isinstance(v, (int, float)) for v in got):
+            bad.append(f"{cid}-{tag} 有 placement 缺 scale 键（上游没产出）：{got}")
+        elif tag == "off" and any(v > 1.0 for v in got):
+            bad.append(f"{cid}-off 存在 scale > 1.0：{got}（I3：allowUpscale=false ⇒ 必须封顶 100%）")
+        elif tag == "on" and any(v <= 1.0 for v in got):
+            bad.append(f"{cid}-on 存在 scale ≤ 1.0：{got}（cap=+∞ 分支被桩掉了？）")
+    if all(scales["off"]) and all(scales["on"]) \
+            and all(isinstance(v, (int, float)) for v in scales["off"] + scales["on"]) \
+            and not (max(scales["on"]) > max(scales["off"])):
+        bad.append(f"{cid}：allowUpscale 两边结果相同（on={scales['on']} off={scales['off']}）→ 开关是死的")
+    seg.append(f"{cid}({w['src']}) off {off.get('cols')}×{off.get('rows')} scale={off.get('minScale')} "
+               f"→ on {on.get('cols')}×{on.get('rows')} scale={on.get('minScale')}")
+emit("upscale_literals", bad,
+     "同一合成输入在 allowUpscale=false / =true 下必须分叉（§2.1 公式手算、scale 档 1e-6）：" + "；".join(seg)
+     + "。把 cap 写死 1.0（= 删掉 +∞ 分支）⇒ on 侧降到 1.0 红；"
+       "把 `s = min(s, cap)` 只在产出阶段裁剪、不在每个候选上应用 ⇒ UP3-off 会被选到横向 841.890×595.276 红")
 PY
-  guard_segment $? "orientation_forced_literals gutter_literals rotate_auto_literals paper_table_literals layout_options_sequence tie_prefers_first_candidate" "S2-P0 §4b 行为字面量块（六条）"
+  guard_segment $? "orientation_forced_literals gutter_literals rotate_auto_literals paper_table_literals layout_options_sequence tie_prefers_first_candidate upscale_literals" "S2-P0 §4b 行为字面量块（七条）"
 
   # ---- 4c) runner_keys_audit（§9.t 的第四格：**生产者侧**键契约，不依赖消费者良心）
   # 上面七条全部靠「消费者遇到缺键时选择记红」。把 `BE.get(k)` 的默认值改成「空即通过」，
@@ -630,7 +708,7 @@ name = "runner_keys_audit"
 runner_json = sys.argv[1]
 # 与 GoldenRunner.behaviourExpectations() 的产出一一对应；期望值写在本脚本里，不是从产物现算（§9.y）。
 EXPECTED_BE_KEYS = ["orientationForced", "gutter", "rotateAuto", "paperTable",
-                    "layoutOptionsSequence", "tieFirstCandidate"]
+                    "layoutOptionsSequence", "tieFirstCandidate", "upscale"]
 try:
     d = json.load(open(runner_json, encoding="utf-8"))
 except Exception as e:
@@ -989,7 +1067,7 @@ EXPECTED_S2P0 = {
     "golden_baseline_hash", "fixtures_present", "fixtures_derivation", "fixtures_gen_deterministic",
     "kotlin_engine_golden", "r6_rounding_calibration",
     "orientation_forced_literals", "gutter_literals", "rotate_auto_literals", "paper_table_literals",
-    "layout_options_sequence", "tie_prefers_first_candidate", "runner_keys_audit",
+    "layout_options_sequence", "tie_prefers_first_candidate", "upscale_literals", "runner_keys_audit",
     "core_purity", "nupgeom_ref_only", "nup_py_semantics_unchanged", "nupgeom_parity", "kotlin_unit_tests",
 }
 MIN_DETAIL = 8      # detail 短于这个长度就等于没说：记红（§9.t 补格）

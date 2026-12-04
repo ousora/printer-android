@@ -8747,7 +8747,8 @@ fi
 
 
 # ================================================================ S6-P5c 分支（docs/briefs/S6-P5c.md §4）
-# 4 名 + gate_contract = 5 发射、零 skipped（brief §4 抬头；全是静态判据 ⇒ 没有可 skip 的腿）。
+# 7 名 + gate_contract = 8 发射、零 skipped（brief §4 抬头；全是静态判据 ⇒ 没有可 skip 的腿）。
+#   （第 6/7 名是 2026-12 评审确认的两条真 bug 判据：B1 下拉选完不关 / B2 标题压状态栏。）
 #   1 ui_no_fake_selected_button  全 app/src/main/kotlin 不得再有 Button(onClick = { })（空格变体规范化后匹配）；
 #                                 且档位/页序/模板的选中状态由 selected 参数表达（selected = 出现 ≥3 次）
 #   2 ui_paper_dropdown           ExposedDropdownMenuBox 存在；其块内 DropdownMenuItem( 计数 == 9；
@@ -8755,6 +8756,9 @@ fi
 #   3 ui_trim_switch              ListItem 块内有 Switch( 且 onCheckedChange 写回 trim；全 app 不再有 Checkbox(
 #   4 ui_critical_strings         同 S6-P5a 口径（四条契约文案逐字在 strings.xml + debug-input/SelfTestReceiver
 #                                 引用仍在）+ 同 S6-P5b 的 bottomBar 切片逻辑（打印按钮在 bottomBar 块内、滚动区无副本）
+#   5 ui_insets_handled           enableEdgeToEdge + bottomBar 切片含 navigationBarsPadding + Scaffold 切片含 contentWindowInsets
+#   6 ui_dropdown_closes         9 行 DropdownMenuItem( 逐行都必须同时含 paperMenuExpanded = false 与 copy(paper =
+#   7 ui_topbar_status_inset     topBar = { 的括号配平切片内必须出现 statusBarsPadding()（不许全文搜）
 if [ "$sprint" = "S6-P5c" ]; then
   # ---- 1) ui_no_fake_selected_button（brief §4 #1）
   python3 - <<'PY' >> "$checks_file"
@@ -9321,11 +9325,158 @@ print(json.dumps({"name": "ui_critical_strings", "ok": not problems, "detail": d
 PY
   guard_segment $? "ui_critical_strings" "S6-P5c §4 契约文案回归块"
 
-  # ---- 6) gate_contract（brief §4 #5 + 宿主追加第 5 条）：EXPECTED_S6P5C 恰 5 名且 == 发射集合；skipped 算红
+  # ---- 6) ui_dropdown_closes（评审真 bug B1：选完一项菜单不关）：9 行 DropdownMenuItem( 逐行检查
+  python3 - <<'PY' >> "$checks_file"
+import json, re
+
+def strip_comments(text):
+    """剥注释（同本分支其他判据的字符串感知逐字符扫描）。计数依赖这里不吞代码。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+problems, evidence = [], []
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+lines = strip_comments(open(main_p, encoding="utf-8").read()).splitlines()
+dd_lines = [ln for ln in lines if "DropdownMenuItem(" in ln]
+if len(dd_lines) != 9:
+    problems.append(f"剥注释后 DropdownMenuItem( 行数 = {len(dd_lines)}（应为 9，无法逐行核对）")
+bad = [ln.strip()[:80] for ln in dd_lines if not ("paperMenuExpanded = false" in ln and "copy(paper =" in ln)]
+if bad:
+    problems.append(f"{len(bad)} 行 DropdownMenuItem 的 onClick 不同时含 paperMenuExpanded = false 与 copy(paper =：{bad}")
+if not problems:
+    evidence.append("9 行 DropdownMenuItem( 逐行同时含 paperMenuExpanded = false 与 copy(paper =（选完即收菜单）")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：剥注释后逐行扫 DropdownMenuItem( 行，每行须同时含 paperMenuExpanded = false 与 copy(paper =；不足 9 行全中即红（brief §4 #6）"
+    if not problems else "红：" + " ｜ ".join(problems)
+)
+print(json.dumps({"name": "ui_dropdown_closes", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_dropdown_closes" "S6-P5c §4 下拉收起块（评审 B1）"
+
+  # ---- 7) ui_topbar_status_inset（评审真 bug B2：标题压状态栏）：topBar = { 括号配平切片内须有 statusBarsPadding()
+  python3 - <<'PY' >> "$checks_file"
+import json
+
+def strip_comments(text):
+    """剥注释（同本分支其他判据）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+problems, evidence = [], []
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+txt = strip_comments(open(main_p, encoding="utf-8").read())
+i = txt.find("topBar = {")
+top_slice = ""
+if i >= 0:
+    k = txt.find("{", i)
+    if k >= 0:
+        depth, j = 0, k
+        while j < len(txt):
+            if txt[j] == "{":
+                depth += 1
+            elif txt[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        top_slice = txt[i:j + 1]
+if not top_slice:
+    problems.append("找不到 topBar = { 块（无法判定状态栏 inset）")
+elif "statusBarsPadding()" in top_slice:
+    evidence.append("topBar 括号配平切片内有 statusBarsPadding()（edge-to-edge 下标题让位状态栏）")
+else:
+    problems.append("topBar 切片内没有 statusBarsPadding()（Scaffold 的 topBar 槽不吃 contentWindowInsets ⇒ 标题压状态栏）")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：topBar = { 起括号配平切片内必须出现 statusBarsPadding()，不许全文搜（brief §4 #7）"
+    if not problems else "红：" + " ｜ ".join(problems)
+)
+print(json.dumps({"name": "ui_topbar_status_inset", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_topbar_status_inset" "S6-P5c §4 状态栏 inset 块（评审 B2）"
+
+  # ---- 8) gate_contract：EXPECTED_S6P5C 恰 7 名且 == 发射集合；skipped 算红
   python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
 import json, sys
 
-EXPECTED_S6P5C = {"ui_no_fake_selected_button", "ui_paper_dropdown", "ui_trim_switch", "ui_insets_handled", "ui_critical_strings"}
+EXPECTED_S6P5C = {"ui_no_fake_selected_button", "ui_paper_dropdown", "ui_trim_switch", "ui_insets_handled", "ui_critical_strings", "ui_dropdown_closes", "ui_topbar_status_inset"}
 MIN_DETAIL = 8
 try:
     checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
@@ -9341,7 +9492,7 @@ thin = sorted({str(c.get("name")) for c in checks
 ok = not (missing or extra or dupes or skipped or thin)
 if ok:
     detail = (f"期望 {len(EXPECTED_S6P5C)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
-              f"发射总数 = {len(EXPECTED_S6P5C)} + 1 = {len(names) + 1} 条（brief §4 抬头 + 宿主追加：5 名 + gate_contract = 6 发射）；"
+              f"发射总数 = {len(EXPECTED_S6P5C)} + 1 = {len(names) + 1} 条（brief §4 抬头 + 评审追加两条：7 名 + gate_contract = 8 发射）；"
               f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped）")
 else:
     detail = (f"契约破了：应有 {len(EXPECTED_S6P5C)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S6P5C) + 1}，实到 {len(names) + 1}）。"

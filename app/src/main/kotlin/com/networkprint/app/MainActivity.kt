@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -213,7 +214,7 @@ private fun NetworkPrintScreen(state: UiState) {
         // 导航区由 bottomBar 的 navigationBarsPadding 接住（判据 ui_insets_handled 咬这三处）。
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(stringResource(R.string.app_title), style = MaterialTheme.typography.titleLarge)
                 Text(
                     stringResource(R.string.app_subtitle),
@@ -360,15 +361,15 @@ private fun NetworkPrintScreen(state: UiState) {
                             ) {
                                 // 9 项逐条写（brief §4 #2：源码内 DropdownMenuItem( 计数 == 9）；
                                 // 纸名只从 PAPER_NAMES 这一处声明取（唯一权威 = :core 的 Papers.byName）。
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[0]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[0]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[1]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[1]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[2]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[2]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[3]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[3]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[4]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[4]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[5]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[5]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[6]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[6]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[7]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[7]) })
-                                DropdownMenuItem(text = { Text(PAPER_NAMES[8]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[8]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[0]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[0]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[1]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[1]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[2]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[2]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[3]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[3]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[4]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[4]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[5]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[5]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[6]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[6]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[7]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[7]); paperMenuExpanded = false })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[8]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[8]); paperMenuExpanded = false })
                             }
                         }
 

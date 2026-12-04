@@ -86,6 +86,28 @@ review 的 C3 由此改为：**定义域限制落在 `:cli` 的 argparse 等价�
 | **G18** | `inv.pdf --up 4 --orientation landscape --rotate auto --trim` | **trim × 强制方向 × 旋转**三者叠加（此前每维各自都缺） | sheet = 841.890×595.276；`ctm[4]/[5]` 非零；`eff*` 与 rotCw 一致 |
 | **G19** | `inv.pdf a4test.pdf slides.pdf --up 6` | **3 文档合并**（现在最多 2 doc） | `docIndex` 集合 = {0,1,2}；9 页 / 2 版；**版间 `minScale` 不同**（0.298229 vs 0.353456）= 每版独立求解的端到端证据（G06 裁定的推广）。**不断「分组按文档边界」** —— 见 §5.1 |
 
+### 5.2 S2-P0b verify r1 之后的裁定（2026-12-06，B-2 / B-4）
+
+child 的注入把 G15 和 G17 的立项理由打掉了，两处都是**我 brief 写错**：
+
+- **G15（`--up 3`）必须换掉**。§0.4 明写"3 档不是规格、基准不使用它们"，而我把一个非规格档位
+  钉进了 `golden_baseline_hash` 锚定的入库基准；它的第二个理由（补 `down` 序）也被 J3 证伪——
+  `up=3` 只出 `3×1`，`rows=1` 退化，把 `DOWN` 写成 `ACROSS` 红的是 **G02**，G15 全绿，
+  而 §12.8 自己就写着「任何单行/单列档位都不得用来测页序」。
+  **裁定**：G15 → `a4doc.pdf --pages 1-6 --up 6 --order down`（合法档位、6 页恰好满版、
+  `2×3/3×2` 使 down 真可观测、`up=6` 的 `cols∈{1,2,3,6}` 仍是整除筛）。
+  `up=3` 那根探针**不丢**，挪进 `layout_options_sequence` 的合成输入（**不新增判据名，22 行不变**）。
+  ⇒ 锚点 **v2 → v3**（只有 G15 变，G01..G12 与其余新用例必须逐字节不变）。
+- **G17（`--reverse`）对 `:core` 端到端零覆盖，账要记对，用例保留**。J7：把 `spec.reverse` 强改 `false`，
+  19 例的 sheet/cell/ctm/scale/slot **一个字段都没变**（`LayoutEngine.kt` 从不读它，是死字段）。
+  它锁的是 `nup.py` 的 `pages.reverse()`，成本为零 ⇒ **保留用例，但 brief §5 的表加「`:core` 可观测」列**，
+  S2-P1 的 `:pdfbox` 必须把 loader 面（`reverse` / `--pages`）消费起来并补端到端锁。
+  **`--pages` 更彻底：`LayoutSpec` 连这个字段都没有**，G15 的 `--pages 1-6` 对引擎不可见。
+
+本段账面（verify r1 实测，写报告用这个，别用我之前那句"补了 7 个引擎盲区"）：
+端到端可观测 **6 条**（G13/G14/G15/G16/G18/G19），其中**独占绑定 3 条**（G13/G16/G18）、
+共担 2 条（G14/G19）、引擎侧零覆盖 1 条（G17）。
+
 每条都要在 `GoldenRunner` 的 12→19 循环里跑并对齐（`kotlin_engine_golden` 自动扩面，
 **不许**把新用例排除在任何"只跑老 12 条"的分支里）。
 

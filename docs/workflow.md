@@ -452,3 +452,16 @@ child 在同一 worktree 活跃时，宿主**禁止 `git add -A` / `git add .`**
 **禁止的修法**：为了让格子字面成立而拆掉其中一把锁（本轮的选项 ①：把 `nup_py_semantics_unchanged`
 改成不再与 `tests/golden` 比对）。**是期望写错了，不是冗余错了。**
 
+### 9.w 补遗：先算后写，`open(p,'w')` 会把文件截空（2026-12-06 实证）
+
+我写 `open(p,'w',encoding='utf-8').write('\'\n\'.join(out))` —— **求值顺序是先 open（截空）再 join**，
+`join` 抛 TypeError 时文件已经 0 字节。`docs/layout-spec.md` 整个被清掉，靠 §9.x"动手前先提交"零丢失恢复。
+
+规则：**改文件一律两段式**——
+```python
+txt = transform(lines)          # 1) 全部计算与 assert 先做完
+open(p, "w").write(txt)         # 2) 最后一步才开写句柄
+```
+配合：写之前 `cp` 一份到 `tmp/damaged/`，写之后 `grep -c ""` 核行数、`cmp` 核未改区域。
+恢复损坏文件用 `git cat-file -p HEAD:path > path`（**不是 `git checkout`**，§9.x 禁的是拿 checkout 撤注入）。
+

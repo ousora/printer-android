@@ -66,6 +66,10 @@ PY
 
 # ================================================================ S2-P0 分支（docs/briefs/S2-P0.md §6）
 # 判据逐字来自 brief §6.0–§6.5 + §8 的三条宿主裁定；**不许为了让脚本变绿而放宽**。
+# 2026-12-04 verify r1 后的裁定（docs/decisions.md 最后 6 行）在本分支加了 7 条：
+#   · 六条**行为字面量**单元断言（orientation_forced_literals / gutter_literals / rotate_auto_literals /
+#     paper_table_literals / layout_options_sequence / tie_prefers_first_candidate）——字面量来自规格，不来自基准；
+#   · nupgeom_parity——归因参照实现与 `nup.py` 的对拍（BL-11）；`nupgeom_ref_only` 改成只扫 `git ls-files`（BL-10 / §9.u）。
 # 容差档只有一张表（brief §6.2 = layout-spec §2.1）：sheet W/H 1e-9、scale/ctm[0..3] 1e-6、
 # rect/src*/eff* 5e-6、cell 几何 1e-5、ctm[4]/ctm[5] 1e-4、-0.0 按数值相等比。
 # 双档归因（§6.2）：runner 同时报 devExact 与 devFromGoldenCell；只有后者红 = 量化噪声，两档同红 = 引擎语义错。
@@ -315,6 +319,214 @@ else:
                       "detail": f"{len(rows)} 个输入逐个与 python3 round(v,6) 相等（含 {len(ties)} 个十进制第 6 位上的精确 .5 平局，如 0.0078125→0.007812）；HALF_UP（Math.round(v·1e6)/1e6）在 {cal.get('halfUpWouldDiffer')} 个输入上会错一位 → 证明确实必须用 BigDecimal(HALF_EVEN)"}, ensure_ascii=False))
 PY
 
+  # ---- 4b) 六条**行为字面量**判据（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 的修法）
+  # 效力 = **锁引擎行为（单元断言）**，不是锁基准语义：输入是 runner 里的合成值，`tests/golden` 不是这些数字的来源。
+  # 期望字面量**手写在本脚本里**，来源逐条注明（docs/layout-spec.md §0.1 纸名表 / §2.1 格子公式 / §3.1 枚举顺序 /
+  # §3.2 extras / §3.3 目标函数）；写死之前由 tmp/calc_literals.py 把规格公式机械执行一遍对账（报告 §1），
+  # **不许从引擎输出或 tests/golden 反抄**。比较档 1e-6 = §2.1 的「数值比对」档（两侧都是 r6 量化值）。
+  python3 - "$runner_json" <<'PY' >> "$checks_file"
+import json, sys
+
+TOL = 1e-6
+CRITERIA = ["orientation_forced_literals", "gutter_literals", "rotate_auto_literals",
+            "paper_table_literals", "layout_options_sequence", "tie_prefers_first_candidate"]
+
+try:
+    BE = json.load(open(sys.argv[1], encoding="utf-8"))["behaviourExpectations"]
+except Exception as e:
+    for n in CRITERIA:
+        print(json.dumps({"name": n, "ok": False,
+                          "detail": f"读不到 runner 的 behaviourExpectations（{e}）→ 六条一起红：runner 没跑就等于没断言"},
+                         ensure_ascii=False))
+    raise SystemExit
+
+
+def pick(lst, cid):
+    return next((c for c in lst if c.get("id") == cid), None)
+
+
+def emit(name, bad, detail_ok):
+    print(json.dumps({"name": name, "ok": not bad,
+                      "detail": (detail_ok if not bad else "红：" + "; ".join(bad[:6]))}, ensure_ascii=False))
+
+
+def num(bad, tag, got, want):
+    if got is None or abs(got - want) > TOL:
+        bad.append(f"{tag}={got} ≠ 规格 {want}")
+
+
+# ---- orientation_forced_literals（BL-3 + BL-7）
+# (threw, cols, rows, widthPt, heightPt)：§0.1「A4 纵 595.276×841.890 / A4 横 841.890×595.276」
+# + §2.1 参考行「4 → 2×2 纵」。LANDSCAPE 那行就是旧写法的死穴（候选恒空 ⇒ 必抛 NoLayoutException）。
+EXPECT_ORIENT = {
+    "OF-P4": ("PORTRAIT", False, 2, 2, 595.276, 841.890),
+    "OF-L4": ("LANDSCAPE", False, 4, 1, 841.890, 595.276),
+    "OF-A4": ("AUTO", False, 2, 2, 595.276, 841.890),
+}
+bad, seg = [], []
+for cid, (olabel, threw_want, cols, rows, wpt, hpt) in EXPECT_ORIENT.items():
+    c = pick(BE["orientationForced"], cid)
+    if c is None:
+        bad.append(f"{cid}：runner 没产出这个用例")
+        continue
+    if bool(c.get("threw")) != threw_want:
+        bad.append(f"{cid}: threw={c.get('threw')} 期望 {threw_want}（{c.get('exception', '')}）")
+        continue
+    num(bad, f"{cid}.cols", c.get("cols"), cols)
+    num(bad, f"{cid}.rows", c.get("rows"), rows)
+    num(bad, f"{cid}.widthPt", c.get("widthPt"), wpt)
+    num(bad, f"{cid}.heightPt", c.get("heightPt"), hpt)
+    if cid == "OF-L4" and not (c.get("widthPt", 0) > c.get("heightPt", 0)):
+        bad.append(f"{cid}: LANDSCAPE 产出的 sheet 不是横向（{c.get('widthPt')}×{c.get('heightPt')}）")
+    if cid == "OF-P4" and not (c.get("heightPt", 0) > c.get("widthPt", 0)):
+        bad.append(f"{cid}: PORTRAIT 产出的 sheet 不是纵向（{c.get('widthPt')}×{c.get('heightPt')}）")
+    seg.append(f"{olabel}={c.get('cols')}×{c.get('rows')} {c.get('widthPt')}×{c.get('heightPt')}")
+emit("orientation_forced_literals", bad,
+     "a4/up=4/margin4mm（源页 4×595.276×841.890）：" + "、".join(seg)
+     + "；都不抛错。旧写法（先给纵向尺寸再 LANDSCAPE 过滤）在 OF-L4 上候选恒空 ⇒ 必抛（BL-7）；"
+       "AUTO 与修正前同序 ⇒ 这条修正不动 12 个基准")
+
+# ---- gutter_literals（BL-1/2：12 个基准的 gutterMm 全 = 0）
+# §2.1：cellW=(sheetW-2·margin-(cols-1)·gutter)/cols、x=margin+(slot%cols)·(cellW+gutter)，margin=4mm=11.338583pt、gutter=5mm=14.173228pt
+EXPECT_GUTTER = {
+    "GU-4": (2, 2, 279.212803, 402.519803,
+             [(11.338583, 428.031614), (304.724614, 428.031614), (11.338583, 25.511811), (304.724614, 25.511811)]),
+    "GU-9": (3, 3, 181.417459, 263.622126,
+             [(11.338583, 566.929291), (206.92927, 566.929291), (402.519958, 566.929291),
+              (11.338583, 303.307165), (206.92927, 303.307165), (402.519958, 303.307165),
+              (11.338583, 39.685039), (206.92927, 39.685039), (402.519958, 39.685039)]),
+}
+bad, seg = [], []
+for cid, (cols, rows, cwpt, chpt, cellxy) in EXPECT_GUTTER.items():
+    c = pick(BE["gutter"], cid)
+    if c is None:
+        bad.append(f"{cid}：runner 没产出这个用例")
+        continue
+    num(bad, f"{cid}.cols", c.get("cols"), cols)
+    num(bad, f"{cid}.rows", c.get("rows"), rows)
+    num(bad, f"{cid}.cellWPt", c.get("cellWPt"), cwpt)
+    num(bad, f"{cid}.cellHPt", c.get("cellHPt"), chpt)
+    got = c.get("cells") or []
+    if len(got) != len(cellxy):
+        bad.append(f"{cid}.cells 长度={len(got)} ≠ {len(cellxy)}")
+    for k, (wx, wy) in enumerate(cellxy):
+        if k >= len(got):
+            continue
+        num(bad, f"{cid}.cells[{k}].x", got[k][0], wx)
+        num(bad, f"{cid}.cells[{k}].y", got[k][1], wy)
+    seg.append(f"{cid}({c.get('gutterMm')}mm)→{c.get('cols')}×{c.get('rows')} cell {c.get('cellWPt')}×{c.get('cellHPt')} cells[1].x={got[1][0] if len(got) > 1 else '?'}")
+emit("gutter_literals", bad,
+     "a4/up4 与 up9/margin4mm/gutter5mm（§2.1 单乘式）：" + "；".join(seg)
+     + "。丢掉 `+gutter` 会给 GU-4 cells[1].x=290.551386（差 14.173228pt=5mm，物理可见）；"
+       "基准 12 例的 gutterMm 全 0 ⇒ 只有这条断言能看见 gutter 功能被桩掉（BL-1/2）")
+
+# ---- rotate_auto_literals（BL-4/5：12 个基准的 rotate 全 = none）
+# §3.2 extras=[0,90,180,270]；a4 纵 cell（§2.1 参考行）1×1=572.599×819.213、2×2=286.299×409.606；源页 720×540
+EXPECT_ROTATE = {
+    "RA-1a": (1, 1, 90, 1.0),
+    "RA-1n": (1, 1, 0, 0.795276),
+    "RA-4a": (2, 2, 90, 0.530184),
+    "RA-4n": (2, 2, 0, 0.397638),
+}
+bad, seg = [], []
+for cid, (cols, rows, rotcw, scale) in EXPECT_ROTATE.items():
+    c = pick(BE["rotateAuto"], cid)
+    if c is None:
+        bad.append(f"{cid}：runner 没产出这个用例")
+        continue
+    num(bad, f"{cid}.cols", c.get("cols"), cols)
+    num(bad, f"{cid}.rows", c.get("rows"), rows)
+    pl = (c.get("placements") or [{}])[0]
+    if pl.get("rotateCw") != rotcw:
+        bad.append(f"{cid}.rotateCw={pl.get('rotateCw')} ≠ 规格 {rotcw}")
+    num(bad, f"{cid}.scale", pl.get("scale"), scale)
+    seg.append(f"{cid}={c.get('cols')}×{c.get('rows')} rotCw={pl.get('rotateCw')} scale={pl.get('scale')}")
+emit("rotate_auto_literals", bad,
+     "a4/PORTRAIT/margin4mm/源页 720×540：" + "；".join(seg)
+     + "。auto 与 none 在 rotateCw 与 scale 上都必须分叉（FR-208 的『为塞进而旋转』分支今天不再是空覆盖）；"
+       "90 与 270 的 scale 相同 ⇒ 顺序 [0,90,180,270] 不是自由参数（改成 [0,270,90,180] 会给 rotCw=270）")
+
+# ---- paper_table_literals（BL-6：除 a4 外 8 个纸名在基准上零覆盖）
+EXPECT_PAPERS = {
+    "a4": (595.276, 841.890), "a5": (419.528, 595.276), "a6": (297.638, 419.528),
+    "b5": (515.906, 728.504), "b6": (362.268, 515.906), "letter": (612.0, 792.0),
+    "legal": (612.0, 1008.0), "executive": (540.0, 720.0),
+    "16k": (524.409449, 737.007874),      # §0.1 要求写法 `185 × MM`（MM=72/25.4）：185×MM=524.409449、260×MM=737.007874
+}
+have = {p.get("name"): p for p in BE["paperTable"]}
+bad = []
+for pname, (wpt, hpt) in sorted(EXPECT_PAPERS.items()):
+    p = have.get(pname)
+    if p is None:
+        bad.append(f"纸名 {pname} 在 Papers 表里不存在（§0.1 是闭集）")
+        continue
+    num(bad, f"{pname}.widthPt", p.get("widthPt"), wpt)
+    num(bad, f"{pname}.heightPt", p.get("heightPt"), hpt)
+extra = sorted(set(have) - set(EXPECT_PAPERS))
+if extra:
+    bad.append(f"表外纸名：{extra}")
+emit("paper_table_literals", bad,
+     f"§0.1 纸名表 {len(EXPECT_PAPERS)} 个纸名 × 2 值逐条相等（最大差 ≤{TOL:g}）："
+     + " ".join(f"{k}={have[k]['widthPt']}×{have[k]['heightPt']}" for k in sorted(EXPECT_PAPERS) if k in have)
+     + "；基准只用 a4 ⇒ 其余 8 个今天全靠这条锁")
+
+# ---- layout_options_sequence（BL-8：ff5908b 裁定的「枚举序列断言」）
+# §3.1：纵向块整体在前、cols 升序、只允许整除；正方形纸两向相同 ⇒ 去重
+EXPECT_SEQ = {
+    "LO-2": [(1, 2, 595.276, 841.890), (2, 1, 595.276, 841.890), (1, 2, 841.890, 595.276), (2, 1, 841.890, 595.276)],
+    "LO-4": [(1, 4, 595.276, 841.890), (2, 2, 595.276, 841.890), (4, 1, 595.276, 841.890),
+             (1, 4, 841.890, 595.276), (2, 2, 841.890, 595.276), (4, 1, 841.890, 595.276)],
+    "LO-6": [(1, 6, 595.276, 841.890), (2, 3, 595.276, 841.890), (3, 2, 595.276, 841.890), (6, 1, 595.276, 841.890),
+             (1, 6, 841.890, 595.276), (2, 3, 841.890, 595.276), (3, 2, 841.890, 595.276), (6, 1, 841.890, 595.276)],
+    "LO-9": [(1, 9, 595.276, 841.890), (3, 3, 595.276, 841.890), (9, 1, 595.276, 841.890),
+             (1, 9, 841.890, 595.276), (3, 3, 841.890, 595.276), (9, 1, 841.890, 595.276)],
+    "LO-P4": [(1, 4, 595.276, 841.890), (2, 2, 595.276, 841.890), (4, 1, 595.276, 841.890)],
+    "LO-L4": [(1, 4, 841.890, 595.276), (2, 2, 841.890, 595.276), (4, 1, 841.890, 595.276)],
+    "LO-SQ4": [(1, 4, 612.0, 612.0), (2, 2, 612.0, 612.0), (4, 1, 612.0, 612.0)],
+}
+bad, seg = [], []
+for sid, want in EXPECT_SEQ.items():
+    c = pick(BE["layoutOptionsSequence"], sid)
+    if c is None:
+        bad.append(f"{sid}：runner 没产出这个序列")
+        continue
+    if c.get("count") != len(want):
+        bad.append(f"{sid}.count={c.get('count')} ≠ 规格 {len(want)}")
+    got = c.get("cands") or []
+    for k, w in enumerate(want):
+        if k >= len(got):
+            bad.append(f"{sid}[{k}] 缺失（期望 {w}）")
+            continue
+        g = got[k]
+        if (g[0], g[1]) != (w[0], w[1]):
+            bad.append(f"{sid}[{k}] (cols,rows)={g[0]}×{g[1]} ≠ 规格 {w[0]}×{w[1]}")
+        num(bad, f"{sid}[{k}].sheetW", g[2], w[2])
+        num(bad, f"{sid}[{k}].sheetH", g[3], w[3])
+    seg.append(f"{sid}:{c.get('count')} 个，先 {got[0][2]}×{got[0][3]}")
+emit("layout_options_sequence", bad,
+     "up∈{2,4,6,9} 的候选序列长度 4/6/8/6 且**纵向块整体在前**：" + " ".join(seg)
+     + f"；强制方向时只给选定的那一向（LO-P4/LO-L4 各 {len(EXPECT_SEQ['LO-P4'])} 个）；"
+       f"正方形 612×612 去重 ⇒ LO-SQ4 长度 {len(EXPECT_SEQ['LO-SQ4'])} 而不是 {2 * len(EXPECT_SEQ['LO-SQ4'])}")
+
+# ---- tie_prefers_first_candidate（BL-8：并列方向也是自由参数）
+# §3.3「取 key 最大的候选；并列取枚举中先出现者」。构造：letter/2 页版/两张 300×300 源页 ——
+# 枚举里第 1 个 (1,2) 与第 4 个 (2,1)（横向）的 key 都被 100% 封顶（1.282205→cap 1.0），必须取第 1 个。
+EXPECT_TIE = {"cols": 1, "rows": 2, "widthPt": 612.0, "heightPt": 792.0, "minScale": 1.0}
+c = BE.get("tieFirstCandidate")
+bad = []
+if c is None:
+    bad.append("runner 没产出 TIE 用例")
+else:
+    if bool(c.get("threw")):
+        bad.append(f"TIE 用例抛错：{c.get('exception')}")
+    for k, want in EXPECT_TIE.items():
+        num(bad, f"tie.{k}", c.get(k), want)
+emit("tie_prefers_first_candidate", bad,
+     "letter/up2/两张 300×300/margin4mm：并列（key 都被 100% 封顶 = 1.0）时必须取枚举里先出现的 "
+     f"(1,2)，实到 {c.get('cols')}×{c.get('rows')} sheet {c.get('widthPt')}×{c.get('heightPt')} minScale={c.get('minScale')}；"
+     "把目标函数改成 `key >= bestKey`（并列取后者）会给 (2,1) 横向 792×612")
+PY
+
   # ---- 5) core_purity（brief §3 / §6.4：:core 零 PDF、零 ghostscript、零 Android、零测试框架）
   python3 - <<'PY' >> "$checks_file"
 import os, re, json
@@ -421,6 +633,151 @@ PY
       add_check "nup_py_semantics_unchanged" "true" "tools/nup.py 与 tests/golden 相对 HEAD 零字节改动；nup.py 独立重跑 12 用例产物 ${hash_regen:0:16}… == 入库基准（写到 $regen_golden_dir，未覆盖 tests/golden）→ 把几何复制进 nupgeom.py 没有改动原型语义"
     fi
     rm -rf "$regen_golden_dir"
+  fi
+
+  # ---- 7b) nupgeom_parity（BL-11 裁定：归因通道必须有机械维护；`nupgeom.py` 的定位 = **镜像原型**，不是镜像规格）
+  # 两轨：① 12 个基准——`nup.py` 现跑一份到隔离目录 vs `nupgeom.py` 从 tests/fixtures 重放；
+  # ② 合成输入——强制方向 / `--rotate auto` / gutter≠0 / trim / 非 a4 纸 / order=down：`nup.py` 现跑 →
+  #   按 `tools/gen_fixtures.sh` 的同一份映射机械派生 fixture → `nupgeom.py` 吃这份 fixture → 逐字段比。
+  # 没有这一条，“原型 `nup.py` 自己错”这一支今天没有任何 detector（verify r1 §1 BL-11）。
+  rm -rf tmp/parity
+  if GOLDEN_DIR=tmp/parity/nup bash tools/gen_golden.sh > /dev/null 2> tmp/parity_gen.err \
+     && python3 tools/nupgeom.py --fixtures tests/fixtures --out tmp/parity/nupgeom > /dev/null 2> tmp/parity_nupgeom.err; then
+    python3 - <<'PY' >> "$checks_file"
+import json, os, subprocess
+
+name = "nupgeom_parity"
+NUM_TOL = 1e-9          # 两边都是 r6 量化值：同一份算术必须逐位相同
+problems = []
+counts = {"placements": 0, "cells": 0, "warnings": 0}
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as e:
+        problems.append(f"读不了 {path}：{e}")
+        return {"sheets": [], "warnings": []}
+
+
+def diff(tag, a, b):
+    """逐字段比两份 {sheets, warnings}：离散量精确相等，数值 1e-9。"""
+    sa = sorted(a.get("sheets", []), key=lambda s: s["sheetIndex"])
+    sb = sorted(b.get("sheets", []), key=lambda s: s["sheetIndex"])
+    if len(sa) != len(sb):
+        problems.append(f"{tag}: 版数 {len(sa)} vs {len(sb)}")
+        return
+    for x, y in zip(sa, sb):
+        for k in ("sheetIndex", "cols", "rows", "up", "landscape"):
+            if x.get(k) != y.get(k):
+                problems.append(f"{tag}: sheet.{k} {x.get(k)} vs {y.get(k)}")
+        for k in ("widthPt", "heightPt", "cellWPt", "cellHPt", "minScale"):
+            if abs((x.get(k) or 0.0) - (y.get(k) or 0.0)) > NUM_TOL:
+                problems.append(f"{tag}: sheet.{k} {x.get(k)} vs {y.get(k)}")
+        if len(x.get("cells", [])) != len(y.get("cells", [])):
+            problems.append(f"{tag}: cells 数 {len(x.get('cells', []))} vs {len(y.get('cells', []))}")
+        for cx, cy in zip(x.get("cells", []), y.get("cells", [])):
+            counts["cells"] += 1
+            if cx.get("slot") != cy.get("slot"):
+                problems.append(f"{tag}: cells.slot {cx.get('slot')} vs {cy.get('slot')}")
+            for k in ("x", "y", "w", "h"):
+                if abs(cx[k] - cy[k]) > NUM_TOL:
+                    problems.append(f"{tag}: cells[{cx.get('slot')}].{k} {cx[k]} vs {cy[k]}")
+        px = sorted(x.get("placements", []), key=lambda p: p["slot"])
+        py = sorted(y.get("placements", []), key=lambda p: p["slot"])
+        if len(px) != len(py):
+            problems.append(f"{tag}: placement 数 {len(px)} vs {len(py)}")
+            continue
+        for u, v in zip(px, py):
+            counts["placements"] += 1
+            for k in ("slot", "docIndex", "pageIndex", "srcLabel", "pageRotate", "rotateCw", "fitsInCell"):
+                if u.get(k) != v.get(k):
+                    problems.append(f"{tag}: slot{u.get('slot')}.{k} {u.get(k)} vs {v.get(k)}")
+            for k in ("scale", "srcWidthPt", "srcHeightPt", "srcOriginXpt", "srcOriginYpt",
+                      "effWidthPt", "effHeightPt"):
+                if abs(u[k] - v[k]) > NUM_TOL:
+                    problems.append(f"{tag}: slot{u['slot']}.{k} {u[k]} vs {v[k]}")
+            for grp in ("cell", "rect"):
+                for k in ("x", "y", "w", "h"):
+                    if abs(u[grp][k] - v[grp][k]) > NUM_TOL:
+                        problems.append(f"{tag}: slot{u['slot']}.{grp}.{k} {u[grp][k]} vs {v[grp][k]}")
+            for j in range(6):
+                if abs(u["ctm"][j] - v["ctm"][j]) > NUM_TOL:
+                    problems.append(f"{tag}: slot{u['slot']}.ctm[{j}] {u['ctm'][j]} vs {v['ctm'][j]}")
+    keyw = lambda w: (w.get("code"), w.get("severity"), w.get("docIndex"), w.get("pageIndex"), w.get("srcLabel"))
+    wa = sorted(keyw(w) for w in a.get("warnings", []))
+    wb = sorted(keyw(w) for w in b.get("warnings", []))
+    if wa != wb:
+        problems.append(f"{tag}: warnings {wa} vs {wb}")
+    counts["warnings"] += len(wa)
+
+
+# ---- 轨 ①：12 个基准
+for i in range(1, 13):
+    case = f"G{i:02d}"
+    diff(f"基准 {case}", load(f"tmp/parity/nup/{case}.json"), load(f"tmp/parity/nupgeom/{case}.json"))
+
+# ---- 轨 ②：合成输入（全部在 12 个基准的参数之外）
+SYNTH = [
+    ("S01", ["tmp/a4doc.pdf", "--up", "4", "--orientation", "landscape"]),                      # BL-7 修正后的强制横向
+    ("S02", ["tmp/a4doc.pdf", "--up", "4", "--orientation", "portrait"]),
+    ("S03", ["tmp/slides.pdf", "--up", "4", "--rotate", "auto"]),                                # FR-208
+    ("S04", ["tmp/slides.pdf", "--up", "6", "--rotate", "auto", "--gutter", "6"]),
+    ("S05", ["tmp/a4doc.pdf", "--up", "6", "--rotate", "auto", "--order", "down"]),
+    ("S06", ["tmp/inv.pdf", "--up", "2", "--trim", "--rotate", "auto"]),                        # 非零源原点
+    ("S07", ["tmp/a4doc.pdf", "--up", "9", "--paper", "letter", "--rotate", "auto"]),          # 非 a4 纸名
+    ("S08", ["tmp/a4doc.pdf", "--up", "4", "--orientation", "landscape", "--rotate", "auto", "--gutter", "8"]),
+]
+# fixture 派生 = tools/gen_fixtures.sh 的同一份名字映射（不另发明字段）
+SPEC_KEYS = ["paper", "up", "order", "orientation", "rotate", "trim", "trimInsetMm",
+             "reverse", "oneToOne", "allowUpscale", "marginMm", "gutterMm"]
+SRC_KEYS = {"widthPt": "srcWidthPt", "heightPt": "srcHeightPt", "originXpt": "srcOriginXpt",
+            "originYpt": "srcOriginYpt", "rotate": "pageRotate", "srcLabel": "srcLabel"}
+
+for cid, argv in SYNTH:
+    gold = f"tmp/parity/synth-nup/{cid}.json"
+    r = subprocess.run(["python3", "tools/nup.py"] + argv + ["--golden", gold], capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(gold):
+        problems.append(f"合成 {cid}（{' '.join(argv)}）：nup.py rc={r.returncode} {r.stderr.strip()[-160:]}")
+        continue
+    doc = load(gold)
+    placements = [p for s in sorted(doc["sheets"], key=lambda s: s["sheetIndex"]) for p in s["placements"]]
+    pages = sorted(placements, key=lambda p: (p["docIndex"], p["pageIndex"]))
+    if doc["reverse"]:
+        pages = list(reversed(pages))
+    source_pages = []
+    for p in pages:
+        sp = {"docIndex": p["docIndex"], "pageIndex": p["pageIndex"], "srcLabel": p["srcLabel"]}
+        for fk, gk in SRC_KEYS.items():
+            sp[fk] = p[gk]
+        source_pages.append(sp)
+    fx = {"case": cid, "schema": 1, "argv": doc["argv"], "ptPerMm": doc["ptPerMm"],
+          "layoutSpec": {k: doc[k] for k in SPEC_KEYS}, "sourcePages": source_pages}
+    os.makedirs("tmp/parity/synth-fx", exist_ok=True)
+    fx_path = f"tmp/parity/synth-fx/{cid}.json"
+    with open(fx_path, "w", encoding="utf-8") as fh:
+        json.dump(fx, fh, sort_keys=True, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    r2 = subprocess.run(["python3", "tools/nupgeom.py", "--fixture", fx_path,
+                         "--out", "tmp/parity/synth-nupgeom"], capture_output=True, text=True)
+    if r2.returncode != 0:
+        problems.append(f"合成 {cid}：nupgeom rc={r2.returncode} {r2.stderr.strip()[-160:]}")
+        continue
+    diff(f"合成 {cid}", doc, load(f"tmp/parity/synth-nupgeom/{cid}.json"))
+
+if problems:
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": "红：" + "; ".join(problems[:8])}, ensure_ascii=False))
+else:
+    print(json.dumps({"name": name, "ok": True, "detail": (
+        f"nupgeom.py 与 nup.py 逐字段全等：12 个基准 + {len(SYNTH)} 个合成输入（强制方向 / rotate=auto / gutter≠0 / trim / 非 a4 纸 / order=down），"
+        f"共 {counts['placements']} 个 placement、{counts['cells']} 个 cell、{counts['warnings']} 条 warning（数值 1e-9，离散量精确相等）；"
+        "两份产物只写 tmp/parity/，没写 tests/；nupgeom 评分阶段仍保留原型值 extras=[0,90,270]（Kotlin 用 [0,90,180,270]）——"
+        "这条锁的是「参照没漂移」，不是「原型符合规格」")}, ensure_ascii=False))
+PY
+  else
+    add_check "nupgeom_parity" "false" "nup.py 重生产物或 nupgeom 重放跑不起来：gen=$(tail -c 200 tmp/parity_gen.err | tr '\n' ' ') nupgeom=$(tail -c 200 tmp/parity_nupgeom.err | tr '\n' ' ')"
   fi
 
   # ---- 8) kotlin_unit_tests（brief §6.5：可选层。JUnit 不可解析时**显式记 skipped**并注明 runner 才是门禁）

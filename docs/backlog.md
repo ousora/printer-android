@@ -99,3 +99,52 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 6. `--paper a4 --up 4 --orientation landscape --gutter 6`（gutter × 强制方向）
 7. `a.pdf b.pdf c.pdf --up 6`（3 文档跨文档分块；现有最多 2 doc）
 
+---
+
+## S2-P0 review 带出的债（2026-12-06，verdict=request-changes；B1/B2/N4 已在收尾内修完）
+
+**归 S2-P0b（基准 v2，加用例之前）**
+- **B6**：把"恰好 12"从散落的 ≥8 处硬编码收成**单一来源**（`GoldenRunner.kt:536`、`verify.sh` 多处、
+  `gen_fixtures.sh:71`、`nupgeom.py:381`）。不收：加一条基准要改 8 处，漏任一处即**假绿**。
+- **N1**（比"扩 SYNTH 纸名"更省的一条）：`nupgeom_parity` 合成轨从 `{letter}` 扩到全 9 纸名，
+  约 15s 门禁时间；否则纸名表 5 份里 `nup.py`/`nupgeom.py` 的 7 个纸名改了不红。
+
+**归 S2-P1（开工第一个 commit 之前必须裁定，否则 `:cli` 会被迫现编胶水层）**
+- **B4**：`LayoutEngine.plan()` 恒传非空 warnings ⇒ §7.1 的 CLI 抛错分支**产品不可达**；
+  `--one-to-one` 塞不下时 Kotlin 出 PDF+warning、`nup.py` `exit 1` 无产物 ⇒ 对拍必撞一次结构分歧。
+  二选一：`plan(..., oneToOnePolicy: OneToOnePolicy = WARN)`，或把决策移给 `:cli`（那就要把
+  `trim/reverse/oneToOne` 从 `LayoutSpec` **搬出去**）。
+- **C2/B4**：`NoLayoutException` 一型装三义（未知纸名 / 候选全灭 / 1:1 放不下）且是未受检异常、
+  消息不可判别 ⇒ 改 `LayoutFailure(code, message, cause)`，三个 code 需在 §7.2 闭集里登记。
+- **B5/C6**：`:core` **零输入校验**（`grep require` = 0）。`widthPt=0` 时 `nup.py` 崩、
+  **Kotlin 静默产出"成功"的 0 尺寸空白版面**（§13.2 空白纸事故同族）；`rotate=45` 两份静默。
+  另：§1.3 越界保护在 Kotlin 侧**无处安放**（`SourcePage` 只带已决策矩形），`spec.trim/trimInsetMm/reverse`
+  是引擎永不消费的字段，`trim-inactive` code 因此**不可能被产生** —— 建议写成 `:core` 纯函数
+  `resolveSourceRect(mediaBox, inkBox, insetPt)`，好让现有 runner + 字面量机制直接锁它。
+  `PRINTER_MAX` 校验规格里写"必须被校验"但三份实现全无，且按字面会**拒掉引擎自己产出的每个横向版面**
+  （A4 横 x=297mm > 216mm）⇒ 要人裁定：按 pt 还是按纸名、横向是否豁免。
+- **B3**：`implementation-plan.md §2.1` 标着「**P0 冻结**」的接口与交付代码有 **8 处漂移**，
+  无 decision、无判据。最贵的一处：`PageSize(widthMm,heightMm)` 被 `paper: String` 取代 ⇒
+  **自定义纸张（FR 里 32K 的唯一出路）在三份实现里既无表达也无 oracle**；`Plan.equivalentFontSize`
+  （**FR-225 = M**）未实现。裁定方式：逐条"采纳代码形状"写进 decisions，或按文档补代码，**不许两套并存**。
+- **C7/N2**：568 行 harness + `main()` 在 `core/src/main/`（`core_purity` 的 import 白名单因此
+  从不断言"`:core` main 零 I/O"），且与 `LayoutEngine.kt:8` 的"没有 CLI 壳"KDoc 打脸；
+  新建 `core/src/gate/kotlin/` source set，`core_purity` 的 root 保持审 main。`r6` 降 `internal`
+  或改名 `GoldenQuantizer`（它是基准侧量化器，S3 很可能被顺手拿去四舍五入 mm 显示值）。
+- `:cli` 只准调 `plan()`；`solveSheet/planGroups/cellsFor/physicalSlot` 降 `internal`
+  （`solveSheet` 返回的 `sheetIndex` 是内部约定的 0，1-based 由 `plan()` 统一加）。
+- `gradle_skeleton` 要给 `:cli:compileKotlin` 加**非 NO-SOURCE** 要求（现在只要有一行就放过"没源码"）。
+- 效力表加**第四列**：「锁字面量行为（合成输入）」——7 条新判据的效力正是这一类，
+  现在只活在 `verify.sh` 注释里；不写进文档，下一段就会把 `gutter_literals` 读成"基准已覆盖"。
+
+**归 S3（含一条要问用户的 D 级）**
+- **N3**：UI **不**按 FR-204 字面给三值方向按钮——强制方向在目标函数上被 AUTO 弱支配
+  （候选集包含 + 严格 `>` ⇒ 字号永远赢不了），对发票/文档 4 档是 48.1%→34.0% 纯负收益；
+  改「只用纵向纸」开关 + FR-225 等效字号读数。**引擎三值与 `OF-*/LO-*` 判据全部保留**（隐藏控件 ≠ 删能力）。
+  **该决策的真值是 S2-P2 对 §8「横向 MediaBox → 转 90°/被裁（高）」那行的纸上确认** ⇒ 把这个依赖写进 `implementation-plan.md` 的 S3 段。
+
+**只做记录不修（R1①–⑥）**：正方形纸去重在产品可达输入上永不到达（9 纸名无一为正方形，S2-P1 的自定义尺寸会第一次让它可达）；
+`plan()` 从未在非 a4/letter 纸上被任何判据跑过；`:core` 文案硬编码中文+`mm`+`%.1f`（HALF_UP）而 Python 是 HALF_EVEN；
+`r6(NaN/Inf)` 抛异常而 `Json.write` 把 NaN 写成 `null`；`LayoutModel.kt:24-28` 那句"换写法会在 1e-9 档抖位"是**未经证实的数值断言**
+（字面量层比对档 1e-6，比它声称的危险档粗三个数量级 ⇒ 该保护在字面量层不存在）；`nup.py:683` 行号已漂 + 文件名以 `-o` 开头会假阳。
+

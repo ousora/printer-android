@@ -14,7 +14,18 @@ const CLOUD = "qwen-token-plan-individual-cn/qwen3.8-flash";
 
 const sprint = args.sprint;
 const target = args.target;
-const angles = args.angles || ["correctness", "simplicity"];
+if (!sprint || !target) {
+  return {
+    state: "rejected",
+    reason: "args 缺 sprint 或 target：请传 { sprint, target: \"tmp/reports/<sprint>.<段>.md\", angles }"
+  };
+}
+// 去重：runs.all 的 child key 必须唯一，重复 angle 会直接撞 key。
+const angles = (args.angles || ["correctness", "simplicity"]).filter(function (a, i, all) {
+  return all.indexOf(a) === i;
+});
+// 子级显式超时（workflow.md §9.z 规则 1：父级 deadline 不能是唯一闸门）
+const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
 
 if (angles.length > 2) {
   return {
@@ -56,11 +67,13 @@ const results = await runs.all(angles.map(function (angle, index) {
     agent: "reviewer",
     // 第一道走本地（唯一 slot），第二道强制云端 —— 两路本地会被服务端串行，纯负收益
     model: index === 0 ? LOCAL : CLOUD,
+    timeoutMs: CH,
     outputSchema: CONTRACT,
     task: [
       "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint,
       "你是独立评审，**只读**：不得修改项目文件，不得派 subagent，不得自行送打打印机。",
       "评审对象（先完整读它，再按其中的证据入口去读源码/产物）：" + target,
+      "若这个文件不存在或为空（上游段没落盘）：直接 verdict=block，blockers 写「评审对象缺失：" + target + "」，不要凭想象评审。",
       "你的角度是 **" + angle + "**，只管这个角度，别越界复述其他问题。",
       ANGLE_BRIEF[angle] || "自行从评审对象里找出该角度最要紧的三条契约，逐条给证据。",
       "verdict=block 只用于：具体失败、契约不符、可复现回归、或造假（放宽断言蒙过验收）。",

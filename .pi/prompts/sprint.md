@@ -6,6 +6,7 @@ description: 无人值守跑完一个 sprint（整段工作流 + 宿主自决 + 
 
 ## 前置自检（不满足就先补，别启动）
 
+0. `tools/wfcheck.sh` 退出码 0（工作流脚本可解析；§9.s）
 1. brief 存在且七节齐全（`docs/briefs/TEMPLATE.md`），**第 7 节预授权已填**（纸张数、可跑命令、可装的包）
 2. `tools/verify.sh <sprint>` 契约可用，或它本身就是本 sprint 交付物
 3. 工作树干净（`git status -sb`）
@@ -15,7 +16,7 @@ description: 无人值守跑完一个 sprint（整段工作流 + 宿主自决 + 
 
 ```
 subagent({workflow:"./workflows/sprint.js",
-          args:{sprint:"<s>", brief:"<b>", round:0},
+          args:{sprint:"<s>", brief:"<b>"},
           async:true, options:{timeoutMs:2700000}})
 ```
 
@@ -51,6 +52,6 @@ subagent({workflow:"./workflows/sprint.js",
 1. 按 retro 的 `doc_updates` / `disproved_assumptions` 回填 `docs/requirements.md`、
    `docs/implementation-plan.md`（**含被否证的假设**）
 2. 更新 `docs/backlog.md` 状态；核对 `docs/paper-budget.md`
-3. 一次提交并推送：`git commit -m "S<n>: <结论>"` → `git push origin main`
+3. 一次提交并推送：`git commit -F - <<'MSG'`（§9.w：不用 `-m`）→ `git push origin main`
    （不许 `--force`）
 4. 进入下一个 sprint，条件允许就接着跑；跑不动（缺 SDK/超预算）才停，并留下"卡在哪、下一步需要什么"的一段话

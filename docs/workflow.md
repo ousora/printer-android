@@ -235,6 +235,20 @@ Gate 绿有三种假绿来源，逐个封：
 - 环境自举**不得依赖 `pacman` 可用**：本机 CachyOS 仓库签名已坏（见 decisions 2026-12-03），
   装工具链优先走免 sudo/免仓库的 tarball 路线。
 
+### 9.s 脚本不解析 = 静默通过（2026-12-06）
+
+`sprint.js` 的 `COMMON` 数组少一个逗号（`2080bc0` 追加 structured_output envelope 那条时漏的），
+整个默认入口**不可解析**；而 §9 里那句"三个脚本均已通过 validate"从此没人复跑过 ——
+`/sprint` 的默认路径从 2026-12-03 23:26 起就是死的，全靠 `stage.js` 逐段跑兜着
+（`tmp/reports/` 里只有 `stage.js` 才会产出的 `fix.<round>.md`），所以没人发现。
+
+这与 §9.t（判据蒸发）同族：**门禁只对能被解析的东西求值**。三条规矩：
+
+1. 改完任何 `workflows/*.js` 立刻 `tools/wfcheck.sh`。脚本体允许顶层 `await` / 顶层 `return`，
+   裸 `node --check` 会误报（`await is only valid…` / `Illegal return statement`），必须包一层 async IIFE。
+2. `/sprint` 前置自检包含它，不通过不启动。
+3. 文档里写"已通过 X"必须同时给**能重跑的命令**，否则那句话会自己过期。
+
 ## 9. 文件清单（这套工作流的组成）
 
 | 文件 | 作用 | 谁写 |
@@ -244,7 +258,7 @@ Gate 绿有三种假绿来源，逐个封：
 | `docs/briefs/TEMPLATE.md` | brief 七节契约 | 主会话（每 sprint 开前填） |
 | `docs/briefs/S<n>.md` | 单个 sprint 的契约 | 主会话 |
 | `docs/paper-budget.md` | 试纸台账 | 授权打印的人追加 |
-| `workflows/sprint.js` | 六段串行循环（整段跑，已 validate） | 静态产物 |
+| `workflows/sprint.js` | 六段串行循环（整段跑；`tools/wfcheck.sh` 静态门禁） | 静态产物 |
 | `workflows/stage.js` | 逐段跑（续跑/高风险段），一段一 child，带 `next` | 静态产物 |
 | `workflows/fanout.js` | 受限并行（1 本地 + 1 云端，≤2 道） | 静态产物 |
 | `.pi/prompts/sprint.md` | `/sprint` 入口 | 静态产物 |
@@ -252,10 +266,13 @@ Gate 绿有三种假绿来源，逐个封：
 | `.pi/settings.json` | `reserveTokens` 兜底阈值压缩（C9-B） | 静态产物 |
 | `docs/decisions.md` | 宿主自决台账（C9b / §11 授权表） | 宿主每拍一次板加一行 |
 | `tools/verify.sh` | **机械验收契约**（S1 交付） | worker |
+| `tools/wfcheck.sh` | **工作流脚本静态门禁**（§9.s：包 async IIFE 后 `node --check`） | 静态产物 |
 | `tests/golden/*.json` | 12 个基准用例（S1 交付） | worker 生成 |
 
-**当前状态**：三个脚本均通过 `subagent({action:"validate"})`；已 `git init` + 首提交 + 推送 Gitea；
-**尚未执行任何 sprint**。剩余前置只有一项：装 JDK21+Gradle（属 §11 授权表 B 级，宿主可在 S1 里自己装；未装时 gradle 检查记 `skipped`）。
+**当前状态**（本条修订于 2026-12-06）：工作流脚本的可解析性由 `tools/wfcheck.sh` 判定，
+**退出码 0 才算过**；`subagent({action:"validate"})` 仍是权威检查，但必须真的跑一次。
+已跑过 S1-P0、S2-P0/S2-P0b（证据在 `tmp/reports/`），`tools/verify.sh S2-P0` 现约 13 s、rc=0。
+JDK21+Gradle 仍未装 → gradle 判据长期 `skipped`，属 §9.y 的"跳过当通过"禁区，补环境后必须重跑。
 
 ---
 
@@ -340,7 +357,7 @@ token plan 上下文 **256k**，逼近上限时 provider 容易 **429**（不是
 S1-P0 verify r2：scout 跑到第 44 分钟、360 轮，父 workflow `timeoutMs:1800000` 先到期，
 **把子进程连坐停掉**，报告未落盘，只剩 80 字节输出桩。三条硬规矩：
 
-1. **父级 deadline 是子级上限**（`docs/workflows.md:186`）。`runs.run` 必须显式带
+1. **父级 deadline 是子级上限**（见本节）。`runs.run` 必须显式带
    `timeoutMs`，且启动 workflow 时父级要给「子级 + 余量」，不能拿父级当唯一闸门。
 2. **报告边做边写**：先创建目标文件，每完成一项覆盖重写一次。一次性写 = 超时全丢。
 3. **被停止的 run 不可 resume**（`tool-reference/resume`：stopped runs remain

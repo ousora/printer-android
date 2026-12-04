@@ -7,7 +7,8 @@
 //   subagent({ workflow: "./workflows/sprint.js",
 //              args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md" },
 //              async: true,
-//              options: { timeoutMs: 2700000, toolBudget: { soft: 80, hard: 160 } } })
+//              options: { timeoutMs: 2700000 } })
+// 不给写者设 toolBudget 硬上限（docs/workflow.md §4.1：预算卡的是读/搜工具，不是写工具）。
 //
 // 硬约束（用户策略）：一次一个 subagent（全程串行 await）；模型固定本地 llama.cpp；
 // 需要并行请改用 workflows/fanout.js（1 本地 + 1 云端），本脚本内不得出现 runs.all。
@@ -17,11 +18,14 @@ const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
 // subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
 const REPO = args.repo || "/home/colin/workspace/printer-android";
 // 子级超时：留 5 分钟余量给收尾落盘；下限 10 分钟。父级启动时须给 CH + 余量，
-// 否则父级 timeoutMs 会把子级期限压到剩余时间内（docs/workflows.md:186）。
+// 否则父级 timeoutMs 会把子级期限压到剩余时间内（workflow.md §9.z 规则 1）。
 const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
 
 const sprint = args.sprint;
 const brief = args.brief;
+if (!sprint || !brief) {
+  return { state: "rejected", reason: "args 缺 sprint 或 brief：请传 { sprint, brief }，否则 verifyCmd/报告路径会变成 tools/verify.sh undefined" };
+}
 const maxFixRounds = args.maxFixRounds || 2;
 const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
 // 不再传 cwd：runs.run 拒绝 undefined，child 一律继承本工作流的 cwd
@@ -88,9 +92,30 @@ const COMMON = [
   "本步骤属于 sprint：" + sprint + "，brief：" + brief,
   "纸张：只用 brief 第 7 节预授权的额度（见 docs/paper-budget.md）；额度内直接打并记台账，超额度就跳过真打改用渲图核验并在报告里写明，不要中途请示。",
   "约束：不得派 subagent，不得提议工作流；只做分给你的这一步。",
-  '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次、白烧一轮）。'
-  "需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。"
+  '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次、白烧一轮）。',
+  "需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。",
+  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文真实上限 256k（自动压缩见 workflow.md §10）。"
 ].join("\n");
+
+// 与 stage.js 同步的三条机制（每一条都对应一次事故，别在整段模式里少掉）：
+// ① 边做边写：父级超时会把子进程连坐停掉，只有已落盘的部分能存活（§9.z）；
+// ② args.notes：上一段之后宿主新裁的事必须能注入，否则 child 只看到旧报告；
+// ③ 显式子级 timeoutMs：父级 deadline 不能是唯一闸门（§9.z 规则 1）。
+const RESILIENT = "\n\n【边做边写（硬性）】上面指定的报告绝对路径**先创建、每完成一项就覆盖重写一次**，" +
+  "不要留到最后一次性写。父级 workflow 超时会把子进程一起停掉（workflow.md §9.z），" +
+  "只有已经落盘的部分能在超时后存活。若你时间不够：**先写已完成部分的报告，再结束**，" +
+  "并在报告里标明哪些项未做完。";
+
+const NOTES = args.notes
+  ? "\n【主会话补充裁定 —— 优先级高于你自己的判断，不要再请示】\n" + String(args.notes)
+  : "";
+const BRIEFING = COMMON + NOTES + RESILIENT;
+
+function mergeFiles(base, extra) {
+  const out = (base || []).slice();
+  (extra || []).forEach(function (f) { if (out.indexOf(f) < 0) { out.push(f); } });
+  return out;
+}
 
 // ── 1. clarify ───────────────────────────────────────────────
 emit("1/6 clarify：检查 DoR 并产出执行清单");
@@ -100,9 +125,10 @@ const recon = await runs.run(sprint + ".recon", {
   model: LOCAL,
   output: report("recon"),
   outputMode: "file-only",
+  timeoutMs: CH,
   outputSchema: RECON_SCHEMA,
   task: [
-    COMMON,
+    BRIEFING,
     "任务：只做侦察与就绪检查，不要实现任何东西。",
     "1) 读 brief 全文，以及它引用的 docs/requirements.md / docs/implementation-plan.md 相关小节。",
     "2) 按 docs/workflow.md 第 2 节的 Definition of Ready 逐条核对，不满足的写进 blockers（要具体：缺哪一节、哪条命令不存在、哪个假设未回填）。",
@@ -132,9 +158,10 @@ const impl = await runs.run(sprint + ".impl", {
   model: LOCAL,
   output: report("impl"),
   outputMode: "file-only",
+  timeoutMs: CH,
   outputSchema: IMPL_SCHEMA,
   task: [
-    COMMON,
+    BRIEFING,
     "你是本 sprint 的唯一写者（single writer）。只碰 brief 里 owned files 声明的文件；其余只读。",
     "侦察结论（含执行清单）在这个文件里，先完整读它：",
     String(recon.outputReference || report("recon")),
@@ -167,6 +194,9 @@ let lastFix = null;
 let v = {};
 let r = {};
 const history = [];
+// 改动文件集跨 fix 轮累加：fix 轮会把 impl 没碰过的文件也改了，
+// 只拿 implOut.files_changed 会让 round>0 的 review 评一个缩水的范围。
+let touched = (implOut.files_changed || []).slice();
 
 while (round <= maxFixRounds) {
   emit("3/6 verify：机械验收 " + verifyCmd + "（round " + round + "）");
@@ -175,8 +205,9 @@ while (round <= maxFixRounds) {
     agent: "scout",
     model: LOCAL,
     gate: { command: verifyCmd, output: "json" },
+    timeoutMs: CH,
     task: [
-      COMMON,
+      BRIEFING,
       "这一步的结论由 gate 命令 " + verifyCmd + " 的 JSON 输出决定，你不要替它下结论。",
       "你只需：确认该命令存在且可执行；若不存在，如实说明（不要伪造 passed）。",
       "不要修改任何项目文件。"
@@ -197,9 +228,12 @@ while (round <= maxFixRounds) {
       label: "修复失败的验收项",
       agent: "worker",
       model: LOCAL,
+      output: report("fix-verify." + round),
+      outputMode: "file-only",
+      timeoutMs: CH,
       outputSchema: IMPL_SCHEMA,
       task: [
-        COMMON,
+        BRIEFING,
         "机械验收 " + verifyCmd + " 未通过。原始输出：",
         JSON.stringify(v).slice(0, 6000),
         "要求：读失败日志，指出是哪个断言/契约失败，最小改动修好它，然后重跑 " + verifyCmd + " 直到通过。",
@@ -209,6 +243,7 @@ while (round <= maxFixRounds) {
       ].join("\n\n")
     });
     history.push({ round: round, fix: "verify", status: (lastFix.structuredOutput || {}).status });
+    touched = mergeFiles(touched, (lastFix.structuredOutput || {}).files_changed);
     round = round + 1;
     continue;
   }
@@ -220,13 +255,15 @@ while (round <= maxFixRounds) {
     model: LOCAL,
     output: report("review." + round),
     outputMode: "file-only",
+    timeoutMs: CH,
     outputSchema: REVIEW_SCHEMA,
     task: [
-      COMMON,
+      BRIEFING,
       "你是独立评审，只读，不许改项目文件（写评审报告文件可以）。",
       "评审对象：本 sprint 的改动。证据入口：",
       "- 实施报告：" + String(impl.outputReference || report("impl")),
-      "- 改动文件：" + JSON.stringify(implOut.files_changed || []),
+      "- 改动文件：" + JSON.stringify(touched),
+      "- 用 git diff 核验工作树当前状态：报告里的自述不能当证据（尤其 fix 轮之后）。",
       "- 机械验收输出：" + JSON.stringify(v).slice(0, 3000),
       "评审重点（按 docs/implementation-plan.md §2.2 的 7 条不变式逐条查）：",
       "1) 不变式有没有被违反（尤其 I2 ctm 原点偏移、I3 缩放封顶、I5 /Rotate、I7 4/6 页版自动切横向）；",
@@ -258,9 +295,12 @@ while (round <= maxFixRounds) {
     label: "只修 blocker",
     agent: "worker",
     model: LOCAL,
+    output: report("fix." + round),
+    outputMode: "file-only",
+    timeoutMs: CH,
     outputSchema: IMPL_SCHEMA,
     task: [
-      COMMON,
+      BRIEFING,
       "独立评审判定 block。blocker 清单：",
       JSON.stringify(r.blockers || []).slice(0, 6000),
       "完整评审报告：" + String(lastReview.outputReference || report("review." + round)),
@@ -269,6 +309,7 @@ while (round <= maxFixRounds) {
       "改完重跑 " + verifyCmd + "。"
     ].join("\n\n")
   });
+  touched = mergeFiles(touched, (lastFix.structuredOutput || {}).files_changed);
   round = round + 1;
 }
 
@@ -280,11 +321,12 @@ const retro = await runs.run(sprint + ".retro", {
   model: LOCAL,
   output: report("retro"),
   outputMode: "file-only",
+  timeoutMs: CH,
   outputSchema: RETRO_SCHEMA,
   task: [
-    COMMON,
+    BRIEFING,
     "本 sprint 的关键事实：",
-    "- 实施改动：" + JSON.stringify(implOut.files_changed || []),
+    "- 实施改动：" + JSON.stringify(touched),
     "- 验收：" + JSON.stringify(v).slice(0, 2000),
     "- 评审结论：" + JSON.stringify(r).slice(0, 2000),
     "- 循环历史：" + JSON.stringify(history),

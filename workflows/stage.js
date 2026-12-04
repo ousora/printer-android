@@ -16,16 +16,24 @@ const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
 // subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
 const REPO = args.repo || "/home/colin/workspace/printer-android";
 // 子级超时：留 5 分钟余量给收尾落盘；下限 10 分钟。父级启动时须给 CH + 余量，
-// 否则父级 timeoutMs 会把子级期限压到剩余时间内（docs/workflows.md:186）。
+// 否则父级 timeoutMs 会把子级期限压到剩余时间内（workflow.md §9.z 规则 1）。
 const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
 
 const sprint = args.sprint;
 const brief = args.brief;
 const stage = args.stage || "recon";
 const round = args.round === undefined ? 0 : args.round;
+if (!sprint || !brief) {
+  return { state: "rejected", reason: "args 缺 sprint 或 brief：请传 { sprint, brief, stage }，否则 verifyCmd/报告路径会变成 tools/verify.sh undefined" };
+}
 const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
 const rep = function (name) {
   return REPO + "/tmp/reports/" + sprint + "." + name + ".md";
+};
+// impl 段的报告名必须随 round 走：round>0 的 impl 实为修复轮，若恒定写 impl.md，
+// review/retro 就会读回上一轮的旧报告（2026-12-04 前的实际行为）。
+const implRep = function (r) {
+  return rep(r ? "impl.r" + r : "impl");
 };
 
 const COMMON = [
@@ -42,7 +50,7 @@ const COMMON = [
 // 韧性（2026-12-04 教训）：父 workflow 超时会连坐停掉子进程，44 分钟的复核成果只剩一个桩。
 // 所以报告必须边做边写，且先落盘再收尾。
 const RESILIENT = "\n\n【边做边写（硬性）】上面指定的报告绝对路径**先创建、每完成一项就覆盖重写一次**，" +
-  "不要留到最后一次性写。父级 workflow 超时会把子进程一起停掉（docs/workflows.md:186），" +
+  "不要留到最后一次性写。父级 workflow 超时会把子进程一起停掉（workflow.md §9.z 规则 1），" +
   "只有已经落盘的部分能在超时后存活。若你时间不够：**先写已完成部分的报告，再结束**，" +
   "并在报告里标明哪些复核项未做完。";
 
@@ -110,7 +118,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("recon"),
     outputMode: "file-only",
-    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（workflow.md §9.z 规则 1）→ 启动时父级给子级 + 余量
     outputSchema: RECON,
     task: [
       BRIEFING,
@@ -126,9 +134,9 @@ if (stage === "recon") {
     label: "实施 sprint 增量（唯一写者）",
     agent: "worker",
     model: LOCAL,
-    output: rep(round ? "impl.r" + round : "impl"),
+    output: implRep(round),
     outputMode: "file-only",
-    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（workflow.md §9.z 规则 1）→ 启动时父级给子级 + 余量
     outputSchema: IMPL,
     task: [
       BRIEFING,
@@ -163,12 +171,12 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("review." + round),
     outputMode: "file-only",
-    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（workflow.md §9.z 规则 1）→ 启动时父级给子级 + 余量
     outputSchema: REVIEW,
     task: [
       BRIEFING,
       "你是独立评审，只读，fresh 上下文。",
-      "评审对象：brief 第 4 节 owned files 的改动；实施报告 " + rep("impl") + "；用 git diff 看实际改动。",
+      "评审对象：brief 第 4 节 owned files 的改动；实施报告 " + implRep(round) + "；用 git diff 看实际改动。",
       "重点：7 条不变式有无违反；断言是否被放宽/造假（对比期望值改动）；有无超出 brief 的添加；",
       "边界（末版不满、混合尺寸、/Rotate、加密、0 页、超大页）。",
       "每条 finding 必须带源码位置或命令证据；没证据的怀疑写进 out_of_scope。",
@@ -182,7 +190,7 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("fix." + round),
     outputMode: "file-only",
-    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（workflow.md §9.z 规则 1）→ 启动时父级给子级 + 余量
     outputSchema: IMPL,
     task: [
       BRIEFING,
@@ -200,12 +208,12 @@ if (stage === "recon") {
     model: LOCAL,
     output: rep("retro"),
     outputMode: "file-only",
-    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（docs/workflows.md:186）→ 启动时父级给子级 + 余量
+    timeoutMs: CH,   // 父 workflow 的 timeoutMs 会把子级压到剩余时间内（workflow.md §9.z 规则 1）→ 启动时父级给子级 + 余量
     outputSchema: RETRO,
     task: [
       BRIEFING,
       "只读项目文件，产出**待回填清单**（不要自己改 docs/）。",
-      "依据文件：" + rep("impl") + "、" + rep("review." + round) + "、" + rep("recon"),
+      "依据文件：" + implRep(round) + "、" + rep("review." + round) + "、" + rep("recon"),
       "1) doc_updates：该写进 requirements.md / implementation-plan.md 的具体条目（哪一节、结论是什么）。",
       "2) disproved_assumptions：本轮被实测或实做否证的假设——这类必须记，否则下轮重猜。",
       "3) next_adjustments：对下一 sprint 的范围/顺序/风险调整，并核对 DoD 六条逐条给证据。",

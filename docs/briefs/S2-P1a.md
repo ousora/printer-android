@@ -40,7 +40,7 @@
   `ink == null` 或越界/退化 → 返回 `null`（调用方退回 MediaBox 并发 `trim-inactive`）。
 - **A-6 `checkPrinterMax(wPt,hPt)`**：`min(w,h) ≤ 216·MM && max(w,h) ≤ 355.6·MM`（方向无关，§0.1）。
 - **A-7 `Plan.equivalentFontSize(bodyPt = 24.0)`** = `bodyPt × min(所有 placement 的 scale)`；空版按 `1.0`。
-- **A-8 harness 归位**：`GoldenRunner.kt` + `Json.kt` 移到 `core/src/test/kotlin/com/networkprint/core/`；
+- **A-8 harness 归位**：`GoldenRunner.kt` + `Json.kt` 移到 `core/src/test/kotlin/com/networkprint/core/`（实测 harness 709 行；review 文字里的“568 行”是旧数）；
   `runGoldenRunner` 改用 `sourceSets["test"].runtimeClasspath`；`solveSheet / solveSheetForOneToOneGolden / planGroups /
   cellsFor / physicalSlot / gridPositions / cellBox / r6` 全部降 `internal`。`core_purity` 的 root 保持 `core/src/main/kotlin`。
 - **A-9 `tools/verify.sh` 新增 `S2-P1a` 分支**（见 §6）。
@@ -61,7 +61,7 @@
 - `core/src/test/kotlin/com/networkprint/core/GoldenRunner.kt`（从 main 移入，`Json.kt` 一并移入）
 - `core/src/test/kotlin/com/networkprint/core/LayoutEngineInvariantTest.kt`（换型后必要的机械修改，不许删断言）
 - `core/build.gradle.kts`
-- `tools/verify.sh`（**只许追加 S2-P1a 分支**；S2-P0 分支保持逐字不变）
+- `tools/verify.sh`（**只许追加 S2-P1a 分支**；S2-P0 分支保持逐字不变）。例外（宿主 2026-12-06 裁定）：顶部 `usage()` 的“当前支持 S1-P0”已过时，可以在 fix 轮一并改对（只改帮助文案，不改任何判据）；
 - `tmp/**`
 
 ## 5. 证据锚点
@@ -83,17 +83,17 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 | 2 | `api_failure_codes` | 四个可达性：`Paper.Named("a3")` → `unknown-paper`；`pages=[]` → `no-layout`；`marginMm=200` → `no-layout`；1:1 + `THROW` + A4 页放 4 页版 → `one-to-one-does-not-fit` |
 | 3 | `one_to_one_policy_split` | 同一输入（1 页 595.276×841.89，a4/up=4/oneToOne）：`WARN` → `warnings.size == 1` 且 `max(scale) == 1.0`、`min(scale) == 1.0`；`THROW` → 抛 `one-to-one-does-not-fit` 且无 Plan |
 | 4 | `input_validation` | 四格全部 `IllegalArgumentException`：`widthPt=0` / `rotate=45` / `up=0` / `marginMm=-1` |
-| 5 | `resolve_source_rect_literals` | 5 个合成输入，期望见下表 §6.1（档 1e-9） |
+| 5 | `resolve_source_rect_literals` | 6 个合成输入，期望见下表 §6.1（档 1e-9） |
 | 6 | `printer_max_literals` | 5 格，期望见 §6.2 |
 | 7 | `equivalent_font_size_literals` | 3 格，期望见 §6.3（档 1e-12） |
 | 8 | `custom_paper_literals` | `Paper.Custom(100,150)` + 1 页 100×100mm、a4? 不，纸=该自定义、up=1、margin 4mm、gutter 0：sheet 尺寸与 scale 见 §6.4（档 1e-9） |
-| 9 | `gate_source_set` | `git ls-files core/src/main` 的 `.kt` 集合**恰好** = `LayoutModel.kt`, `LayoutEngine.kt`；main 里没有 `fun main(`；`GoldenRunner.kt` 与 `Json.kt` 在 `core/src/test/kotlin/` |
+| 9 | `gate_source_set` | `git ls-files core/src/main` 的 `.kt` 集合**恰好** = `LayoutModel.kt`, `LayoutEngine.kt`；main 里没有 `fun main(`；`GoldenRunner.kt` 与 `Json.kt` 在 `core/src/test/kotlin/`。**已认可收紧**：实现同时看工作树孴 `git ls-files`（§9.x 的 `cp` 注入副本未跟踪，只看 ls-files 会漏）|
 | 10 | `internal_decl_check` | 文本声明检查：`LayoutEngine.kt`/`LayoutModel.kt` 里 `solveSheet`/`solveSheetForOneToOneGolden`/`planGroups`/`cellsFor`/`physicalSlot`/`gridPositions`/`cellBox`/`r6` 都带 `internal` 修饰，`plan(`/`layoutOptions(`/`paperSizes(`/`placeMatrix(`/`transformedBBox(` 不带。**detail 必须写明这只是声明检查**；编译级证明在 S2-P1b（`:cli` 真调用时） |
 | — | `gate_contract` | 10 条名字集合相等、无重名、detail 均 ≥8 字 |
 
 ### 6.1 `resolve_source_rect_literals`（`MM = 72.0/25.4`，期望值按原型公式手算）
 
-| id | media `(x,y,w,h)` | ink | inset | 期望 |
+| id | media `(x,y,w,h)` | ink `(x0,y0,x1,y1)`（`gs_bboxes` 的四元组，不是 xywh） | inset | 期望 |
 |---|---|---|---|---|
 | R1 | `(0,0,595.276,841.89)` | `(10,20,110,120)` | 1mm | rect = `(7.165354330708661, 17.16535433070866, 105.66929133858268, 105.66929133858268)`（= `bx0−inset`, `by0−inset`, `(bx1−bx0)+2·inset`） |
 | R2 | 同上 | `null` | 1mm | = media 本身 `(0,0,595.276,841.89)` |
@@ -126,7 +126,10 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 `Paper.Custom(100.0, 150.0)` → sheet = `(283.46456692913387, 425.19685039370086)` pt（`100·MM`, `150·MM`）；
 源页 `100mm × 100mm` = `(283.46456692913387, 283.46456692913387)` pt，up=1，margin 4mm，gutter 0：
 `cell = 283.46456692913387 − 2·4·MM = 260.78740157480317`，`scale = min(cellW/ew, cellH/eh)` 对 ew=eh=283.46… → `0.9199999999999999`。
-另外 `LayoutSpec(paper = Paper.Custom(0.0, 150.0))` → `IllegalArgumentException`（同判据内附加一格）。
+另外 6. `LayoutSpec(paper = Paper.Custom(0.0, 150.0))` → `IllegalArgumentException`（同判据内附加一格）。
+
+> 实施更正（2026-12-06，impl 实测，宿主认可）：brief 此格写的 `260.78740157480317` 是十进制手算末位差 `5.7e-14`（< 1e-9 档，不影响判定）。
+> verify 侧要写**表达式** `100*MM − 2*4*MM`，不准抄袭本行小数（§9.y：期望值不能从产物里抄）。实测值 `260.78740157480314`。
 
 ## 7. 宿主裁定（已定，不要重新发明）
 

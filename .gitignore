@@ -24,3 +24,4 @@ captures/
 .pi/subagents/
 __pycache__/
 *.pyc
+.kotlin/

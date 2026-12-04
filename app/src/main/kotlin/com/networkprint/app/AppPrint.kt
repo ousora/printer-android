@@ -195,11 +195,11 @@ object AppPrint {
     private val stampFormat = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
 
     /**
-     * job 名的形状（判据 4 靠它从 `dumpsys print` 里认出本次 job）：`S3P2b-<输入名>-<时间戳>`
-     * = brief §6 #4 要的「名称含时间戳/输入名」。判据 3 那条腿不造 job（宿主裁定 D7/§2 更正），所以名字里
-     * 再也不会出现 `S3P2b-onwrite-`（今晚台账里那两条是旧写法留下的）。
+     * job 名的形状（判据 4 靠它从 `dumpsys print` 里认出本次 job）：`NetworkPrint-<输入名>-<时间戳>`
+     * = brief §6 #4 要的「名称含时间戳/输入名」。前几轮的名字带 `S3P2b-` 前缀，那是 sprint 名；用户在打印队列里
+     * 看到的是产品名，所以从这一轮起不再带 sprint 标签（历史台账/tsv 里的旧 label 是过去真打的事实，不改）。
      */
-    fun jobName(source: File): String = "S3P2b-${source.nameWithoutExtension}-${stampFormat.format(Date())}"
+    fun jobName(source: File): String = "NetworkPrint-${source.nameWithoutExtension}-${stampFormat.format(Date())}"
 
     /**
      * 判据 3：直接调 [ByteCopyPrintAdapter.onWrite]，目标 = 自己开的 [target]，callback = `null`（见类注释）。

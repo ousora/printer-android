@@ -322,7 +322,7 @@ fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {
 两条以后会反复踩到的事实：① **`plan.json` 的字节被 S2-P1c 判据 `paper_log` 的 sha256 绑死** ⇒ 往那份诊断输出里加顶层键会把三条真打记录全部打成红（「解析后的参数」因此走 `--resolved-json`，另开一份文件）；② `*/samples.tsv` 每轮 gate 都被重写（只记「本轮」），真正绑死历史真打的是 `*/print-jobs.tsv`。
 本段**没做**（两条债已进 `docs/backlog.md`）：`:app` 的多选图片 + 「发票」模板按钮（与裁定 D3-A 的裁边限制冲突）；PNG 的「解码 → `/FlateDecode` 重编码」（`:pdfbox` 的 main 禁图像解码库，`pdfbox_module` 在守）。
 
-### P4 IPP 直连（v0.2）—— 约 10–16 h
+### P4 IPP 直连（v0.2）—— 约 10–16 h（**已作废，见下**）
 
 | 交付物 | 验收 |
 |---|---|
@@ -332,6 +332,10 @@ fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {
 | **提交后立即轮询** job 状态并当场落盘（历史回收快） | 能看到 processing→completed；事后查不到也不影响 UI |
 | 本地任务历史（JSON）+ "纸出来了吗？"确认（FR-507） | 永不宣称"已打印成功" |
 | 通道切换开关：系统打印 ⇄ IPP 直连 | 同一份拼版 PDF 两条通道都能走 |
+
+**S5-P4 已交付（2026-12-06）**：D1–D5（自写 IPP/jmDNS）**作废** —— 系统打印服务本来就 IPP 直连 203.0.113.100，CUPS 不在路径，EXP-4 不必再做。
+实际交付 = 手机端多选 PDF+照片（JPG `/DCTDecode` 原字节、PNG/WebP `/FlateDecode` 无损）+「发票」模板（up4/a4/across/trim=true、显式参数优先）+ 照片 dpi 提示（<200 dpi 只提示不阻断）+ 设备侧裁白边（200dpi 墨迹盒 + 2pt 安全带 + 退化退回整页）。
+数字：`minScale 0.7158/0.7158/0.7224`（trim 后 3 版 A4 横、逐版 4 格）、混排 parity 431 字段 0 差异、`verify.sh S5-P4` 9/9 发射全绿、纸 3 张（交付样张，用户目视「打印出来了，正常」）。
 
 ### P5 打磨（按需，无排期）
 

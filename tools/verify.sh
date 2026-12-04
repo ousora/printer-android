@@ -259,9 +259,23 @@ try:
     d = json.load(open(path, encoding="utf-8"))
 except Exception as e:
     print("false\nrunner JSON 读不了：%s" % e); raise SystemExit
-TOL = {k: v for k, v in d.get("tolerances", {}).items()}
-TIER_NAME = {"sheetPt": "sheet1e-9", "scale": "scale1e-6", "ctmABCD": "ctmABCD1e-6",
-             "ctmEF": "ctmEF1e-4", "cell": "cell1e-5", "rectSrc": "rectSrc5e-6"}
+# review B2（§9.y）：容差档**必须**是门禁侧的字面量契约（= brief §6.2 = layout-spec §2.1）。
+# 修前写法是 `TOL = d["tolerances"]` —— 值来自被审 runner 自己的输出，等于让被测程序给自己定及格线：
+# 把 GoldenRunner 的 CTM_EF 从 1e-4 改成 1e-1，门禁会跟着一起放宽，而 detail 里的名字还写着 ctmEF1e-4。
+EXPECTED_TOL = {"sheetPt": 1e-9, "scale": 1e-6, "ctmABCD": 1e-6,
+                "ctmEF": 1e-4, "cell": 1e-5, "rectSrc": 5e-6}
+TOL = EXPECTED_TOL
+
+
+def _tex(v):
+    s = "%g" % v
+    return s.replace("e-0", "e-").replace("e+0", "e")
+
+
+# 档位名由契约表派生，不再手抄数值：值一改名字自动跟着改，detail 不会说谎。
+TIER_NAME = {k: pre + _tex(v) for (k, pre), v in zip(
+    [("sheetPt", "sheet"), ("scale", "scale"), ("ctmABCD", "ctmABCD"),
+     ("ctmEF", "ctmEF"), ("cell", "cell"), ("rectSrc", "rectSrc")], EXPECTED_TOL.values())}
 problems = []
 if d.get("cases") != 12:
     problems.append("cases=%s（要求 12）" % d.get("cases"))
@@ -289,6 +303,8 @@ for c in details:
     segs, binding, binding_ratio = [], None, -1.0
     for tier, info in sorted((c.get("maxDevExact") or {}).items()):
         dev, tol = dev_of(info, tier, tag, "devExact"), TOL.get(tier)
+        if tol is None:
+            problems.append("%s 容差档 %s 不在门禁契约表里（§2.1 六档之外）→ 该档不会被比较，记红" % (tag, tier))
         if dev is None:
             continue
         if tol and dev > tol:
@@ -715,10 +731,30 @@ except Exception as e:
     print(json.dumps({"name": name, "ok": False,
                       "detail": f"读不到 {runner_json}（{e}）→ 无法审计 runner 的键集合，记红"}, ensure_ascii=False))
     raise SystemExit
+# 容差表同样是 runner 的产出契约（GoldenRunner 显式 emit 它）。六档期望值是本脚本的字面量。
+EXPECTED_TOLERANCES = {"sheetPt": 1e-9, "scale": 1e-6, "ctmABCD": 1e-6,
+                       "ctmEF": 1e-4, "cell": 1e-5, "rectSrc": 5e-6}
+got_tol = d.get("tolerances")
+tol_bad = []
+if not isinstance(got_tol, dict):
+    tol_bad.append("上游没产出 tolerances 对象（实到 %s）" % type(got_tol).__name__)
+else:
+    for k, want in EXPECTED_TOLERANCES.items():
+        v = got_tol.get(k)
+        if v is None:
+            tol_bad.append("缺容差档 %s（契约值 %s）" % (k, "%g" % want))
+        elif not isinstance(v, (int, float)) or abs(float(v) - want) > 0:
+            tol_bad.append("%s=%s != 门禁契约 %s" % (k, v, "%g" % want))
+    tol_bad += ["多出容差档 %s（不在 §2.1 六档表里 -> 下游会静默不比较）" % k
+                for k in sorted(set(got_tol) - set(EXPECTED_TOLERANCES))]
+tol_note = (" ".join("%s=%s" % (k, got_tol[k]) for k in EXPECTED_TOLERANCES)
+            if isinstance(got_tol, dict) and not tol_bad else "（见红项）")
+
 BE = d.get("behaviourExpectations")
 if not isinstance(BE, dict):
     print(json.dumps({"name": name, "ok": False,
-                      "detail": f"上游没产出该键：runner JSON 里没有 behaviourExpectations 对象（审计不了 {len(EXPECTED_BE_KEYS)} 个行为子块）"},
+                      "detail": f"上游没产出该键：runner JSON 里没有 behaviourExpectations 对象（审计不了 {len(EXPECTED_BE_KEYS)} 个行为子块）"
+                                + ("；容差表另红：" + " / ".join(tol_bad) if tol_bad else "")},
                      ensure_ascii=False))
     raise SystemExit
 have = sorted(BE)
@@ -735,17 +771,23 @@ def shape(v):
 
 
 empty = sorted(k for k in EXPECTED_BE_KEYS if k in BE and not (isinstance(BE[k], (list, dict)) and BE[k]))
-if missing or empty:
+if missing or empty or tol_bad:
     print(json.dumps({"name": name, "ok": False,
                       "detail": "红：缺键 " + (str(missing) if missing else "无") +
                                 "；空/不是对象或数组的键 " + (str(empty) if empty else "无") +
-                                f"（实到键 {have}）——判据名齐但上游少键，就是 BL-12 那条失效通道"}, ensure_ascii=False))
+                                ("；容差表偏离契约：" + " / ".join(tol_bad) if tol_bad else "") +
+                                f"（实到键 {have}）" +
+                                ("——判据名齐但上游少键，就是 BL-12 那条失效通道" if (missing or empty)
+                                 else "——键齐、无空值，但容差表偏离 §2.1 的门禁契约：放宽及格线必须走 decisions，不许改代码顺带改"),
+                                }, ensure_ascii=False))
 else:
     print(json.dumps({"name": name, "ok": True,
                       "detail": f"behaviourExpectations 的键集合 ⊇ 期望的 {len(EXPECTED_BE_KEYS)} 个（实到 {len(have)} 个："
                                 + " ".join(f"{k}={shape(BE[k])}" for k in EXPECTED_BE_KEYS)
                                 + f"）；额外键 {extra or '无'}（不红，但写出来）——期望键清单是本脚本里的字面量，"
-                                  "所以删 runner 任一键都会被这里点名，而不是靠下游判据自觉"}, ensure_ascii=False))
+                                  "所以删 runner 任一键都会被这里点名，而不是靠下游判据自觉；"
+                                  f"容差表 {len(EXPECTED_TOLERANCES)} 档逐值等于门禁契约（{tol_note}）"
+                                  "→ 门禁不用被测产物自己报的阈值"}, ensure_ascii=False))
 PY
   guard_segment $? "runner_keys_audit" "S2-P0 §4c runner 键审计"
 

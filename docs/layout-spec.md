@@ -273,9 +273,13 @@ Kotlin 端若把横向排在前面、或 cols 降序枚举，或在并列时用 
 所以由 `layout_options_sequence` 与 `tie_prefers_first_candidate` 两条**单元断言**锁住，
 效力标「锁引擎行为」而**不是**「锁基准语义」。正方形去重那条用合成 `612 × 612` 输入断言。
 
-> 实现结构差异（写断言时必须知道）：`nup.py` / `LayoutEngine.kt` 的 `layoutOptions()`
-> **不含** orientation 过滤，过滤发生在 `solveSheet()` 的候选循环里。所以断言要按
-> 「`solveSheet` 实际看到的序列」写，否则强制方向用例的期望值会与规格不符。
+> 实现结构（BL-7 修正后，写断言时必须知道）：`layoutOptions(up, paper, orientation)`
+> **就是方向的唯一决策点**——它按 `orientation` 选定纸张尺寸集合（`auto` 给纵∪横去重、
+> `portrait`/`landscape` 只给单值），**`solveSheet()` 的候选循环里不再做任何方向过滤**。
+> 修前的写法是「候选全枚举、在 `solveSheet` 里过滤」，那份描述已于 2026-12-04 作废；
+> 照它写出的移植会让 `orientation=landscape` 永远抛 `NoLayoutException`（就是 BL-7）。
+> 三处同步：`LayoutEngine.kt:52` / `nup.py:197` / `nupgeom.py:117`；判据
+> `orientation_forced_literals` 与 `layout_options_sequence`。
 
 ### 3.2 每页的候选缩放与旋转
 
@@ -318,8 +322,8 @@ def solve_sheet(group, up, paper, margin, gutter, order, allowRotate,
                 oneToOne, orientation, allowUpscale=False):
     cap = inf if allowUpscale else 1.0
     best = None                                  # (key, cols, rows, sheetW, sheetH)
-    for (cols, rows, sheetW, sheetH) in layout_options(up, paper, orientation == AUTO):
-        # orientation 过滤见 §3.1
+    for (cols, rows, sheetW, sheetH) in layout_options(up, paper, orientation):
+        # §3.1：方向在这里定（BL-7 修正后 solveSheet 不再过滤）
         scales = []
         for i, page in enumerate(group):
             if i >= cols * rows: break
@@ -712,8 +716,8 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 |---|---|---|
 | §1 输入模型 | `load_sources()` / `SrcPage` | `SourcePage`（墨迹盒由 `:pdfbox`/`:app` 侧测量后传入） |
 | §2.1 slot/格子 | `grid_positions()` / `cell_box()` / `physical_slot()`（导出时把页序序号换成格号） | `LayoutEngine.cellsFor(cols,rows,order,sheet,margin,gutter)` |
-| §2.2 分组 | `plan_groups()`（`nup.py:244`，被 `build()` 与 `golden_build()` 共用）的 `pages[i:i+up]`；`warnings=None` → 1:1 单页塞不下时抛 `SystemExit`（CLI），`warnings=list` → 不抛、该页独占一组并记 warning（`--golden`） | `LayoutEngine.plan(..., warnings: MutableList<Warning>?)` |
-| §3.1 候选枚举 | `layout_options()` | `layoutOptions(up, paper, allowOrientation)` |
+| §2.2 分组 | `plan_groups()`（`nup.py:244`，被 `build()` 与 `golden_build()` 共用）的 `pages[i:i+up]`；`warnings=None` → 1:1 单页塞不下时抛 `SystemExit`（CLI），`warnings=list` → 不抛、该页独占一组并记 warning（`--golden`） | `LayoutEngine.planGroups(..., warnings: MutableList<Warning>?)`。**已知缺口（review B4）**：`plan()` 恒传非空 list ⇒ `planGroups` 的抛错分支在产品 API 上不可达，`:cli` 的 `--one-to-one` 语义待 S2-P1 定接口形态 |
+| §3.1 候选枚举 | `layout_options(up, paper, orientation)` | `layoutOptions(up, paper, orientation: PaperOrientation)`（BL-7 后为方向唯一决策点） |
 | §3.2/3.3 求解 | `solve_sheet()` 前半 | `solveSheet(...)` |
 | §4 ctm | `place_matrix()` / `transformed_bbox()` | `placeMatrix(rotCw, s, tx, ty)` / `transformedBBox(...)` |
 | §5 `/Rotate` | `SrcPage.eff_w/eff_h` + `rot = (page_rot + extra) % 360` | 同名 |

@@ -11,7 +11,7 @@
 #   · 逐字段断言（fixtures_derivation）：每个 sourcePages[i] 必须逐字段等于该用例基准里
 #     某个 placement 的同名字段——**不许手抄、不许现算**（现算就等于把基准重跑一遍）。
 #   · 确定性：sort_keys + 固定缩进 + 结尾换行，无时间戳 / mtime / 绝对路径。
-#     判据 fixtures_deterministic 只比「连跑两次的哈希」（brief §6.3：不硬编码期望哈希，
+#     判据 fixtures_gen_deterministic 只比「连跑两次的哈希」（brief §6.3：不硬编码期望哈希，
 #     fixture 的权威性由 fixtures_derivation + golden_baseline_hash 提供）。
 #   · 不打印、不碰打印机、不跑 gs / pypdf。
 set -uo pipefail

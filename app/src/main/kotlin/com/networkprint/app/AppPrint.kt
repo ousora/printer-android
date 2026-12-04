@@ -13,6 +13,7 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintJob
 import android.print.PrintManager
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -23,6 +24,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
+
+/** logcat 口径与 [SelfTestReceiver].TAG 同一条（gate 的 `adb logcat -s NetworkPrint` 读的就是这个 tag）。 */
+private const val PRINT_TAG = "NetworkPrint"
 
 /**
  * E-2 的打印腿（适配器半边）：把「引擎产出的那份 PDF」**按字节**交给系统打印服务。
@@ -46,12 +50,18 @@ internal class ByteCopyPrintAdapter(
         private set
     var writtenRanges: String = ""
         private set
+    /**
+     * 同一个 [pageCount] 的读数（宿主裁定 D6 的自证半边）：[onLayout] 把它交给 `PrintDocumentInfo.setPageCount`，
+     * [onWrite] 用它展开 [PageRange] ⇒ 「声明的页数」与「交出去的字节」必须同源。自检腿把它回显到 logcat。
+     */
+    var declaredPages: Int = 0
+        private set
 
-    /** 页数只用于 `onLayout` 的 [PrintDocumentInfo]；判据 3 核页数读的是本轮 plan，不是这个数。 */
+    /** 页数只用于 `onLayout` 的 [PrintDocumentInfo] 与 `onWrite` 的范围展开；判据 3 核页数读的是本轮 plan，不是这个数。 */
     private fun pageCount(): Int {
         if (!source.isFile) return 0
         val fd = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-        return try {
+        declaredPages = try {
             val renderer = PdfRenderer(fd)
             try {
                 renderer.pageCount
@@ -63,6 +73,7 @@ internal class ByteCopyPrintAdapter(
         } finally {
             fd.close()
         }
+        return declaredPages
     }
 
     override fun onLayout(
@@ -82,6 +93,8 @@ internal class ByteCopyPrintAdapter(
             callback.onLayoutFailed("要打印的 PDF 没有页或读不了：${source.name}")
             return
         }
+        // 宿主裁定 D6：声明的页数必须现形（真打路径上这是唯一能读到「框架听到的是几页」的地方）
+        Log.i(PRINT_TAG, "onLayout 声明页数=$pages（PrintDocumentInfo.setPageCount）src=${source.path}")
         // 用户在系统打印界面里选的纸张/分辨率照原样接受（H2：app 不指定自定义 media）
         callback.onLayoutFinished(PrintDocumentInfo.Builder(source.name).setPageCount(pages).build(), true)
     }
@@ -100,6 +113,11 @@ internal class ByteCopyPrintAdapter(
         val ranges = if (pages.isEmpty()) arrayOf(PageRange.ALL_PAGES) else pages
         val total = pageCount()
         val wanted = wantedPages(ranges, total)
+        Log.i(
+            PRINT_TAG,
+            "onWrite 收 ranges=${ranges.joinToString(",") { "${it.start}-${it.end}" }} 总页=$total " +
+                "交出页=${wanted?.size ?: total}（${if (wanted == null) "整份照拍" else "按 pages 抽页"}）src=${source.path}",
+        )
         try {
             // 框架 owns 这个 fd（它在 onWrite 返回后关掉）；这里只写不关 ⇒ 用 FileDescriptor 构造（不会把 fd 一起关）
             FileOutputStream(destination.fileDescriptor).use { out ->
@@ -201,7 +219,9 @@ object AppPrint {
         adapter.onWrite(ranges, fd, CancellationSignal(), null)
         adapter.writeError?.let { throw IOException("onWrite 失败：$it") }
         if (!target.isFile) throw IOException("onWrite 没有把字节写到 ${target.path}")
-        return target.length() to "ranges=${adapter.writtenRanges}（直调 onWrite，无 print job）"
+        // 宿主裁定 D6 的自证口径：`declaredPages` 就是 onLayout 交给 `PrintDocumentInfo.setPageCount` 的那个数
+        // （同一个 [ByteCopyPrintAdapter.pageCount]）⇒ 自检腿也把它回显，门禁用它比 `pdfinfo` 的页数
+        return target.length() to "ranges=${adapter.writtenRanges}（直调 onWrite，无 print job）声明页数=${adapter.declaredPages}"
     }
 
     /**

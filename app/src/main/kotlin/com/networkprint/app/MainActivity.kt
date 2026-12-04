@@ -58,11 +58,35 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val debugInputs = debugInputPaths()
         setContent {
-            val state = remember { UiState() }
+            // `remember` 的初始化块里种一次（不在组合过程中写状态）：release 走不到这里（[debugInputPaths] 先挡）
+            val state = remember { UiState().also { seedDebugInputs(it, debugInputs) } }
             MaterialTheme { NetworkPrintScreen(state) }
         }
     }
+
+    /**
+     * 宿主裁定 D8 的证据半边：「打印（系统打印服务）」那一行只在**有版面结果**时渲染，而 D8 的验收写的是
+     * 「`uiautomator dump` 出现这行原文，不能只看代码」⇒ 需要一条不用人点 SAF 就能到「有结果」状态的入口
+     * （真打仍只有用户点打印按钮这一条路，brief §7 H3 没动）。
+     *
+     * 与 [SelfTestReceiver] 同一口径：只认 `BuildConfig.DEBUG`，release 构建里这条 extra 根本不被读。
+     * 用法：`adb shell am start -n com.networkprint.app/.MainActivity --es debug-input <设备上的绝对路径>[,…]`
+     * （路径与自检广播的 `--es input` 同一个口径 = [EngineRun.run] 收的文件路径，不新增第二条管线）。
+     */
+    private fun debugInputPaths(): List<String>? {
+        if (!BuildConfig.DEBUG) return null
+        val text = intent.getStringExtra(EXTRA_DEBUG_INPUT) ?: return null
+        val paths = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        return paths.ifEmpty { null }
+    }
+}
+
+private fun seedDebugInputs(state: UiState, paths: List<String>?) {
+    if (paths == null) return
+    state.inputs = paths
+    state.inputLabels = paths.joinToString(" + ") { File(it).name }
 }
 
 /** 页内状态。Compose 直接观察这些字段（`by mutableStateOf`），参数一改就重算（H6 + E-1 的防抖）。 */
@@ -335,6 +359,9 @@ private fun queryDisplayName(context: Context, uri: Uri): String? =
  * 逐字输入边距时，中间的每一次改动都会被下一次取消（`LaunchedEffect` 的 key 语义）。
  */
 private const val DEBOUNCE_MS = 120L
+
+/** 宿主裁定 D8 的证据入口（debug-only，见 [MainActivity.debugInputPaths]）。 */
+private const val EXTRA_DEBUG_INPUT = "debug-input"
 
 /** H5：进度只在「多文件」或「>10 页」时出现。 */
 private const val PROGRESS_PAGE_THRESHOLD = 10

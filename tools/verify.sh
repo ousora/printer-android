@@ -5661,31 +5661,47 @@ PY
   #      「不可机械验证」，注入格换成 c1（塞一条不存在的 label）/ c2（把某行 creation_time 改成别的值）。
   timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
   dumpsys_rc=$?
-  # 宿主裁定 D7 的更正口径（2026-12-04）：判据 4 不拿 `local_id=PDF printer` 当红（实测每条 job 块都是这个值，
-  # 它指的是对话框宿主而不是目的打印机）；要核的是「环境前置」= `discovery_service` 里真有一台 203.0.113.100。
-  # 实测：`discovery_service` 块只在打印服务在发现（界面开着）时存在 ⇒ 没抓到就先触发一次发现：开荣耀的
-  # 「打印机管理」界面（`am`，不派发 job、不出纸）→ 重新 dump → 收尾 force-stop。前台有打印预览界面时不许触发。
-  discover_note="没触发发现（本轮 dumpsys 里已有 discovery_service 块）"
-  if [ "$adb_ok" = "yes" ] && ! grep -q 'discovery_service={' "$dumpsys_print" 2>/dev/null; then
-    if timeout 30 adb -s "$device" shell dumpsys window 2>/dev/null | grep -q PrintPreviewActivity; then
-      discover_note="没触发发现：前台是打印预览界面（用户可能正要点）⇒ 不开别的界面；本轮 dumpsys 里没有 discovery_service 块"
-    else
-      timeout 60 adb -s "$device" shell am start -n com.hihonor.printassistant/com.hihonor.print.ui.printer.LocalPrinterManagerActivity > "$dir/start-printer-manager.txt" 2>&1
-      sleep 6
-      timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
-      dumpsys_rc=$?
-      timeout 60 adb -s "$device" shell am force-stop com.hihonor.printassistant > /dev/null 2>&1
-      if grep -q 'discovery_service={' "$dumpsys_print" 2>/dev/null; then
-        discover_note="触发过一次发现（am start 荣耀打印机管理界面 → 重新 dump → 收尾 force-stop；原文见 $dir/start-printer-manager.txt）"
-      else
-        discover_note="触发过发现但 dumpsys 里仍没有 discovery_service 块（am 原文见 $dir/start-printer-manager.txt）"
-      fi
-    fi
+  # 环境前置（宿主裁定 D10，2026-12-04）：判据 4 要证的是「设备上有那台 203.0.113.100」。
+  # 口径换了：证据来源 = **荣耀打印机管理界面的 `uiautomator dump`**（名字 + 在线状态），不是 PrintManager 的
+  # `discovery_service` 块 —— 实测这台 AGT-AN00 上那个块只在**真人把打印界面开着**时存在（两条 active 服务
+  # `is_discovering_printers=false`；437 行 dumpsys 里没有任何持久的 `Lenovo` / `203.0.113.100`），而 gate 不许
+  # 派发 job（D9）⇒ 拿不到它。`discovery_service` 块降级为「有则顺带核 description、没有只写文案、不判红」。
+  # 被实测否掉的两条取道（都不许再用）：`com.hihonor.printservice/com.android.bips.ui.AddPrintersActivity` 要
+  # `android.permission.START_PRINT_SERVICE_CONFIG_ACTIVITY`（shell 起 = SecurityException）；
+  # `com.android.settings/.Settings$PrintSettingsActivity` 被 MagicOS 解成 `.Settings`（界面空、也没有发现会话）。
+  # D7 的另一半仍成立：job 块里的 `local_id=PDF printer` 指对话框宿主，不当判据。
+  printer_ui_xml=$dir/printer-manager-ui.xml
+  rm -f "$printer_ui_xml"
+  discover_note=""
+  if [ "$adb_ok" != "yes" ]; then
+    discover_note="设备不在线 ⇒ 没开打印机管理界面、没抓 UI dump"
+  elif timeout 30 adb -s "$device" shell dumpsys window 2>/dev/null | grep -q PrintPreviewActivity; then
+    discover_note="没开界面：前台是打印预览界面（用户可能正要点打印）⇒ 不抓打印机管理界面 dump（⇒ 环境前置无从证明，记红）"
+  else
+    timeout 60 adb -s "$device" shell am start -n com.hihonor.printassistant/com.hihonor.print.ui.printer.LocalPrinterManagerActivity > "$dir/start-printer-manager.txt" 2>&1
+    sleep 3
+    ui_bytes=0
+    ui_nodes=0
+    ui_dump_rc=1
+    for ui_try in 1 2 3; do
+      timeout 60 adb -s "$device" shell uiautomator dump /sdcard/printer-manager-ui.xml > "$dir/uiautomator-dump.$ui_try.txt" 2>&1
+      ui_dump_rc=$?
+      timeout 60 adb -s "$device" pull /sdcard/printer-manager-ui.xml "$printer_ui_xml" > "$dir/pull-ui.$ui_try.txt" 2>&1
+      ui_bytes=$(wc -c < "$printer_ui_xml" 2>/dev/null | tr -d ' \n')
+      ui_nodes=$(grep -o '<node' "$printer_ui_xml" 2>/dev/null | wc -l | tr -d ' \n')
+      # 「抓到」的口径（宿主裁定 D10）：>5 KB 且段数 >10；没抓到就重试，最多三次、间隔 4 s
+      if [ "$ui_dump_rc" -eq 0 ] && [ "${ui_bytes:-0}" -gt 5120 ] && [ "${ui_nodes:-0}" -gt 10 ]; then break; fi
+      sleep 4
+    done
+    timeout 60 adb -s "$device" shell am force-stop com.hihonor.printassistant > /dev/null 2>&1
+    timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
+    dumpsys_rc=$?
+    discover_note="开过一次打印机管理界面（am 原文 $dir/start-printer-manager.txt）；uiautomator dump ${ui_bytes:-0} B / ${ui_nodes:-0} 段（落盘 $printer_ui_xml）"
   fi
-  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" "$discover_note" <<'PYEOF' >> "$checks_file"
-import json, os, subprocess, sys
+  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" "$discover_note" "$printer_ui_xml" <<'PYEOF' >> "$checks_file"
+import json, os, re, subprocess, sys
 
-log_path, list_path, dump_path, dump_rc_raw, adb_ok, device, discover_note = sys.argv[1:8]
+log_path, list_path, dump_path, dump_rc_raw, adb_ok, device, discover_note, ui_xml = sys.argv[1:9]
 MIN_DETAIL_LINES = 3          # 每个 job 至少递出 label / print_job_id / state 三行原文
 PRINT_UI = "com.hihonor.printassistant"
 PAPER_WORDS = ("true", "false")   # 宿主裁定 D9：只这两个字面，不许 yes/no/0/1
@@ -5758,16 +5774,34 @@ for i, l in enumerate(dump_lines):
             disc_block.append(s)
         break
 printer_lines = [s for s in disc_block if s.startswith(("name=", "description=", "status="))]
-# D7 更正后的环境前置：必须有一台走 com.hihonor.printservice 的真打印机（= 203.0.113.100），缺失 = 红
-WANT_ENV = ("package_name=com.hihonor.printservice", "name=Lenovo LJ2268W (00:11:22)", "description=203.0.113.100")
-missing_env = [w for w in WANT_ENV if w not in disc_block]
-if missing_env:
+# 宿主裁定 D10 的环境前置：打印机管理界面的文本里必须**同时**出现打印机名与在线状态词，缺任一 = 红。
+# `discovery_service` 块只当附加核对：有块就对 `description=203.0.113.100`，对不上 = 红；没块只写文案、不判红。
+UI_NAME, UI_STATE, DISC_DESC = "Lenovo LJ2268W", "空闲中", "description=203.0.113.100"
+try:
+    ui_raw = open(ui_xml, encoding="utf-8", errors="replace").read()
+except Exception as e:
+    ui_raw = ""
+    problems.append(f"环境前置：读不到打印机管理界面的 UI dump（{ui_xml}：{e}）⇒ 「设备上有 203.0.113.100」无从证明（宿主裁定 D10；{discover_note}）")
+ui_texts = [m.group(1) for m in re.finditer(r'text="([^"]*)"', ui_raw)]
+ui_name_hits = [t for t in ui_texts if UI_NAME in t]
+ui_state_hits = [t for t in ui_texts if UI_STATE in t]
+if not ui_texts:
+    problems.append(f"环境前置：抓不到打印机管理界面（{ui_xml} 里没有可读文本）⇒ 「设备上有 203.0.113.100」无从证明（D10；{discover_note}）")
+elif not (ui_name_hits and ui_state_hits):
     problems.append(
-        f"环境前置不成立：`discovery_service` 块里缺 {' / '.join(missing_env)}（本轮拓到 {len(disc_block)} 行发现信息）"
-        f"⇒ 「设备上没有可用的真打印机（不能往 203.0.113.100 出纸）」不能当绿（brief §7 H6）。{discover_note}"
+        "抓到了打印机管理界面（" + f"{len(ui_texts)} 段文本）但里面没有可用打印机："
+        f"{'缺打印机名 ' if not ui_name_hits else ''}{'缺在线状态 ' if not ui_state_hits else ''}"
+        f"（要找 {UI_NAME!r} 与 {UI_STATE!r}；界面里的文本 {ui_texts[:8]}）⇒ 不能当绿（D10）。{discover_note}"
     )
+elif ui_name_hits and ui_state_hits:
+    evidence.append(f"环境前置绿（D10）：打印机管理界面里有 {ui_name_hits[0]!r} ｜ {ui_state_hits[0]!r}")
+if disc_block:
+    if DISC_DESC not in disc_block:
+        problems.append(f"本轮有 discovery_service 块，但里面的打印机信息对不上目的打印机：{' ｜ '.join(printer_lines) or '（块里没有 name/description 行）'}（要 {DISC_DESC}）")
+    else:
+        evidence.append("discovery_service 块也顺带核过：" + " ｜ ".join(printer_lines))
 else:
-    evidence.append("环境前置绿：discovery_service 里有 " + " ｜ ".join(w for w in WANT_ENV if w in disc_block))
+    evidence.append("本轮 dumpsys 里没有 discovery_service 块（这台机器上它只在真人把打印界面开着时出现 ⇒ 按 D10 只当文案、不判红）")
 
 our_queued = []
 for rec in records:
@@ -5825,8 +5859,9 @@ else:
 
 detail = (
     f"真打记录 {len(records)} 条，逐条在 `adb shell dumpsys print` 里找到 job 块且 creation_time 逐字相等：" + "；".join(evidence) +
-    f"。出纸通道（D7 更正口径：job 块里的 `local_id=PDF printer` 指的是对话框宿主（com.android.printspooler/PrintActivity），不是目的打印机，所以不当判据）："
-    f"actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；发现到的打印机 [{' '.join(printer_lines) or '本轮 dumpsys 里没读到'}]；{discover_note}。"
+    f"。出纸通道（D7 更正：job 块里的 `local_id=PDF printer` 指的是对话框宿主（com.android.printspooler/PrintActivity），不是目的打印机，所以不当判据；"
+    f"D10：环境前置读的是打印机管理界面的文本，discovery_service 有则加核）："
+    f"actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；{discover_note}。"
     f"dumpsys 共 {len(dump_lines)} 行（落盘 {dump_path}）。{ui_note}。"
     "口径（宿主裁定 D9）：这条守「job 真存在 + 名字与 creation_time 都对得上本轮记录」，不证明纸本身（state 是 spooler 状态机），"
     "也不做活体派发探针（那会每次弹界面 + 留机械清不掉的 queued job）"

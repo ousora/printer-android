@@ -5,5 +5,9 @@
          避免 Compose 首帧前的一闪白/闪黑（ui-plan §3.1）。 -->
     <style name="Theme.NetworkPrint" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper_background</item>
+        <!-- S6-P5c §3.8（ui-plan §3.1 顺带项，P5b 债）：状态栏/导航栏跟随纸面色，
+             避免系统栏与页面底色脱节（深色变体由 values-night/colors.xml 的同名色接住）。 -->
+        <item name="android:statusBarColor">@color/paper_background</item>
+        <item name="android:navigationBarColor">@color/paper_background</item>
     </style>
 </resources>

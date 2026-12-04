@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a / S6-P5b）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a / S6-P5b / S6-P5c）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -8746,8 +8746,490 @@ PY
 fi
 
 
+# ================================================================ S6-P5c 分支（docs/briefs/S6-P5c.md §4）
+# 4 名 + gate_contract = 5 发射、零 skipped（brief §4 抬头；全是静态判据 ⇒ 没有可 skip 的腿）。
+#   1 ui_no_fake_selected_button  全 app/src/main/kotlin 不得再有 Button(onClick = { })（空格变体规范化后匹配）；
+#                                 且档位/页序/模板的选中状态由 selected 参数表达（selected = 出现 ≥3 次）
+#   2 ui_paper_dropdown           ExposedDropdownMenuBox 存在；其块内 DropdownMenuItem( 计数 == 9；
+#                                 纸名列表只有一处声明（val PAPER_NAMES == 1 次，块内不得再抄纸名字面量）
+#   3 ui_trim_switch              ListItem 块内有 Switch( 且 onCheckedChange 写回 trim；全 app 不再有 Checkbox(
+#   4 ui_critical_strings         同 S6-P5a 口径（四条契约文案逐字在 strings.xml + debug-input/SelfTestReceiver
+#                                 引用仍在）+ 同 S6-P5b 的 bottomBar 切片逻辑（打印按钮在 bottomBar 块内、滚动区无副本）
+if [ "$sprint" = "S6-P5c" ]; then
+  # ---- 1) ui_no_fake_selected_button（brief §4 #1）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+def strip_comments(text):
+    """剥注释（字符串感知的逐字符扫描）。比 S6-P5a/P5b 的旧版多防两个本仓实测踩过的坑：
+    ① 行注释里有 `image/*`（S5-P4 A1 的格式说明）——旧版会把它当块注释开头、吞到下一个 `*/`；
+    ② **代码字符串字面量里也有 `image/*`**（picker.launch 的 mime 参数）与 `content://`
+      （copyToCache 的报错文案）——只看「在不在注释里」不够，必须跟踪引号状态：
+      引号内的 `//` `/*` 都不是注释。计数判据（selected / DropdownMenuItem / Switch）依赖这里不吞代码。
+    已知局限：不处理反斜杠转义的引号（本仓代码里没有 \" 写法）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break                      # 行注释：本行剩余全剥
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+problems, evidence = [], []
+FAKE = re.compile(r"Button\s*\(\s*onClick\s*=\s*\{\s*\}\s*\)")   # 含 {}/{} 空格变体（OutlinedButton 也命中同一模式）
+selected_hits = []
+for dp, _dirs, fs in os.walk("app/src/main/kotlin"):
+    for f in sorted(fs):
+        if not f.endswith(".kt"):
+            continue
+        p = os.path.join(dp, f)
+        code = strip_comments(open(p, encoding="utf-8").read())
+        for m in FAKE.finditer(code):
+            line = code[:m.start()].count("\n") + 1
+            problems.append(f"{p}:{line} 出现假装选中的 {m.group(0)!r}（空 onClick 谎报可点击）")
+        selected_hits += [(p, code[:m.start()].count("\n") + 1) for m in re.finditer(r"\bselected\s*=", code)]
+if not problems:
+    evidence.append(f"全 app/src/main/kotlin 的 Button(onClick = {{ }}) 变体 0 处；selected = 出现 {len(selected_hits)} 次"
+                    + "（行号 " + "、".join(f"{os.path.basename(p)}:{ln}" for p, ln in selected_hits) + "）")
+if len(selected_hits) < 3:
+    problems.append(f"selected = 只出现 {len(selected_hits)} 次（<3：档位/页序/模板三处的选中状态必须由 selected 参数表达）")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：剥注释后正则 Button\\s*\\(\\s*onClick\\s*=\\s*\\{\\s*\\}\\s*\\) 全仓 0 命中（含 OutlinedButton/空格变体）；"
+    "选中状态改由 selected 参数表达（≥3 次）（brief §4 #1）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_no_fake_selected_button", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_no_fake_selected_button" "S6-P5c §1 假装选中块"
+
+  # ---- 2) ui_paper_dropdown（brief §4 #2）
+  python3 - <<'PY' >> "$checks_file"
+import json, re
+
+def strip_comments(text):
+    """剥注释（字符串感知的逐字符扫描）。比 S6-P5a/P5b 的旧版多防两个本仓实测踩过的坑：
+    ① 行注释里有 `image/*`（S5-P4 A1 的格式说明）——旧版会把它当块注释开头、吞到下一个 `*/`；
+    ② **代码字符串字面量里也有 `image/*`**（picker.launch 的 mime 参数）与 `content://`
+      （copyToCache 的报错文案）——只看「在不在注释里」不够，必须跟踪引号状态：
+      引号内的 `//` `/*` 都不是注释。计数判据（selected / DropdownMenuItem / Switch）依赖这里不吞代码。
+    已知局限：不处理反斜杠转义的引号（本仓代码里没有 \" 写法）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break                      # 行注释：本行剩余全剥
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+def paren_slice(text, anchor):
+    """从 anchor（必须带左括号，如 `Foo(`）起：先圆括号配平，再把紧跟的尾随 `{ ... }` 块并进来。
+    为什么必须并尾随块：Kotlin 的 content lambda 写在圆括号**外面**
+    （`ExposedDropdownMenuBox(...) { ... DropdownMenuItem ... }`），只切圆括号会把 9 个菜单项全切在块外
+    ——实测踩过（计数 0）。锚点不带括号会命中 import 行——也实测踩过。"""
+    i = text.find(anchor)
+    if i < 0:
+        return ""
+    k = text.find("(", i)
+    if k < 0:
+        return ""
+    depth, j = 0, k
+    while j < len(text):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    end = j + 1
+    m = text.find("{", end - 1)          # 闭括号后紧跟的尾随块（没有就维持圆括号切片）
+    if 0 <= m and (m == end or text[end:m].strip() == ""):
+        depth, q = 0, m
+        while q < len(text):
+            if text[q] == "{":
+                depth += 1
+            elif text[q] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = q + 1
+                    break
+            q += 1
+    return text[i:end]
+
+problems, evidence = [], []
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+txt = strip_comments(open(main_p, encoding="utf-8").read())
+if "ExposedDropdownMenuBox" not in txt:
+    problems.append("MainActivity.kt 里没有 ExposedDropdownMenuBox（纸名又摊回平铺了？）")
+block = paren_slice(txt, "ExposedDropdownMenuBox(")
+n_items = block.count("DropdownMenuItem(")
+if not block:
+    problems.append("找不到 ExposedDropdownMenuBox 块（无法数 DropdownMenuItem）")
+elif n_items != 9:
+    problems.append(f"ExposedDropdownMenuBox 块内 DropdownMenuItem( 计数 = {n_items}（应 == 9）")
+else:
+    evidence.append(f"ExposedDropdownMenuBox 块内 DropdownMenuItem( == 9")
+# 纸名列表只在一处声明：val PAPER_NAMES 恰 1 次；且块内不得再抄纸名字面量（layout-spec §0.1 的 9 个名字）
+decls = re.findall(r"\bval\s+PAPER_NAMES\b", txt)
+if len(decls) != 1:
+    problems.append(f"val PAPER_NAMES 声明出现 {len(decls)} 次（应恰 1 次：纸名列表只在一处定义）")
+else:
+    evidence.append("val PAPER_NAMES 声明恰 1 次（唯一权威 = :core 的 Papers.byName）")
+PAPER_NAMES = ["a4", "a5", "a6", "b5", "b6", "letter", "legal", "executive", "16k"]
+if block:
+    copied = [n for n in PAPER_NAMES if f'"{n}"' in block]
+    if copied:
+        problems.append(f"下拉块内抄了纸名字面量 {copied}（纸名只能从 PAPER_NAMES 取）")
+    else:
+        evidence.append("下拉块内 0 处纸名字面量")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：ExposedDropdownMenuBox 存在；圆括号配平切片内 DropdownMenuItem( 计数 == 9；"
+    "val PAPER_NAMES 声明 == 1 次且块内无纸名字面量（brief §4 #2）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_paper_dropdown", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_paper_dropdown" "S6-P5c §2 纸名下拉块"
+
+  # ---- 3) ui_trim_switch（brief §4 #3）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+def strip_comments(text):
+    """剥注释（字符串感知的逐字符扫描）。比 S6-P5a/P5b 的旧版多防两个本仓实测踩过的坑：
+    ① 行注释里有 `image/*`（S5-P4 A1 的格式说明）——旧版会把它当块注释开头、吞到下一个 `*/`；
+    ② **代码字符串字面量里也有 `image/*`**（picker.launch 的 mime 参数）与 `content://`
+      （copyToCache 的报错文案）——只看「在不在注释里」不够，必须跟踪引号状态：
+      引号内的 `//` `/*` 都不是注释。计数判据（selected / DropdownMenuItem / Switch）依赖这里不吞代码。
+    已知局限：不处理反斜杠转义的引号（本仓代码里没有 \" 写法）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break                      # 行注释：本行剩余全剥
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+def paren_slice(text, anchor):
+    i = text.find(anchor)
+    if i < 0:
+        return ""
+    k = text.find("(", i)
+    if k < 0:
+        return ""
+    depth, j = 0, k
+    while j < len(text):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    return text[i:j + 1]
+
+problems, evidence = [], []
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+txt = strip_comments(open(main_p, encoding="utf-8").read())
+li = paren_slice(txt, "ListItem(")
+if not li:
+    problems.append("MainActivity.kt 里没有 ListItem（裁白边行没换成 ListItem + Switch？）")
+else:
+    if "Switch(" not in li:
+        problems.append("ListItem 块内没有 Switch(")
+    if "onCheckedChange" not in li:
+        problems.append("ListItem 块内没有 onCheckedChange")
+    elif "trim" not in li.split("onCheckedChange", 1)[1]:
+        problems.append("onCheckedChange 之后看不到 trim（开关没写回 trim）")
+    if "Switch(" in li and "onCheckedChange" in li and "trim" in li:
+        evidence.append("ListItem 块内有 Switch( 且 onCheckedChange 写回 trim")
+# 全 app 不再有 Checkbox(（P5c 前的实现形态）
+checkbox_hits = []
+for dp, _dirs, fs in os.walk("app/src/main/kotlin"):
+    for f in sorted(fs):
+        if not f.endswith(".kt"):
+            continue
+        p = os.path.join(dp, f)
+        code = strip_comments(open(p, encoding="utf-8").read())
+        if "Checkbox(" in code:
+            checkbox_hits.append(p)
+if checkbox_hits:
+    problems.append(f"还有 Checkbox(（例 {checkbox_hits[0]}）：裁白边必须是 Switch")
+else:
+    evidence.append("全 app/src/main/kotlin 的 Checkbox( 0 处")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：ListItem 圆括号配平切片内含 Switch( / onCheckedChange / trim；全 app 剥注释后 Checkbox( 0 命中（brief §4 #3）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_trim_switch", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_trim_switch" "S6-P5c §3 裁白边开关块"
+
+  # ---- 4) ui_critical_strings（brief §4 #4：S6-P5a 口径 + P5b 的 bottomBar 切片逻辑）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+def strip_comments(text):
+    """剥注释（字符串感知的逐字符扫描）。比 S6-P5a/P5b 的旧版多防两个本仓实测踩过的坑：
+    ① 行注释里有 `image/*`（S5-P4 A1 的格式说明）——旧版会把它当块注释开头、吞到下一个 `*/`；
+    ② **代码字符串字面量里也有 `image/*`**（picker.launch 的 mime 参数）与 `content://`
+      （copyToCache 的报错文案）——只看「在不在注释里」不够，必须跟踪引号状态：
+      引号内的 `//` `/*` 都不是注释。计数判据（selected / DropdownMenuItem / Switch）依赖这里不吞代码。
+    已知局限：不处理反斜杠转义的引号（本仓代码里没有 \" 写法）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break                      # 行注释：本行剩余全剥
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+problems, evidence = [], []
+# ① 四条契约文案逐字在 strings.xml 的 <string> 值里（剥 XML 注释，S6-P5b 的口径）
+xml_p = "app/src/main/res/values/strings.xml"
+contracts = ["打印（系统打印服务）", "选文件", "发票（up=4 · A4 · →↓）",
+             "预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）"]
+xml_txt = open(xml_p, encoding="utf-8").read() if os.path.isfile(xml_p) else ""
+if not xml_txt:
+    problems.append(f"{xml_p} 不存在")
+else:
+    xml_no_comments = re.sub(r"<!--.*?-->", "", xml_txt, flags=re.S)
+    values = re.findall(r'<string\s+name="[^"]+"\s*>([^<]*)</string>', xml_no_comments)
+    for s in contracts:
+        if not any(s in v for v in values):
+            problems.append(f"strings.xml 的 <string> 值里找不到逐字文案 {s!r}")
+    if not problems:
+        evidence.append("四条契约文案逐字在 strings.xml 的 <string> 值里")
+# ② debug-input / SelfTestReceiver 引用仍在（防改 UI 时手抖删掉 D8/自检入口）
+blob = []
+for dp, _dirs, fs in os.walk("app/src/main"):
+    for f in fs:
+        if f.endswith(".kt"):
+            blob.append(open(os.path.join(dp, f), encoding="utf-8").read())
+blob = "\n".join(blob)
+for s in ("debug-input", "SelfTestReceiver"):
+    if s not in blob:
+        problems.append(f"app 侧找不到 {s} 的引用")
+if not problems or all("debug-input" not in x and "SelfTestReceiver" not in x for x in problems):
+    evidence.append("debug-input / SelfTestReceiver 引用仍在")
+# ③ 打印按钮在 bottomBar 块内、滚动区无副本（复用 S6-P5b §2 的切片逻辑）
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+txt = strip_comments(open(main_p, encoding="utf-8").read())
+PRINT_REF, PRINT_LITERAL = "R.string.print_button", "打印（系统打印服务）"
+i = txt.find("bottomBar = {")
+bottom_slice = ""
+if i >= 0:
+    k = txt.find("{", i)
+    if k >= 0:
+        depth, j = 0, k
+        while j < len(txt):
+            if txt[j] == "{":
+                depth += 1
+            elif txt[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        bottom_slice = txt[i:j + 1]
+if not bottom_slice:
+    problems.append("找不到 bottomBar 块（无法判定打印按钮位置）")
+elif PRINT_REF in bottom_slice or PRINT_LITERAL in bottom_slice:
+    evidence.append("bottomBar 块内有打印按钮（R.string.print_button）")
+else:
+    problems.append("bottomBar 块内没有打印按钮")
+outside = txt[:i] + txt[i + len(bottom_slice):] if bottom_slice else txt
+stray = [m.start() for m in re.finditer(re.escape(PRINT_REF), outside)] + \
+        [m.start() for m in re.finditer(re.escape(PRINT_LITERAL), outside)]
+if stray:
+    problems.append(f"bottomBar 之外还有 {len(stray)} 处打印按钮引用/文案（滚动区不许有副本）")
+else:
+    evidence.append("bottomBar 之外 0 处打印按钮引用/文案")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：四条契约文案逐字在 strings.xml（剥注释后按 <string> 值断言）+ debug-input/SelfTestReceiver 引用仍在"
+    "（S6-P5a 口径）+ 打印按钮在 Scaffold.bottomBar 块内且滚动区无副本（S6-P5b 切片逻辑）（brief §4 #4）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_critical_strings", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_critical_strings" "S6-P5c §4 契约文案回归块"
+
+  # ---- 5) gate_contract（brief §4 #5）：EXPECTED_S6P5C 恰 4 名且 == 发射集合；skipped 算红
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S6P5C = {"ui_no_fake_selected_button", "ui_paper_dropdown", "ui_trim_switch", "ui_critical_strings"}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S6P5C) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S6P5C))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S6P5C)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"发射总数 = {len(EXPECTED_S6P5C)} + 1 = {len(names) + 1} 条（brief §4 抬头：4 名 + gate_contract = 5 发射）；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S6P5C)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S6P5C) + 1}，实到 {len(names) + 1}）。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（workflow.md §9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S6-P5c §5 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
+
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a / S6-P5b（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a / S6-P5b / S6-P5c（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

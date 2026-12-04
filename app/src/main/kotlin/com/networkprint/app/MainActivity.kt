@@ -13,11 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,10 +23,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -117,7 +124,7 @@ private class UiState {
     var sourcePages: Int by mutableStateOf(0)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NetworkPrintScreen(state: UiState) {
     val context = LocalContext.current
@@ -211,10 +218,19 @@ private fun NetworkPrintScreen(state: UiState) {
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Button(onClick = { state.printRequested = true }, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { state.printRequested = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text(stringResource(R.string.print_button))
                     }
-                    state.printNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    state.printNote?.let {
+                        // S6-P5c §3.6：内联提示条包一层 Surface（字不丢；printNote 跟着打印按钮留在 bottomBar）
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                        }
+                    }
                 }
             }
         },
@@ -233,6 +249,7 @@ private fun NetworkPrintScreen(state: UiState) {
                         // S5-P4 A1（2026-12-06 更正后的口径）：SAF 收 application/pdf + image/*——JPG 走原字节直嵌，
                         // PNG / WebP / HEIC 走 BitmapFactory + 无损重嵌（手机解不出来的那份才被拦）
                         onClick = { picker.launch(arrayOf("application/pdf", "image/*")) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(if (state.inputLabels.isEmpty()) stringResource(R.string.file_pick_button) else "已选：${state.inputLabels}")
                     }
@@ -250,92 +267,122 @@ private fun NetworkPrintScreen(state: UiState) {
             if (inputs.isEmpty()) {
                 Text("还没选文件。选一个 PDF 之后，这里会出现「几版 / 每版几格 / 等效字号」与预览。")
             } else {
-                // ② 版式卡：档位 / 发票模板 / 页序 / 纸张 / 边距 / 裁白边（控件先不动，P5c 才换 segmented/chip）
+                // ② 版式卡：档位 / 发票模板 / 页序 / 纸张 / 边距 / 裁白边。
+                // S6-P5c（ui-plan §3.2 第 2/3/4/5/6 点）：选中状态一律由 `selected` 参数表达
+                // （不再有 `Button(onClick = { })` 的「假装选中」——空 onClick 是对无障碍的谎报可点击）；
+                // 纸名进 ExposedDropdownMenuBox（9 项，名字唯一来源 = PAPER_NAMES）；裁白边进 ListItem + Switch。
                 Card {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("档位（FR-219 只有 1/2/4/6/9）")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LEGAL_UP.forEach { up ->
-                                if (state.params.up == up) {
-                                    Button(onClick = { }) { Text("$up") }
-                                } else {
-                                    OutlinedButton(onClick = { state.params = state.params.copy(up = up) }) { Text("$up") }
-                                }
+                        SingleChoiceSegmentedButtonRow {
+                            LEGAL_UP.forEachIndexed { index, up ->
+                                SegmentedButton(
+                                    selected = state.params.up == up,
+                                    onClick = { state.params = state.params.copy(up = up) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = LEGAL_UP.size),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    label = { Text("$up") },
+                                )
                             }
                         }
 
-                        // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 裁白边 = PRESETS["invoice"]）。
+                        // S5-P4 A3：「发票」模板（一键 up=4 / a4 / 先横后竖 / 裁白边 = PRESETS["invoice"]）。
                         // 与桌面 `--preset invoice` 同一语义（trim=true，设备侧 trim 自 2026-12-06 §2b 可用）；
-                        // 下面的裁白边复选框仍可手动取消。
+                        // 下面的裁白边 Switch 仍可手动取消。
                         // 模板之后的手动改动（上面的档位 / 下面的页序、纸张）仍然是**显式参数** ⇒ 压过模板（照 :cli 的 H4）。
                         val invoicePreset = PRESETS.getValue("invoice")
-                        if (presetMatches(state.params, invoicePreset)) {
-                            Button(onClick = { }) { Text(stringResource(R.string.invoice_preset)) }
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    state.params = state.params.copy(
-                                        up = invoicePreset.up,
-                                        paper = invoicePreset.paper,
-                                        order = invoicePreset.order,
-                                        trim = invoicePreset.trim,
-                                    )
-                                },
-                            ) { Text(stringResource(R.string.invoice_preset)) }
-                        }
+                        FilterChip(
+                            selected = presetMatches(state.params, invoicePreset),
+                            onClick = {
+                                state.params = state.params.copy(
+                                    up = invoicePreset.up,
+                                    paper = invoicePreset.paper,
+                                    order = invoicePreset.order,
+                                    trim = invoicePreset.trim,
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            label = { Text(stringResource(R.string.invoice_preset)) },
+                        )
 
                         Text("页序")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ORDER_LABELS.forEach { (order, label) ->
-                                if (state.params.order == order) {
-                                    Button(onClick = { }) { Text(label) }
-                                } else {
-                                    OutlinedButton(onClick = { state.params = state.params.copy(order = order) }) { Text(label) }
-                                }
+                        SingleChoiceSegmentedButtonRow {
+                            ORDER_LABELS.forEachIndexed { index, (order, label) ->
+                                SegmentedButton(
+                                    selected = state.params.order == order,
+                                    onClick = { state.params = state.params.copy(order = order) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = ORDER_LABELS.size),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    label = { Text(label) },
+                                )
                             }
                         }
 
                         Text("纸张（layout-spec §0.1 的 9 个名字）")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Papers.byName.keys.sorted().forEach { name ->
-                                if (state.params.paper == name) {
-                                    Button(onClick = { }) { Text(name) }
-                                } else {
-                                    OutlinedButton(onClick = { state.params = state.params.copy(paper = name) }) { Text(name) }
-                                }
+                        var paperMenuExpanded by remember { mutableStateOf(false) }
+                        ExposedDropdownMenuBox(
+                            expanded = paperMenuExpanded,
+                            onExpandedChange = { paperMenuExpanded = it },
+                        ) {
+                            OutlinedTextField(
+                                value = state.params.paper,
+                                onValueChange = { },
+                                readOnly = true,
+                                singleLine = true,
+                                label = { Text("纸张") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = paperMenuExpanded) },
+                                modifier = Modifier.fillMaxWidth().menuAnchor(),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = paperMenuExpanded,
+                                onDismissRequest = { paperMenuExpanded = false },
+                            ) {
+                                // 9 项逐条写（brief §4 #2：源码内 DropdownMenuItem( 计数 == 9）；
+                                // 纸名只从 PAPER_NAMES 这一处声明取（唯一权威 = :core 的 Papers.byName）。
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[0]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[0]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[1]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[1]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[2]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[2]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[3]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[3]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[4]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[4]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[5]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[5]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[6]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[6]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[7]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[7]) })
+                                DropdownMenuItem(text = { Text(PAPER_NAMES[8]) }, onClick = { state.params = state.params.copy(paper = PAPER_NAMES[8]) })
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = state.marginText,
-                                onValueChange = { v ->
-                                    state.marginText = v
-                                    val mm = v.toDoubleOrNull()
-                                    if (mm != null && mm >= 0.0) state.params = state.params.copy(marginMm = mm)
-                                },
-                                label = { Text("边距 mm") },
-                                singleLine = true,
-                                modifier = Modifier.width(180.dp),
-                            )
-                            Column {
-                                // S5-P4 §2b A5（宿主 2026-12-06 裁定、用户批准）：裁白边在设备侧可用——PDF 页按 200dpi
-                                // 墨迹盒 + 2pt 安全带参与排版，图片不裁（整张即内容），墨迹盒退化时退回整页并报 trim-inactive。
-                                // 打开后 LaunchedEffect 的 key 变了就重跑一轮（与其它参数同一条防抖）。
+                        OutlinedTextField(
+                            value = state.marginText,
+                            onValueChange = { v ->
+                                state.marginText = v
+                                val mm = v.toDoubleOrNull()
+                                if (mm != null && mm >= 0.0) state.params = state.params.copy(marginMm = mm)
+                            },
+                            label = { Text("边距 mm") },
+                            singleLine = true,
+                            modifier = Modifier.width(180.dp),
+                        )
+                        if (state.marginText.toDoubleOrNull() == null || state.marginText.toDoubleOrNull()!! < 0.0) {
+                            Text("边距要非负数字（mm）", color = MaterialTheme.colorScheme.error)
+                        }
+
+                        // S5-P4 §2b A5（宿主 2026-12-06 裁定、用户批准）：裁白边在设备侧可用——PDF 页按 200dpi
+                        // 墨迹盒 + 2pt 安全带参与排版，图片不裁（整张即内容），墨迹盒退化时退回整页并报 trim-inactive。
+                        // S6-P5c §3.4：换成 ListItem（标题 + 说明压到两行 + 尾部 Switch）；开关直接写 trim
+                        // （H4：手选仍是显式参数，压过发票模板）。打开后 LaunchedEffect 的 key 变了就重跑一轮。
+                        ListItem(
+                            headlineContent = { Text("裁白边（PDF 页自动裁，照片不裁）") },
+                            supportingContent = { Text(TRIM_HINT_TEXT, maxLines = 2) },
+                            trailingContent = {
                                 Switch(
                                     checked = state.params.trim,
                                     onCheckedChange = { state.params = state.params.copy(trim = it) },
                                 )
-                                Text(if (state.params.trim) "裁白边（PDF 页自动裁，照片不裁）" else "不裁白边")
-                            }
-                        }
-                        Text(TRIM_HINT_TEXT, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (state.marginText.toDoubleOrNull() == null || state.marginText.toDoubleOrNull()!! < 0.0) {
-                            Text("边距要非负数字（mm）", color = MaterialTheme.colorScheme.error)
-                        }
+                            },
+                        )
 
                         if (state.busy && (state.pickedUris.size > 1 || state.sourcePages > PROGRESS_PAGE_THRESHOLD)) {
                             // H5：只有多文件 / >10 页才显示进度（一闪而过的进度条反而像卡住）
@@ -413,7 +460,12 @@ private fun NetworkPrintScreen(state: UiState) {
                 Spacer(modifier = Modifier.fillMaxWidth().height(28.dp))
             }
 
-            state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.notice?.let {
+                // S6-P5c §3.6：内联提示条（选文件失败）包一层 Card（字不丢）
+                Card {
+                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().padding(12.dp))
+                }
+            }
         }
     }
 }
@@ -436,7 +488,7 @@ private fun ResultLine(result: RunResult.Ok) {
     }
 }
 
-/** 「发票」按钮是不是已经按着了（照本文件里档位/页序按钮的同一套写法：已生效 = 实心 Button）。 */
+/** 「发票」模板是不是已经生效（S6-P5c：FilterChip 的 `selected` 参数，不再用实心/描边 Button 之分）。 */
 private fun presetMatches(params: PrintParams, preset: Preset): Boolean =
     params.up == preset.up && params.paper == preset.paper &&
         params.order == preset.order && params.trim == preset.trim
@@ -484,6 +536,10 @@ private const val EXTRA_DEBUG_INPUT = "debug-input"
 /** H5：进度只在「多文件」或「>10 页」时出现。 */
 private const val PROGRESS_PAGE_THRESHOLD = 10
 
-/** S5-P4 §2b 的文案半边：裁白边在设备侧可用，但退化的那一页会退回整页（结果行里可见 trim-inactive）。 */
+/** S5-P4 §2b 的文案半边：裁白边在设备侧可用，但退化的那一页会退回整页（结果行里可见 trim-inactive）。
+ * S6-P5c §3.4：说明压到两行（ListItem 的 supportingText，maxLines = 2）。 */
 private const val TRIM_HINT_TEXT =
-    "裁白边：PDF 页按 200dpi 墨迹盒自动裁，四周留 2pt 安全带；照片整张不裁。墨迹盒退化（太少/贴边/几乎整页）时退回整页，并在结果里报 trim-inactive。"
+    "PDF 页按 200dpi 墨迹盒自动裁，四周留 2pt 安全带；照片整张不裁。墨迹盒退化时退回整页并报 trim-inactive。"
+
+/** 纸名闭集的**唯一声明**（brief S6-P5c §4 #2）：唯一权威 = :core 的 `Papers.byName`，UI 层不再抄第二份纸名。 */
+private val PAPER_NAMES: List<String> = Papers.byName.keys.sorted()

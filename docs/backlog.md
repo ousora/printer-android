@@ -79,6 +79,7 @@
 | **S5-P4** | D1–D5（作废）+ 多选 PDF/照片 + 发票模板 + dpi 提示 + 设备裁白边 | 手机多选 12 个文件 →「发票」→ 预览 → 系统打印服务 → 3 张 A4 | ≤3（实打 3）| ✅ done（2026-12-06，`verify.sh S5-P4` 9/9；D1–D5 自写 IPP/jmDNS 作废）|
 | **S6-P5a** | 应用图标（自适应 + monochrome + 5 档旧版回退；概念 A「纸 + 2×2 四块、左下强调色」） | 桌面/最近任务/深色桌面都是新图标 | 0（屏幕侧）| ✅ done（2026-12-05，`verify.sh S6-P5a` 4 发射全绿 skipped 0；`S5-P4` 回归 9/9；commit 3544773 + a38e5d3）|
 | **S6-P5b** | 主题 token（light/dark 两套）+ `Scaffold` 骨架（打印按钮进 `bottomBar`）+ 卡片化 + 四条契约文案抽 `strings.xml` | 深/浅色下都能一眼看清「选了什么/算出什么/下一步点哪」，且打印按钮不再靠滚 | 0（屏幕侧）| ✅ done（2026-12-05，`verify.sh S6-P5b` 5 发射全绿 skipped 0；`S6-P5a` 4/4、`S5-P4` 9/9 回归；commit 02320aa + 8316c03）|
+| **S6-P5c** | 控件重排：档位/页序 `SegmentedButton`、发票 `FilterChip`、纸名 `ExposedDropdownMenuBox`（9 项）、裁白边 `ListItem`+`Switch`、空态、内联提示、≥48dp、edge-to-edge insets | 主流程三次手点、一眼看清当前选择，底部不再有灰条/按钮不再贴屏幕底 | 0（屏幕侧）| ✅ done（2026-12-08，`verify.sh S6-P5c` **8 发射**全绿 skipped 0；上游 `S6-P5b` 5、`S6-P5a` 4、`S5-P4` 9/9 回归；commit 5ee3f46 + cdc281d + ed916ee）|
 
 **待确认（不阻塞）**：Q12 已关闭（文件用共享目录 copy 到手机，不做 App 内传输）；
 EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
@@ -224,3 +225,8 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 **S6-P5b 交付与债（2026-12-05）**
 - 交付：`ui/theme/{Color,Type,Theme}.kt`（token 逐值对 `ui-plan` §3.1 的 10 行/套；不启 dynamicColor）+ `Scaffold`（topBar 标题/副标题、bottomBar 打印按钮 + printNote、内容区滚动卡片）+ `strings.xml` 四条契约文案逐字搬迁 + `themes.xml` `windowBackground`。判据 4 名（+gate = 5 发射），三格注入红集合均精确命中。
 - 债：① **截图判据口径**：`light-idle`/`dark-idle` 两张实际是 Termux/桌面，不是 app（宿主机检发现），人眼证据只有 result 两张可信；下次取证要先断言前台包名再截。② `dynamicColor` 扫描面只有 3 个 theme 文件 + `MainActivity.kt`，别处引入抓不到。③ `ui-plan` §3.1 提的 `statusBar`/`navigationBar` 色未加（brief 未要求），留 P5c。④ 本轮 child **自己修了 3 处新判据的自身 bug**（trailing-lambda 括号、bottomBar 注释首命中、strings.xml 注释假绿）——判据与实现同批诞生时，这种自咬几乎必然发生，注入格是唯一兜底。
+
+**S6-P5c 交付与债（2026-12-08）**
+- 交付：`Button(onClick = { })` 假装选中 **0 处**（档位/页序 `SingleChoiceSegmentedButtonRow`、模板 `FilterChip`，都用 `selected` 参数）；9 个纸名进 `ExposedDropdownMenuBox`（名字唯一来源 `PAPER_NAMES`，选完自动关）；裁白边 `ListItem` + `Switch` 真回写 `trim`；空态只渲染文件卡；`notice`/`printNote` 包 `Surface`；`enableEdgeToEdge()` + `contentWindowInsets = safeDrawing` + `bottomBar.navigationBarsPadding()` + `topBar.statusBarsPadding()`（**D-1**）；`bottomBar` 上 8/下 12dp、滚动区收口 8dp（**D-2**）。
+- 真机反馈闭环：用户报「底部灰条 + 按钮贴底 + 按钮上方留白宽」→ 判定 `targetSdk 36` 强制 edge-to-edge 的系统 scrim（截图底部主导色 `#979695`）→ 三处 insets 修复后同位置变 `#FBFAF8`/`#FFFFFE`（dark `#0B0C0B`）；标题压状态栏（`topBar` 不吃 Scaffold inset）一并修，深色行段实测标题起点 y=138px（状态栏 90px + 12dp）。
+- 债：① `ui_dropdown_closes` 是**同行子串匹配**，lambda 内放 token 或多行写法会假红/薄弱（当前代码正确）；② `ui_paper_dropdown` 的 9 项是**逐条写下标**（判据要求源码内 `DropdownMenuItem(` 计数 == 9），item 多的控件这种写法会退化；③ 本轮截图仍只有 `light-result`/`paper-open`/`dark-result` 三张可用，idle 两张未重拍；④ 设备 `MANAGE_EXTERNAL_STORAGE` 被系统收回 ⇒ `/sdcard/Download` 变 EACCES，child 改走 app 内部目录；以后推样本要先重新授权。

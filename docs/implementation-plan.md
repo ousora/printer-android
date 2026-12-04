@@ -340,7 +340,7 @@ fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {
 **S6-P5 界面打磨（进行中）**：
 - **S6-P5a 已交付（2026-12-05）**：应用图标（自适应 + monochrome 主题图标 + 5 档旧版回退），概念 A；`verify.sh S6-P5a` 4 发射全绿，0 纸。
 - **S6-P5b 已交付（2026-12-05）**：token 三文件（light/dark 10 行/套、不启 dynamicColor）+ `Scaffold` 骨架（打印按钮进 `bottomBar`，D8 结构解）+ 卡片化 + `strings.xml` 四条契约文案；`verify.sh S6-P5b` 5 发射全绿，0 纸。
-- **S6-P5c 待做**：档位/页序 segmented、纸名下拉、裁白边 ListItem、空态、内联提示条、无障碍与 1.3× 字号。范围见 `docs/ui-plan.md` §3–§4。
+- **S6-P5c 已交付（2026-12-08）**：档位/页序 `SegmentedButton`、模板 `FilterChip`、纸名 9 项下拉、裁白边 `ListItem`+`Switch`、空态、内联提示、≥48dp；并补 edge-to-edge 三处 insets（底灰条/按钮贴底/标题压状态栏）。`verify.sh S6-P5c` **8 发射**全绿，0 纸。
 
 ### P5 打磨（按需，无排期）
 

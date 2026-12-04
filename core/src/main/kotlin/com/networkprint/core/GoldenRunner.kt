@@ -598,8 +598,10 @@ object GoldenRunner {
             linkedMapOf<String, Any?>("name" to name, "widthPt" to r6(wh.first), "heightPt" to r6(wh.second))
         }
         // layout_options_sequence（BL-8）：长度 + (cols,rows) + 每个候选的纸张尺寸（纵向块整体在前）
+        // up=3 也在这一列：它是 §0.1 合法档位 {1,2,4,6,9} 之外的档位，整除筛探针只活在**合成轨**
+        // （S2-P0b verify r1 的 B-2 裁定 + layout-spec §0.4）：入库基准不收非规格输入，但探针不丢。
         val sequences = ArrayList<Map<String, Any?>>()
-        for (up in listOf(2, 4, 6, 9)) sequences += optionSequence("LO-$up", "a4", up, a4, PaperOrientation.AUTO)
+        for (up in listOf(2, 3, 4, 6, 9)) sequences += optionSequence("LO-$up", "a4", up, a4, PaperOrientation.AUTO)
         sequences += optionSequence("LO-P4", "a4", 4, a4, PaperOrientation.PORTRAIT)
         sequences += optionSequence("LO-L4", "a4", 4, a4, PaperOrientation.LANDSCAPE)
         sequences += optionSequence("LO-SQ4", "synth-612x612", 4, 612.0 to 612.0, PaperOrientation.AUTO)   // 正方形 ⇒ 两向去重

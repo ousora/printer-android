@@ -146,9 +146,11 @@ object LayoutEngine {
      *
      * 与原型的唯一差别（规格 §3.2 明确要求，brief §6.4）：`nup.py` 评分阶段用 `[0,90,270]`、
      * 产出阶段用 `[0,90,180,270]`；Kotlin **两阶段统一用 `[0,90,180,270]`**。
-     * `extra = 180` 不改变 `effW/effH`，且并列时先出现者胜 ⇒ 两者结果相同。**但 12 个基准的
-     * `rotate` 全是 `none`，这句话在基准上不可判定**（verify r1 的 BL-4/5）；能区分 `[0,90,180,270]`
-     * 与 `[0,270,90,180]` 的输入由判据 `rotate_auto_literals` 提供。
+     * `extra = 180` 不改变 `effW/effH`，且并列时先出现者胜 ⇒ 两者结果相同。**即便基准 v3 里有了 G18
+     * （`--rotate auto`），90/270 的平局在端到端基准上仍不可判定**：G18 四个页的最优 `extra` 全是 0，
+     * 把 `extrasFor` 改成 `[0,270,90,180]` 实测 19 条全绿（S2-P0b fix r1），只有合成判据
+     * `rotate_auto_literals` 红。能区分 `[0,90,180,270]` 与 `[0,270,90,180]` 的输入只由那条判据提供
+     * （verify r1 的 BL-4/5；旧文案「12 个基准的 rotate 全是 none」在 19 条上已经是假话）。
      */
     fun solveSheet(
         group: List<SourcePage>, up: Int, paper: Pair<Double, Double>,

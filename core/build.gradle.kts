@@ -1,5 +1,6 @@
 // :core —— 纯 Kotlin JVM：版面模型、求解器、页序、约束（零 PDF 依赖、零 Android 依赖）。
-// S2-P0 交付 LayoutEngine + 12 个基准的 JVM 断言 runner（docs/briefs/S2-P0.md §6.1）。
+// S2-P0 交付 LayoutEngine + 黄金基准的纯 JVM 断言 runner（docs/briefs/S2-P0.md §6.1）。
+// 跑哪些用例不在本文件里写：GoldenRunner 读 tests/golden/manifest.txt（唯一派生物，权威 = tools/gen_golden.sh 的 ^gen 行）。
 plugins {
     alias(libs.plugins.kotlin.jvm)
 }
@@ -17,7 +18,7 @@ dependencies {
 // verify.sh 另外传 --rerun-tasks，并在日志里要求一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的执行行。
 tasks.register<JavaExec>("runGoldenRunner") {
     group = "verification"
-    description = "12 个黄金基准的纯 JVM 断言 runner（S2-P0 的主判据，无测试框架依赖）"
+    description = "黄金基准的纯 JVM 断言 runner（用例清单读 tests/golden/manifest.txt；S2-P0 的主判据，无测试框架依赖）"
     mainClass.set("com.networkprint.core.GoldenRunnerKt")
     classpath = sourceSets["main"].runtimeClasspath
     // JavaExec 的默认 workingDir 是 **模块目录**（core/），而 --args 里的路径是仓库相对路径

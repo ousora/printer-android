@@ -2,11 +2,11 @@
   "argv": [
     "tmp/a4doc.pdf",
     "--up",
-    "3",
+    "6",
     "--order",
     "down",
     "--pages",
-    "1-3"
+    "1-6"
   ],
   "case": "G15",
   "derivedFrom": "tests/golden/G15.json",
@@ -22,7 +22,7 @@
     "rotate": "none",
     "trim": false,
     "trimInsetMm": 1.0,
-    "up": 3
+    "up": 6
   },
   "ptPerMm": 2.834646,
   "schema": 1,
@@ -55,6 +55,36 @@
       "pageIndex": 2,
       "rotate": 0,
       "srcLabel": "a4doc.pdf p3",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 3,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p4",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 4,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p5",
+      "widthPt": 595.0
+    },
+    {
+      "docIndex": 0,
+      "heightPt": 842.0,
+      "originXpt": 0.0,
+      "originYpt": 0.0,
+      "pageIndex": 5,
+      "rotate": 0,
+      "srcLabel": "a4doc.pdf p6",
       "widthPt": 595.0
     }
   ],

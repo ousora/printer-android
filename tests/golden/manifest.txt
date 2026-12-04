@@ -12,7 +12,7 @@ G11	tmp/a4test.pdf --up 2 --one-to-one
 G12	tmp/inv.pdf tmp/a4test.pdf --up 6
 G13	tmp/a4test.pdf --up 1 --trim --allow-upscale
 G14	tmp/slides.pdf --up 9
-G15	tmp/a4doc.pdf --pages 1-3 --up 3 --order down
+G15	tmp/a4doc.pdf --pages 1-6 --up 6 --order down
 G16	tmp/a4doc.pdf --pages 1-4 --up 4 --margin 0
 G17	tmp/a4doc.pdf --pages 1-4 --up 2 --reverse
 G18	tmp/inv.pdf --up 4 --orientation landscape --rotate auto --trim

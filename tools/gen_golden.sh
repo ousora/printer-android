@@ -2,7 +2,8 @@
 # tools/gen_golden.sh —— 生成黄金基准 JSON 到 tests/golden/（S2 的验收基准）。
 #
 # 规格：docs/layout-spec.md §9（schema / 命名 / 确定性）。
-# 用例：docs/layout-spec.md §8（G1…G12）+ docs/briefs/S2-P0b.md §5（G13…G19，基准 v2）。
+# 用例：唯一权威 = 本脚本下面的 `^gen ` 行（共几条不写死，从 manifest 行数来）。
+# 命名与语义来自 docs/layout-spec.md §8（G1…G12）与 docs/briefs/S2-P0b.md §5/§5.2（G13…G19；G15 于 fix r1 换档）。
 #
 # 纪律：
 #   · 输入一律现生成（tmp/ 里的历史 PDF 不许当基准输入，见 requirements.md §13.1 / §13.2）
@@ -97,7 +98,7 @@ gen G12 tmp/inv.pdf tmp/a4test.pdf --up 6                       # 多文件 docI
 # ---- 基准 v2（S2-P0b §5）：把此前退化的维度补成端到端用例 ----
 gen G13 tmp/a4test.pdf --up 1 --trim --allow-upscale            # cap=+∞ 端到端（与 G10 只差这一个开关）
 gen G14 tmp/slides.pdf --up 9                                   # up=9 档位 + 3x3 整除筛
-gen G15 tmp/a4doc.pdf  --pages 1-3 --up 3 --order down          # 奇质数档位（1x3/3x1）+ down 序
+gen G15 tmp/a4doc.pdf  --pages 1-6 --up 6 --order down          # down 序：3x2 横（cols∈{1,2,3,6} 整除筛；rows=2 ⇒ 页序真可观测，§12.8）
 gen G16 tmp/a4doc.pdf  --pages 1-4 --up 4 --margin 0            # margin=0 顶格退化（cell 从 0 起）
 gen G17 tmp/a4doc.pdf  --pages 1-4 --up 2 --reverse             # loader 页序面（reverse）
 gen G18 tmp/inv.pdf    --up 4 --orientation landscape --rotate auto --trim   # trim × 强制方向 × 旋转

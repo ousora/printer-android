@@ -15,7 +15,8 @@ import com.networkprint.core.RotateMode
  *
  * **app 侧零几何**（宿主 2026-12-06 裁定 B1-2，判据 7 `app_no_geometry` 机械守着）：
  * 这里只有「用户给的数」，没有任何 mm→pt 换算、格子、缩放或纸尺寸算式；换算全在 `:core` 里。
- * 所以连 `trimInset` 都不出现在这里：设备侧的裁白边在 [EngineRun] 就被拒（没有 ghostscript）。
+ * 所以连 `trimInset` 都不出现在这里：设备侧的 2pt 安全带在 [com.networkprint.app.pdf.AppInkTrim] 里是尺子的属性，
+ * 不是用户可调的版面参数。
  */
 data class PrintParams(
     val up: Int = 4,
@@ -40,12 +41,12 @@ data class PrintParams(
  * S5-P4 A3：「发票」模板 = **参数预设**（语义镜像 `:cli` 的 `Main.PRESETS` + `applyPreset()`，S4-B6/FR-223）。
  *
  * 与桌面那份的**唯一差别** = `trim`：桌面 `invoice` 是 `trim=true`，设备侧是 `trim=false`
- * （宿主裁定 H4/D3-A：手机上没有裁边尺，`AppPdfLoader.load` 对 `trim=true` 直接报错）。
+ * （设备侧 trim 要现场渲图求墨迹盒，模板保守地不替用户裁；S5-P4 §2b 的开关留给用户自己勾）。
  * 四个字段都是「用户给的数」，不含几何（B1-2）。
  */
 data class Preset(val up: Int, val paper: String, val order: PageOrder, val trim: Boolean)
 
-/** 设备侧的模板表（与 `:cli` 的 `PRESETS` 同名同项；只有 `trim` 那一项按 H4 换成 false）。 */
+/** 设备侧的模板表（与 `:cli` 的 `PRESETS` 同名同项；只有 `trim` 那一项按 §2b 的保守口径留 false）。 */
 val PRESETS: Map<String, Preset> = mapOf("invoice" to Preset(up = 4, paper = "a4", order = PageOrder.ACROSS, trim = false))
 
 /** 模板能改的四个字段名（与 `:cli` 的 `explicitFlags` 同一套语义：显式给过的赢）。 */

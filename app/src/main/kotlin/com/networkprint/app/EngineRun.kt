@@ -8,6 +8,7 @@ import com.networkprint.core.LayoutFailure
 import com.networkprint.core.OneToOnePolicy
 import com.networkprint.core.Papers
 import com.networkprint.core.Plan
+import com.networkprint.core.Warning
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -22,12 +23,15 @@ sealed class RunResult {
     /**
      * `dpiHints` = 本轮需要提示的照片格（S5-P4 A4）：UI 渲在预览下方，自检把它送进 logcat（判据 5 的原文），
      * 两边读的是同一份计算结果（不是两条实现）。计算本身在 [photoDpiHints]，只读现成的 plan。
+     * `loaderWarnings` = 加载期的 warning（S5-P4 §2b 的 `trim-inactive`）：与 plan.warnings 一起写进 plan.json，
+     * UI 的结果行也把两边拼起来显示——「不静默」在设备侧就是这三处（文件 / 页面 / logcat）。
      */
     data class Ok(
         val plan: Plan,
         val planJsonFile: File,
         val outPdfFile: File,
         val dpiHints: List<DpiHint> = emptyList(),
+        val loaderWarnings: List<Warning> = emptyList(),
     ) : RunResult()
     data class Fail(val rc: Int, val text: String) : RunResult()
 }
@@ -71,7 +75,7 @@ object EngineRun {
                 File(outDir, "resolved.json").writeText(resolvedJson(params))
                 val pdfFile = File(outDir, "out.pdf")
                 BufferedOutputStream(FileOutputStream(pdfFile)).use { AppPdfImposer.impose(src, plan, it) }
-                RunResult.Ok(plan, jsonFile, pdfFile, photoDpiHints(plan, src.allImages()))
+                RunResult.Ok(plan, jsonFile, pdfFile, photoDpiHints(plan, src.allImages()), src.warnings)
             } finally {
                 src.close()
             }
@@ -81,8 +85,8 @@ object EngineRun {
             RunResult.Fail(RC_INPUT, "参数不对：${e.message}")
         } catch (e: IOException) {
             // D-5：文件被删 / 加密 / 损坏（PDFBox 的 InvalidPasswordException 也是 IOException 的子类），
-            // 以及「设备侧裁白边没有 ghostscript 这条路」——同一条出口，都有原文，都不静默。
-            RunResult.Fail(RC_INPUT, "读不了这个文件（被删／加密／损坏），或这条参数在本机不可用：${e.message}")
+            // 以及裁白边渲页时 pdfbox-android 报错——同一条出口，都有原文，都不静默。
+            RunResult.Fail(RC_INPUT, "读不了这个文件（被删／加密／损坏）：${e.message}")
         } catch (e: Exception) {
             RunResult.Fail(RC_UNEXPECTED, "失败：${e::class.java.simpleName}：${e.message}")
         }

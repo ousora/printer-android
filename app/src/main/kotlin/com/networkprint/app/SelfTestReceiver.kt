@@ -25,8 +25,8 @@ import kotlin.concurrent.thread
  *    不弹系统打印界面、不出纸）；
  *  · `--ez print true` [+ `--es jobname <名>`] → 真送打（判据 4；界面上的「打印」仍由**用户**点，H3）；
  *  · `--es directpdf <设备上的路径>` → 跳过引擎，直接对这份**已经拼好**的 PDF 做上面三条腿。
- *    这条是宿主裁定 D3-A：裁白边产物由 Linux 侧 `nupcli --trim` 产出后 `adb push` 上来，
- *    设备侧不算裁边尺（`AppPdfLoader` 的 trim 缺口照旧）。
+ *    这条是宿主裁定 D3-A 的直打腿（桌面 `nupcli --trim` 产物推上来只预览 + 送打；设备侧自己的裁白边
+ *    走 `--ez trim true`，见 `AppInkTrim`）。
  *
  * S5-P4 加的两条（判据 3/4/5 的入口，仍走同一条 [EngineRun] 管线）：
  *  · `--es input <a,b,c,…>` → **多文件**（逗号分隔，顺序 = 给出的顺序，不排序；裁定 H2）。单值照旧有效
@@ -144,6 +144,8 @@ class SelfTestReceiver : BroadcastReceiver() {
             for ((i, hint) in result.dpiHints.withIndex()) {
                 Log.i(TAG, "selftest 照片提示 ${i + 1}/${result.dpiHints.size}：${hint.text()}")
             }
+            // S5-P4 §2b：加载期 warning（trim-inactive）也进 logcat：勾了裁白边却没生效时，不能只在 plan.json 里
+            for (w in result.loaderWarnings) Log.i(TAG, "selftest 提示 ${w.code}：${w.srcLabel} ${w.message}")
             EngineRun.RC_OK
         }
         is RunResult.Fail -> {

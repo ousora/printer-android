@@ -10,6 +10,7 @@ import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.cos.COSNumber
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.rendering.PDFRenderer
 import java.io.File
 import java.io.IOException
 
@@ -33,10 +34,12 @@ import java.io.IOException
  *  · 判据 6 `ondevice_pdf_valid`：`out.pdf` 的每个 Form XObject 无 `/Matrix`、`/BBox` = 来源页 MediaBox；
  *  · 判据 7 `app_no_geometry`：本文件里不许出现 mm/pt 换算、纸尺寸、格子或缩放算式（几何只在 `:core`）。
  *
- * 与 `:pdfbox` **故意不同**的一条（写明白，不藏着）：裁白边。`:pdfbox` 的墨迹盒来自 ghostscript 的
- * `%%BoundingBox:`（与原型同一把尺，layout-spec §1 第 3 条）；Android 上没有 `gs` 进程，也没有别的
- * 「同一把尺」可换 ⇒ `trim=true` 在这里抛 IOException（brief §2 D-5 的人话文案），
- * **不静默退回 MediaBox**（那会让裁白边看起来生效而其实没生效）。因此本文件不做 mm→pt 换算。
+ * 与 `:pdfbox` **故意不同**的一条（写明白，不藏着）：裁白边的**尺**。`:pdfbox` 的墨迹盒来自 ghostscript 的
+ * `%%BoundingBox:`（与原型同一把尺，layout-spec §1 第 3 条）；Android 上没有 `gs` 进程 ⇒ 设备侧改用
+ * [AppInkTrim]（200 dpi 位图 + 灰度阈值 235）求墨迹盒，再交给**同一份** `:core` 的 `resolveSourceRect`
+ * （退化/越界 ⇒ 退回 MediaBox + `trim-inactive` warning，与桌面同一条路径）。两把尺的差只由
+ * `device_trim_no_content_cut`（300 dpi、阈值 250、四边各 ≥1pt 的反证）兜底，**不放宽 parity 的容差**
+ * （parity 只覆盖 trim=false）。图片输入**不裁**（整张即内容），勾了 trim 时发一条 `trim-inactive` 说明。
  *
  * S5-P4 A1 加的图片腿（[image] / [images]）镜像的是 `:pdfbox` 的 `SourceBundle.image()` +
  * `PdfBoxLoader.load()` 里那段按扩展名分流的代码：`docIndex` 在两条腿上是**同一个序号** ⇒
@@ -45,7 +48,7 @@ import java.io.IOException
  */
 internal class AppSourceBundle(
     val sources: List<SourcePage>,
-    /** 设备侧没有裁白边 ⇒ 本段不产生 warning；字段形状仍与 `:pdfbox` 的 SourceBundle 一致（plan.json 的 warnings 腿）。 */
+    /** `trim=true` 时这里会有 `trim-inactive`（墨迹盒退化/贴边/越界或图片输入）：字段形状与 `:pdfbox` 的 SourceBundle 一致。 */
     val warnings: List<Warning>,
     private val documents: Map<Int, PDDocument>,
     private val images: Map<Int, ImageSource> = emptyMap(),
@@ -99,17 +102,11 @@ internal object AppPdfLoader {
      * （`BitmapFactory` 读尺寸 + 无损重嵌，2026-12-06 宿主更正后的口径：手机解不出来的才拒绝，给人话）；
      * 其余走 `PDDocument.load`。输入顺序就是 `files` 的顺序，不排序（裁定 H2）。
      *
-     * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法 / PNG 输入（用法错，rc=2）
-     * @throws IOException 文件读不了或加密；或 `trim=true`（本机没有 ghostscript 这条路）
+     * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法 / 手机解不出的图片格式（用法错，rc=2）
+     * @throws IOException 文件读不了或加密；或渲页求墨迹盒时 pdfbox-android 报错
      */
     fun load(context: Context, files: List<String>, trim: Boolean): AppSourceBundle {
         require(files.isNotEmpty()) { "至少一个输入文件" }
-        if (trim) {
-            throw IOException(
-                "裁白边在本机不可用：墨迹盒要 ghostscript 的 %%BoundingBox（与原型同一把尺），" +
-                    "Android 上没有 gs 进程；本段不换尺子、也不静默退回 MediaBox（归 S3-P2b）",
-            )
-        }
         // pdfbox-android 的 cmap/字体资源在 APK 的 assets 里，不 init 就读不到（implementation-plan §2：
         // 「Android 专有的（PDFBoxResourceLoader.init、临时目录）留在 :app」）。
         if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
@@ -142,22 +139,46 @@ internal object AppPdfLoader {
                         originYpt = 0.0,
                         rotate = 0,
                     )
+                    if (trim) {
+                        // 图片没有「内容盒」这回事（整张都是墨迹）⇒ 整张参与排版，不裁。照 §1 第 3 条的
+                        // 退化口径发同一条 code（不静默：用户勾了裁白边就该看见这张没裁，与 :pdfbox 同一条）。
+                        warnings += trimInactive(
+                            docIndex, 0, "${file.name} p1",
+                            "图片输入没有内容盒（整张即内容），这张不裁白边：${file.name}",
+                        )
+                    }
                     continue
                 }
                 val doc = PDDocument.load(file)
                 documents[docIndex] = doc
+                // 只有 trim=true 才建渲染器（trim=false 的字节路径与 S5-P4 之前逐字一致，parity 不受影响）
+                val renderer = if (trim) PDFRenderer(doc) else null
                 for (i in 0 until doc.numberOfPages) {
                     val page = doc.getPage(i)
                     val label = "${file.name} p${i + 1}"
                     val mediaBox = page.mediaBox
-                    // 与 nup.py:153 / :pdfbox 同口径：源矩形 = 页的 MediaBox（本段不裁白边 ⇒ 没有墨迹盒）
+                    // 与 nup.py:153 / :pdfbox 同口径：源矩形 = 页的 MediaBox（trim 时换成墨迹盒）
                     val media = RectPt(
                         mediaBox.lowerLeftX.toDouble(), mediaBox.lowerLeftY.toDouble(),
                         mediaBox.width.toDouble(), mediaBox.height.toDouble(),
                     )
                     val rotate = normalizeRotate(rawRotate(page, label))
-                    // 出口走 :core 的 resolveSourceRect（同一份判定，app 侧不自己判越界）：无墨迹盒 ⇒ MediaBox。
-                    val rect = resolveSourceRect(media, null, 0.0) ?: media
+                    val ink = if (renderer != null) {
+                        val outcome = AppInkTrim.inkBox(renderer, i, page, rotate, media, label)
+                        if (outcome.ink == null) {
+                            warnings += trimInactive(docIndex, i, label, "墨迹盒退化，这页退回 MediaBox（裁白边没生效）：" + outcome.note)
+                        }
+                        outcome.ink
+                    } else {
+                        null
+                    }
+                    // 出口走 :core 的 resolveSourceRect（同一份判定，app 侧不自己判越界）：
+                    // 无墨迹盒 ⇒ MediaBox；有墨迹盒 ⇒ 墨迹盒 + 2pt 安全带（= resolveSourceRect 的 inset）。
+                    val resolved = resolveSourceRect(media, ink, if (trim) AppInkTrim.SAFETY_PT else 0.0)
+                    if (trim && ink != null && resolved == null) {
+                        warnings += trimInactive(docIndex, i, label, "墨迹盒越出 MediaBox（±2pt 容差外），这页退回 MediaBox（裁白边没生效）")
+                    }
+                    val rect = resolved ?: media
                     sources += SourcePage(
                         docIndex = docIndex,
                         pageIndex = i,
@@ -176,4 +197,8 @@ internal object AppPdfLoader {
         }
         return AppSourceBundle(sources, warnings, documents, images)
     }
+
+    /** `trim-inactive` 的唯一说法（照 `:pdfbox` 的 code/severity）：墨迹盒不可用时代价最小的是退回整页，但不是静默。 */
+    private fun trimInactive(docIndex: Int, pageIndex: Int, label: String, message: String): Warning =
+        Warning(code = "trim-inactive", severity = "warning", docIndex = docIndex, pageIndex = pageIndex, srcLabel = label, message = message)
 }

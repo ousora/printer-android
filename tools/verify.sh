@@ -6618,12 +6618,12 @@ PY
   exit $?
 fi
 # ================================================================ S5-P4 分支（docs/briefs/S5-P4.md §6）
-# 6 名判据 + gate_contract（名字进 EXPECTED_S5P4）= 7 条发射（brief §6 于 2026-12-06 加了一条）：
+# 8 名判据 + gate_contract（名字进 EXPECTED_S5P4）= 9 条发射（brief §6 + §2b 于 2026-12-06 加了裁白边两条）：
 #   1 s4p3_gate  2 device_image_passthrough  3 device_mixed_parity  4 device_preset_button  5 photo_dpi_hint
-#   6 device_image_other_formats  + gate_contract（第 7 条发射）
+#   6 device_image_other_formats  7 device_trim_no_content_cut  8 device_trim_gain  + gate_contract（第 9 条发射）
 # **零调用 add_skipped**（brief §6 抬头：设备不在 = 红）；每条判据后跟 guard_segment（§9.t：判据蒸发必须可见）。
-# 顺序不是随意的：判据 2–6 全部依赖本分支自己现跑的 prep（样本、APK、launcher、装机 + 新鲜度）。
-# prep 没成就把 prep_note 交给判据 2–6 ⇒ 它们记红而不是 skipped（与 S3-P2a 的 installs_ok 闸门同一条口径）。
+# 顺序不是随意的：判据 2–8 全部依赖本分支自己现跑的 prep（样本、APK、launcher、装机 + 新鲜度）。
+# prep 没成就把 prep_note 交给判据 2–8 ⇒ 它们记红而不是 skipped（与 S3-P2a 的 installs_ok 闸门同一条口径）。
 # 新鲜度只比**设备自己的时钟**（0b/0c）：lastUpdateTime（设备）>= 本轮构建完成那一瞬的设备自报 epoch；
 # 不拿本机 mtime 与设备时钟比（两台机器实测差 10–20 s，注入格 e 第一轮就是被这个差撞红的）。
 #
@@ -7646,13 +7646,316 @@ PY
     guard_segment $? "device_image_other_formats" "S5-P4 §6 其它图片格式无损腿"
   fi
 
-  # ---- 7) gate_contract（brief §6 #7）：EXPECTED_S5P4 恰 6 名且与发射集合相等；skipped 在本分支算红
+  # ---- 7) device_trim_no_content_cut（brief §2b A5 第一条）：宿主那把尺（300 dpi、阈值 <250）求出的墨迹盒
+  #      必须被设备 plan（trim 开）该格的 srcOrigin/srcWidth/srcHeight 四边各包住 ≥1pt；图片源 =「整张即内容」。
+  #      为什么这是两条判据而不是一条：这条管「不许裁掉内容」（尺子精度无关的机械表达），
+  #      下一条管「裁了有没有赚到」（minScale/字号/版数），两者可以一绿一红（注入格 f 就只该红这一条）。
+  if [ -n "$prep_note" ]; then
+    add_check "device_trim_no_content_cut" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
+    add_check "device_trim_gain" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
+  else
+    trim_inputs=$(ls "$samples_dir"/inv-*.pdf "$samples_dir"/inv-*.jpg 2>/dev/null | sort)
+    trim_ntot=$(printf '%s\n' "$trim_inputs" | grep -c .)
+    trim_dev_list=""
+    trim_push_note=""
+    for f in $trim_inputs; do
+      b=$(basename "$f")
+      trim_dev_list="$trim_dev_list${trim_dev_list:+,}$dev_in/$b"
+      timeout 120 adb -s "$device" push "$f" "$dev_in/$b" > "$dir/push.trim.$b.txt" 2>&1
+      [ $? -ne 0 ] && trim_push_note="$trim_push_note push $b 失败;"
+      lsha=$(sha256sum "$f" | awk '{print $1}')
+      dsha=$(timeout 60 adb -s "$device" shell sha256sum "$dev_in/$b" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+      [ "$lsha" != "$dsha" ] && trim_push_note="$trim_push_note $b 设备上 sha $dsha ≠ 本机 $lsha;"
+    done
+    [ "$trim_ntot" -ne 12 ] && trim_push_note="$trim_push_note 样本共 $trim_ntot 个（要 8 PDF + 4 JPG = 12）"
+    # 宿主那把尺：每份 PDF 在 300 dpi 渲一页灰阶（图片源不渲：整张即内容，见 brief §2b A5）
+    mkdir -p "$dir/trim300"
+    trim_render_note=""
+    for f in $trim_inputs; do
+      case "$f" in
+        *.pdf)
+          b=$(basename "$f" .pdf)
+          timeout 120 pdftoppm -gray -r 300 -f 1 -l 1 "$f" "$dir/trim300/$b" > "$dir/trimrender.$b.txt" 2>&1
+          [ $? -ne 0 ] && trim_render_note="$trim_render_note 渲不了 $b（exit $?，日志 $dir/trimrender.$b.txt）；"
+          ;;
+      esac
+    done
+    # 桌面 gs 口径的对照数（brief §2b：只报备两把尺的差，不作断言）
+    timeout 300 "$nupcli_bin" --up 4 --paper a4 --order across --margin 4 --trim \
+      -o "$dir/trim.linux.pdf" --plan-json "$dir/trim.linux.plan.json" $trim_inputs > "$dir/trim.nupcli.txt" 2>&1
+    trim_nup_rc=$?
+    WANT_RC=0; WANT_FILES=1
+    run_round trim --es input "$trim_dev_list" --ez trim true --ei up 4 --es paper a4 --es order across --es margin 4
+    trim_round_note="$round_note"
+    python3 - "$dir/plan.trim.json" "$samples_dir" "$dir/trim300" "$trim_nup_rc" \
+              "$trim_round_note" "$fresh_note" "$trim_push_note" "$trim_render_note" <<'PY' >> "$checks_file"
+import glob, json, os, re, subprocess, sys
+
+plan_p, samples_dir, render_dir, nup_rc_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+round_note, fresh_note, push_note, render_note = sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]
+nup_rc = int(nup_rc_raw)
+INK_THRESHOLD = 250          # 宿主那把尺更严（设备侧 235）：淡底纹/浅章都算内容
+MIN_MARGIN_PT = 1.0
+problems, evidence = [], []
+
+
+def pgm_bbox(path):
+    """P5 灰阶位图里「像素 <250」的包围盒（含端点）。纯 stdlib：判据不引 PIL/numpy。"""
+    data = open(path, "rb").read()
+    if data[0:2] != b"P5":
+        raise ValueError(f"{path} 不是 P5 PGM")
+    idx, tok = 2, []
+    while len(tok) < 3:
+        while data[idx:idx + 1].isspace():
+            idx += 1
+        if data[idx:idx + 1] == b"#":
+            while data[idx:idx + 1] not in (b"\n", b""):
+                idx += 1
+            continue
+        start = idx
+        while not data[idx:idx + 1].isspace():
+            idx += 1
+        tok.append(int(data[start:idx]))
+    idx += 1
+    w, h, _mx = tok
+    px = data[idx:]
+    if len(px) < w * h:
+        raise ValueError(f"{path} 像素不足：{len(px)} < {w}×{h}")
+    x0, y0, x1, y1 = w, -1, -1, -1
+    for y in range(h):
+        row = px[y * w:(y + 1) * w]
+        lo = next((i for i, v in enumerate(row) if v < INK_THRESHOLD), None)
+        if lo is None:
+            continue
+        hi = len(row) - 1 - next(i for i, v in enumerate(reversed(row)) if v < INK_THRESHOLD)
+        if y0 < 0:
+            y0 = y
+        y1 = y
+        x0 = min(x0, lo)
+        x1 = max(x1, hi)
+    return w, h, (x0, y0, x1, y1)
+
+
+def page_geometry(path):
+    """pdfinfo -box 的 MediaBox + /Rotate（宿主渲图用的就是 MediaBox；样例两份盒相同）。"""
+    out = subprocess.run(["pdfinfo", "-box", "-f", "1", "-l", "1", path],
+                         capture_output=True, text=True, timeout=60).stdout
+    mb = re.search(r"MediaBox:\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)", out)
+    if not mb:
+        raise ValueError(f"pdfinfo 里没有 MediaBox：{path}")
+    rot = re.search(r"Page\s+1\s+rot:\s+(\d+)", out)
+    return [float(v) for v in mb.groups()], (int(rot.group(1)) if rot else 0)
+
+
+def to_page(box, w, h, media, rot):
+    """位图像素包围盒（显示方向）→ 页面用户空间（未旋转、y 向上），与设备侧 AppInkTrim 的折算同一条约定。"""
+    bx0, by0, bx1, by1 = media
+    pw = bx1 - bx0
+    ph = by1 - by0
+    sx = w / pw
+    sy = h / ph
+    u0, v0 = box[0] / sx, box[1] / sy
+    u1, v1 = (box[2] + 1) / sx, (box[3] + 1) / sy
+    xs, ys = [], []
+    for u, v in ((u0, v0), (u1, v0), (u0, v1), (u1, v1)):
+        if rot == 90:
+            x, y = bx0 + v, by0 + u
+        elif rot == 180:
+            x, y = bx0 + pw - u, by0 + v
+        elif rot == 270:
+            x, y = bx0 + pw - v, by0 + ph - u
+        else:
+            x, y = bx0 + u, by0 + ph - v
+        xs.append(x)
+        ys.append(y)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def jpeg_dims(path):
+    b = open(path, "rb").read()
+    i = 2
+    while i + 9 < len(b):
+        if b[i] != 0xFF:
+            i += 1
+            continue
+        m = b[i + 1]
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6])
+        if m == 0x01 or 0xD0 <= m <= 0xD9:
+            i += 2
+            continue
+        seg = (b[i + 2] << 8) | b[i + 3]
+        if seg <= 0:
+            break
+        i += 2 + seg
+    raise ValueError(f"读不出 JPEG 的 SOF：{path}")
+
+
+if push_note:
+    problems.append("push/核对失败：" + push_note)
+if render_note:
+    problems.append("宿主 300 dpi 渲图失败：" + render_note)
+if not os.path.isfile(plan_p):
+    problems.append(f"设备 trim 轮 plan 没拉到（{plan_p}）：{round_note}")
+
+sources = sorted(glob.glob(os.path.join(samples_dir, "inv-*.pdf")) + glob.glob(os.path.join(samples_dir, "inv-*.jpg")))
+if len(sources) != 12:
+    problems.append(f"样本 {len(sources)} 个（要 8 PDF + 4 JPG = 12）")
+
+plan = None
+if not problems:
+    try:
+        plan = json.load(open(plan_p, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{plan_p} 读不了（{e}）")
+
+if plan is not None:
+    by_label = {}
+    for sheet in plan.get("sheets") or []:
+        for pl in sheet.get("placements") or []:
+            by_label[str(pl.get("srcLabel"))] = pl
+    if len(by_label) != 12:
+        problems.append(f"设备 trim 轮 placements 的 srcLabel 去重后 {len(by_label)} 个（要 12）")
+    for path in sources:
+        name = os.path.basename(path)
+        label = name + " p1"
+        pl = by_label.get(label)
+        if pl is None:
+            problems.append(f"{label}：设备 plan 里没有这一格")
+            continue
+        dx = float(pl.get("srcOriginXpt"))
+        dy = float(pl.get("srcOriginYpt"))
+        dw = float(pl.get("srcWidthPt"))
+        dh = float(pl.get("srcHeightPt"))
+        if name.lower().endswith((".jpg", ".jpeg")):
+            # 图片不裁（brief §2b A5）：源矩形必须**就是整张图**（px 当 pt，与 loader 同一口径）
+            wpx, hpx = jpeg_dims(path)
+            if max(abs(dx), abs(dy), abs(dw - wpx), abs(dh - hpx)) > 1e-6:
+                problems.append(
+                    f"{label}：图片格被裁了（srcOrigin {dx:.3f},{dy:.3f} / {dw:.3f}×{dh:.3f}pt，"
+                    f"整张是 {wpx}×{hpx}pt）——brief §2b：图片输入不裁"
+                )
+            else:
+                evidence.append(f"{label} 整张 {wpx}×{hpx}pt 不裁（原点 0,0）")
+            continue
+        renders = glob.glob(os.path.join(render_dir, name[:-4] + "-*.pgm"))
+        if len(renders) != 1:
+            problems.append(f"{label}：宿主 300 dpi 渲图 {len(renders)} 份（要 1）")
+            continue
+        media, rot = page_geometry(path)
+        w, h, box = pgm_bbox(renders[0])
+        if box[2] < 0:
+            problems.append(f"{label}：宿主 300 dpi 渲图里一个 <{INK_THRESHOLD} 的像素都没有")
+            continue
+        hx0, hy0, hx1, hy1 = to_page(box, w, h, media, rot)
+        margins = (hx0 - dx, hy0 - dy, (dx + dw) - hx1, (dy + dh) - hy1)
+        if min(margins) < MIN_MARGIN_PT:
+            problems.append(
+                f"{label}：设备源矩形越界/贴边（四边余量 {','.join(f'{m:.2f}' for m in margins)}pt，"
+                f"要各 ≥{MIN_MARGIN_PT}pt；设备 [{dx:.2f},{dy:.2f} {dw:.2f}×{dh:.2f}] vs 宿主 [{hx0:.2f},{hy0:.2f} {hx1-hx0:.2f}×{hy1-hy0:.2f}]）"
+            )
+        else:
+            evidence.append(
+                f"{label} 宿主盒 [{hx0:.2f},{hy0:.2f} {hx1-hx0:.2f}×{hy1-hy0:.2f}] ⊂ 设备 "
+                f"[{dx:.2f},{dy:.2f} {dw:.2f}×{dh:.2f}]（四边余量 {','.join(f'{m:.2f}' for m in margins)}pt）"
+            )
+
+detail = (
+    f"12 个源逐个核过（宿主 300 dpi、阈值 <{INK_THRESHOLD} 求墨迹盒）：" + "；".join(evidence) +
+    f"。口径：PDF 页断言设备 srcOrigin/srcWidth/srcHeight 完整包住宿主盒且四边各 ≥{MIN_MARGIN_PT}pt"
+    "（宿主那把尺更严 = 阈值 250 > 设备 235、dpi 300 > 200 ⇒ 这条就是「不许裁掉正常内容」的机械表达）；"
+    "图片源不裁（brief §2b A5：整张即内容）⇒ 断言设备源矩形**就等于整张图**（比包住更硬：根本没裁）。"
+    f"本轮绑定：{round_note}；新鲜度：{fresh_note}"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+)
+print(json.dumps({"name": "device_trim_no_content_cut", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "device_trim_no_content_cut" "S5-P4 §7 裁白边不裁内容腿"
+
+    # ---- 8) device_trim_gain（brief §2b A5 第二条）：trim 开时有赚头 —— minScale ≥ 0.65、等效字号 ≥ 6.0pt、
+    #      sheets == 3 / placements == 12；桌面 gs 口径的同一组数只贴进 detail 作对照（不作断言）。
+    python3 - "$dir/plan.trim.json" "$dir/trim.linux.plan.json" "$trim_nup_rc" "$trim_round_note" "$fresh_note" <<'PY' >> "$checks_file"
+import json, os, sys
+
+plan_p, linux_p, nup_rc_raw, round_note, fresh_note = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+nup_rc = int(nup_rc_raw)
+MIN_SCALE = 0.65
+MIN_FONT_PT = 6.0
+BODY_PT = 24.0
+problems, evidence = [], []
+
+
+def read_plan(path, label):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{label}：{path} 读不了（{e}）")
+        return None
+
+
+def numbers(plan):
+    sheets = plan.get("sheets") or []
+    scales = [float(pl.get("scale")) for s in sheets for pl in (s.get("placements") or [])]
+    per_sheet = [min((float(pl.get("scale")) for pl in (s.get("placements") or [])), default=None) for s in sheets]
+    return sheets, scales, per_sheet
+
+
+dev = read_plan(plan_p, "设备 trim 轮 plan")
+if dev is not None:
+    sheets, scales, per_sheet = numbers(dev)
+    placements = sum(len(s.get("placements") or []) for s in sheets)
+    if len(sheets) != 3:
+        problems.append(f"设备 trim 轮 sheets = {len(sheets)}，要 3")
+    if placements != 12:
+        problems.append(f"设备 trim 轮 placements = {placements}，要 12")
+    if not scales:
+        problems.append("设备 trim 轮没有任何 placement ⇒ minScale 无从判定")
+    else:
+        mn = min(scales)
+        font = BODY_PT * mn
+        if mn < MIN_SCALE:
+            problems.append(f"设备 trim 轮 minScale = {mn:.6f} < {MIN_SCALE}（裁了白边却没赚到）")
+        if font < MIN_FONT_PT:
+            problems.append(f"设备 trim 轮等效字号 = {font:.4f}pt < {MIN_FONT_PT}pt")
+        evidence.append(
+            f"设备 plan（trim 开）：sheets={len(sheets)} / placements={placements} / minScale={mn:.6f}（要 ≥{MIN_SCALE}）/ "
+            f"等效字号={font:.4f}pt（24pt 口径，要 ≥{MIN_FONT_PT}pt）/ 逐版 minScale={['%.6f' % v if v is not None else 'null' for v in per_sheet]}"
+        )
+
+# 桌面 gs 口径的对照：只报备两把尺的差（brief §2b 明确「不作断言」）
+ref_text = f"桌面 gs 口径参照没跑出来（nupcli exit {nup_rc}，日志 tmp/S5-P4/trim.nupcli.txt）"
+if nup_rc == 0 and os.path.isfile(linux_p):
+    try:
+        lin = json.load(open(linux_p, encoding="utf-8"))
+        lsheets, lscales, lper = numbers(lin)
+        if lscales:
+            lmn = min(lscales)
+            ref_text = (
+                f"桌面 gs 口径（--trim，不作断言）：sheets={len(lsheets)} / placements={sum(len(s.get('placements') or []) for s in lsheets)} / "
+                f"minScale={lmn:.6f} / 等效字号={BODY_PT * lmn:.4f}pt / 逐版={['%.6f' % v if v is not None else 'null' for v in lper]}"
+            )
+    except Exception as e:
+        ref_text = f"桌面 gs 口径参照读不了（{e}）"
+
+detail = (
+    "；".join(evidence) + f"。{ref_text}。"
+    "口径：这条只问「裁了有没有赚到」（brief §2b 的数不许放宽）；「有没有裁掉内容」由 device_trim_no_content_cut 用"
+    "宿主 300 dpi / 阈值 250 的尺兜底，两条一起才允许设备 trim 上桌。"
+    f"本轮绑定：{round_note}；新鲜度：{fresh_note}"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}。{ref_text}"
+)
+print(json.dumps({"name": "device_trim_gain", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "device_trim_gain" "S5-P4 §8 裁白边收益腿"
+  fi
+
+  # ---- 9) gate_contract（brief §6 #9 + §2b）：EXPECTED_S5P4 恰 8 名且与发射集合相等；skipped 在本分支算红
   python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
 import json, sys
 
 EXPECTED_S5P4 = {
     "s4p3_gate", "device_image_passthrough", "device_mixed_parity", "device_preset_button", "photo_dpi_hint",
-    "device_image_other_formats",
+    "device_image_other_formats", "device_trim_no_content_cut", "device_trim_gain",
 }
 MIN_DETAIL = 8
 try:
@@ -7669,10 +7972,10 @@ thin = sorted({str(c.get("name")) for c in checks
 ok = not (missing or extra or dupes or skipped or thin)
 if ok:
     detail = (f"期望 {len(EXPECTED_S5P4)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
-              f"发射总数 = {len(EXPECTED_S5P4)} + 1 = {len(names) + 1} 条（brief §6 抬头的「6 名 + gate_contract = 7 条发射」）；"
+              f"发射总数 = {len(EXPECTED_S5P4)} + 1 = {len(names) + 1} 条（brief §6 抬头 + §2b 的「8 名 + gate_contract = 9 条发射」）；"
               f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped，"
-              "brief §6 抬头：设备不在 = 红）。口径：这七条守的是「JPEG 直嵌不重编码 + 其它格式无损重嵌（比像素） + "
-              "12 文件混排与桌面逐字段一致 + 模板解析与显式优先 + 照片 dpi 提示只提示不阻断 + S4 那条链没被本轮改动打断」；"
+              "brief §6 抬头：设备不在 = 红）。口径：这九条守的是「JPEG 直嵌不重编码 + 其它格式无损重嵌（比像素） + "
+              "12 文件混排与桌面逐字段一致 + 模板解析与显式优先 + 照片 dpi 提示只提示不阻断 + 设备侧裁白边不裁掉内容且确有收益 + S4 那条链没被本轮改动打断」；"
               "纸面对不对由用户目视（brief §8 #7）")
 else:
     detail = (f"契约破了：应有 {len(EXPECTED_S5P4)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S5P4) + 1}，实到 {len(names) + 1}）。"

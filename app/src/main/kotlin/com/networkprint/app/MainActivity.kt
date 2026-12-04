@@ -222,7 +222,7 @@ private fun NetworkPrintScreen(state: UiState) {
             }
 
             // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 不裁白边 = PRESETS["invoice"]）。
-            // 按钮上注明「不裁白边」（裁定 H4：设备侧没有裁边尺，模板也不把它打开）。
+            // 按钮上注明「不裁白边」（模板保守地不替用户裁；S5-P4 §2b 的裁白边开关由用户自己勾）。
             // 模板之后的手动改动（上面的档位 / 下面的页序、纸张）仍然是**显式参数** ⇒ 压过模板（照 :cli 的 H4）。
             val invoicePreset = PRESETS.getValue("invoice")
             if (presetMatches(state.params, invoicePreset)) {
@@ -275,14 +275,17 @@ private fun NetworkPrintScreen(state: UiState) {
                     modifier = Modifier.width(180.dp),
                 )
                 Column {
-                    // 宿主裁定 D3-A（硬要求）：设备侧没有裁白边那把尺（没有 ghostscript 的 %%BoundingBox，
-                    // `AppPdfLoader.load` 对 trim=true 抛 IOException），所以这条摆成**诚实的禁用**：
-                    // 勾不动，旁边一句人话，点击不会走到那条 IOException 才报错。
-                    Switch(checked = false, enabled = false, onCheckedChange = { })
-                    Text("裁白边（本机不可用）")
+                    // S5-P4 §2b A5（宿主 2026-12-06 裁定、用户批准）：裁白边在设备侧可用——PDF 页按 200dpi
+                    // 墨迹盒 + 2pt 安全带参与排版，图片不裁（整张即内容），墨迹盒退化时退回整页并报 trim-inactive。
+                    // 打开后 LaunchedEffect 的 key 变了就重跑一轮（与其它参数同一条防抖）。
+                    Switch(
+                        checked = state.params.trim,
+                        onCheckedChange = { state.params = state.params.copy(trim = it) },
+                    )
+                    Text(if (state.params.trim) "裁白边（PDF 页自动裁，照片不裁）" else "不裁白边")
                 }
             }
-            Text(TRIM_UNAVAILABLE_TEXT, color = MaterialTheme.colorScheme.error)
+            Text(TRIM_HINT_TEXT, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.marginText.toDoubleOrNull() == null || state.marginText.toDoubleOrNull()!! < 0.0) {
                 Text("边距要非负数字（mm）", color = MaterialTheme.colorScheme.error)
             }
@@ -366,7 +369,8 @@ private fun ResultLine(result: RunResult.Ok) {
             "正文 24pt → 约 ${ptText(equivalentPt)}pt（等效字号，FR-225）",
     )
     Text("产物：${result.outPdfFile.path} ｜ ${result.planJsonFile.path}")
-    val warnings = plan.warnings
+    // 加载期 warning（trim-inactive）与 plan.warnings 统一显示：勾了裁白边却没生效时用户要看得见
+    val warnings = result.loaderWarnings + plan.warnings
     if (warnings.isNotEmpty()) {
         Text("提示：${warnings.joinToString(" ｜ ") { "${it.code}：${it.message}" }}")
     }
@@ -420,6 +424,6 @@ private const val EXTRA_DEBUG_INPUT = "debug-input"
 /** H5：进度只在「多文件」或「>10 页」时出现。 */
 private const val PROGRESS_PAGE_THRESHOLD = 10
 
-/** 宿主裁定 D3-A 的文案半边：裁白边在桌面端做，手机只预览 + 打印已经拼好的那份。 */
-private const val TRIM_UNAVAILABLE_TEXT =
-    "手机上暂不支持裁白边：请先在桌面端用 nupcli --trim 预裁并把版面拼好，再把那份 PDF 传上来预览与打印。"
+/** S5-P4 §2b 的文案半边：裁白边在设备侧可用，但退化的那一页会退回整页（结果行里可见 trim-inactive）。 */
+private const val TRIM_HINT_TEXT =
+    "裁白边：PDF 页按 200dpi 墨迹盒自动裁，四周留 2pt 安全带；照片整张不裁。墨迹盒退化（太少/贴边/几乎整页）时退回整页，并在结果里报 trim-inactive。"

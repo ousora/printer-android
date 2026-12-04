@@ -318,6 +318,10 @@ fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {
 | 模板"发票"：A4 4 页版 裁白边 细框 页码，一键套 | 二次使用零调参 |
 | 导出拼版 PDF（分享/存档，FR-217） | 发给别人也能打 |
 
+**S4-P3 已交付（2026-12-04）**：`verify.sh S4-P3` 6 条发射全绿（5 判据 + `gate_contract`），`s3p2b_gate` = 「5 绿 1 红（`paper_log` 超额）」= brief §8 #1 要的形状。交付的是 Linux/cli 腿四项：混排输入按扩展名分流（顺序 = 给出顺序）、1:1 塞不下必 `rc 1` + `one-to-one-does-not-fit`（不缩放）、JPEG 原始字节直嵌 `/DCTDecode`（产物内层流与源逐字节相等）、`--preset invoice`（`up=4 / a4 / trim / order=across`，显式参数优先且在 stderr 点名）。
+两条以后会反复踩到的事实：① **`plan.json` 的字节被 S2-P1c 判据 `paper_log` 的 sha256 绑死** ⇒ 往那份诊断输出里加顶层键会把三条真打记录全部打成红（「解析后的参数」因此走 `--resolved-json`，另开一份文件）；② `*/samples.tsv` 每轮 gate 都被重写（只记「本轮」），真正绑死历史真打的是 `*/print-jobs.tsv`。
+本段**没做**（两条债已进 `docs/backlog.md`）：`:app` 的多选图片 + 「发票」模板按钮（与裁定 D3-A 的裁边限制冲突）；PNG 的「解码 → `/FlateDecode` 重编码」（`:pdfbox` 的 main 禁图像解码库，`pdfbox_module` 在守）。
+
 ### P4 IPP 直连（v0.2）—— 约 10–16 h
 
 | 交付物 | 验收 |

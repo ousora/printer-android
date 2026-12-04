@@ -6473,10 +6473,10 @@ PY
   guard_segment $? "jpeg_dct_passthrough" "S4-P3 §4 JPEG 直嵌腿"
 
   # ---- 5) invoice_preset（brief §6 #5 / B6 / H4）：模板 = 参数预设；显式参数永远赢，且覆盖关系要看得见
-  python3 - "$nupcli_bin" "$samples_dir" "$dir/preset.resolved.json" "$dir/preset-explicit.resolved.json" "$launcher_note" <<'PY' >> "$checks_file"
+  python3 - "$nupcli_bin" "$samples_dir" "$dir/preset.resolved.json" "$dir/preset-explicit.resolved.json" "$dir/preset-position.resolved.json" "$launcher_note" <<'PY' >> "$checks_file"
 import json, os, subprocess, sys
 
-nupcli, samples_dir, res_preset, res_explicit, launcher_note = sys.argv[1:6]
+nupcli, samples_dir, res_preset, res_explicit, res_position, launcher_note = sys.argv[1:7]
 # brief §6 #5 的四字段（order 写的是 fwd）→ :cli/:core 的词表（across|down）。映射只在这里，不给 CLI 加别名。
 ORDER_MAP = {"fwd": "across"}
 EXPECTED = {"up": 4, "paper": "a4", "trim": True, "order": "fwd"}
@@ -6530,8 +6530,21 @@ if not problems:
     else:
         evidence.append(f"冲突格 stderr 原文「{err2.splitlines()[0][:160] if err2 else ''}」")
 
+    # 位置格：显式参数写在 `--preset` **前面**也必须赢。这条专门防「拿默认值与模板值比较」那种错写法：
+    # 记的必须是「这个 flag 有没有被写出来」（`CliOptions.explicitFlags`），不是「值长什么样」。
+    # （`up/paper/order` 的 CLI 默认值与模板值相同 ⇒ 只有 trim（默认 false vs 模板 true）能被单独区分；
+    #  模板格里实到 trim:true 就是「默认值没把模板顶回去」的证据。）
+    p3, params3 = run(["--up", "2", "--preset", "invoice"], res_position)
+    want3 = {"up": 2, "paper": "a4", "trim": True, "order": "across"}
+    if p3.returncode != 0:
+        problems.append(f"位置格（--up 2 写在 --preset 前面）退出码 {p3.returncode}：{(p3.stderr or p3.stdout).strip()[:200]}")
+    if params3 is not None and params3 != want3:
+        problems.append(f"位置格的 resolved-json 实到 {params3}，要 {want3}（显式写在模板前面也算显式）")
+    elif params3 is not None:
+        evidence.append(f"位置格 resolved-json == {params3}（`--up 2` 写在 `--preset invoice` 前面：只有 trim 能从默认值里看出模板生效了）")
+
 detail = (
-    "模板与冲突两格都过：" + "；".join(evidence) +
+    "模板格、冲突格、位置格三格都过：" + "；".join(evidence) +
     "。口径：`--preset` 只是参数预设（H4，不含几何），四字段读的是 `nupcli --resolved-json` 写出的那份文件（解析后的实际值）——"
     "不是 plan.json（那份字节被 S2-P1c 判据 paper_log 与真打记录绑死，加顶层键会把三条真打记录全部打成红）；"
     "`order=fwd` 与 `:cli` 的 `across` 是本分支的词表映射（映射表 " + json.dumps(ORDER_MAP, ensure_ascii=False) +

@@ -196,3 +196,10 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 - **纸超额 1 张**：实打 6（校准 1 + S1 1 + 用户自测自选文件 3 + S3 样张 1），额度 5；责任在宿主（按钮自测阶段未先锁额度）。判据 5 因此**永久红**，是诚实的红。
 - 判据 4 = 对账型（label 存在 / `creation_time` 逐字相等 / 未出纸行 `paper=false`）；**不做活体探针**（D9）。环境前置两次尝试均撤回（D10）——依赖"屏幕亮着/界面在前台"的证据不可机械化。
 - 债：① 用户自选文件路径上判据 4 绑不到字节（产物被后续引擎跑覆写，只能用 `dumpsys` 的 `document_info` 声明）；② 残留 queued job 无法机械清理（`getPrintJobs()` @hide、无 `cmd print`）；③ `c1/d` 注入轮出现设备侧间歇红（残留 job 与 `am broadcast` 争前台），已记原因未修；④ D8 的 `uiautomator dump` 自证未补（用户实机点出纸已确认，无新信息）。
+
+**S4-P3 的债（2026-12-04）**
+- **app 侧的「多选图片 + 发票模板」没做**：模板要写 `trim=true`，与裁定 D3-A（设备侧没有裁白边的尺、`AppPdfLoader` 对 trim 抛 IOException）直接冲突 ⇒ 现在做出来是个必失败的按钮。要么先给设备侧一把裁边尺（`pdfbox_module` 那条禁令只挡 `java.awt`/图像 IO，gs 在设备上不存在 ⇒ 需要自己的 ink 盒实现），要么让模板在设备上只套 `up/paper/order` 三个字段并明确告诉用户裁边不可用。
+- **PNG 的「解码 → `/FlateDecode` 重编码」腿没做**（H3 的另一半）：`:pdfbox` 的 main 不许图像解码库。桌面侧要做得先决定「用哪个解码器、算不算违反 pdfbox_module」；设备侧对应物是 `BitmapFactory`（属于 `:app`）。现状 = 认得 PNG 但 `rc 2` 人话拒绝（不静默）。
+- **注入格 b 的单名期望做不到**（brief §6.1）：把 1:1 改成缩放 ⇒ `S2-P1b` 的 `plan_json_parity`（C5 格）与 `cli_exit_codes` 同时红 ⇒ 一路传导到本分支的 `s3p2b_gate`。下一段若还要注入 1:1，期望红集合要预先写成两个名（原文：`tmp/S4-P3.inj/b.redset.txt`）。
+- **`Android/data/<pkg>/` 下现造子目录再 `adb push` ⇒ app 读不到**（S4-P3 纸腿现场）：新目录属 `shell`、mode 2770，自检广播当场 `selftest rc=2「文件不在盘上」`；推到已在用的 `…/files/in/` 就正常。修法：脚本一律推 `files/in/`（或先让 app 自己建目录）；别在 `Android/data` 下现造目录再 push。
+- **注入还原后必须立刻重编 launcher**（S4-P3 注入轮）：`cp` 还原源码但没重跑 `:cli:installDist` ⇒ 之后的手测读到的是**注入版二进制**（今晚 `--preset invoice` 打出 `up=2`，被当成代码 bug 追了一轮）。修法：还原 = `cp` + `cmp` + `./gradlew --rerun-tasks :cli:installDist` 三步连做；`verify.sh` 的 S4-P3 分支已经在 gate 开头自己重编（判据 2/4/5 前的 launcher 新鲜度闸门），但**分支外**的手测没人守。

@@ -465,3 +465,24 @@ open(p, "w").write(txt)         # 2) 最后一步才开写句柄
 配合：写之前 `cp` 一份到 `tmp/damaged/`，写之后 `grep -c ""` 核行数、`cmp` 核未改区域。
 恢复损坏文件用 `git cat-file -p HEAD:path > path`（**不是 `git checkout`**，§9.x 禁的是拿 checkout 撤注入）。
 
+### 9.σ 上下文是配额，不是免费的（2026-12-06，被 429 打断一次后量的）
+
+云端 verify r2 死在 `insufficient_quota`。事后用 `tools/session-hygiene.sh` 量本会话（5.1 MB / 1421 条）：
+
+| 污染类 | 实测 | 说明 |
+|---|---|---|
+| **我 `read` 渲染出的 PNG** | **11 张 = 553 KB base64 ≈ 162k token，占工具结果总重 56%** | 最大单一来源。`read(path, offset=1, limit=1)` 读图片时 **limit 完全不减体积**，整张 base64 照进上下文。它不报错，只安静吃窗口 |
+| 压缩摘要 | 9 次，最长 **24386 字符**，且单调增长 11.7k → 19.9k | 协议文档在长成怪物：`workflow.md` 30 KB + `decisions.md` 35 KB + brief 14 KB，每轮 child 都被要求「先读 workflow.md 全文」 |
+| 子代理通知 | 66 条 / 150 KB | 含 retention 目录、session 文件路径、mission UUID —— 对我毫无用处 |
+
+**制度**：
+1. **宿主禁止把图像读进主会话**。项目 `.pi/settings.json` 已开 `images.blockImages: true`（新开生效）。
+   S2 起版面验收**只靠数值判据**（`ctm` / `rect` / `slot` / 手算字面量），不靠我肉眼比对渲染图。
+   真需要看图时：临时把该项改回 `false`，且**先降采样再读**（`pdftoppm -r 40` 或 `convert -resize 900x`），一次一张。
+2. **每段收尾跑 `tools/session-hygiene.sh`**，红就把红项写进台账，别拖到 429。
+3. **判据/教训文档不许无限增殖**：本文件只留协议骨架，事故条款（§9.t–§9.σ）应拆到 `docs/workflow-lessons.md`，
+   child 的 BRIEFING 只读骨架 + 本轮 brief。（拆分待用户确认，见下）
+4. **别手派单条 subagent**：S2-P0b 我全程手派，`runs.run` / `emit` / `outputSchema` / 绝对路径落盘
+   这些**运行时**契约一次真实调用都没验过 —— 和 sprint.js 语法坏了还写着"validate 通过"是同一类病。
+   现在由 `workflows/smoke.js` 堵：它派一个真 child，断言 6 项运行时契约。
+

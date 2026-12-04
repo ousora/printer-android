@@ -26,6 +26,13 @@ const round = args.round === undefined ? 0 : args.round;
 if (!sprint || !brief) {
   return { state: "rejected", reason: "args 缺 sprint 或 brief：请传 { sprint, brief, stage }，否则 verifyCmd/报告路径会变成 tools/verify.sh undefined" };
 }
+// runs.run 的 key 必须匹配 /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/（2026-12-06 实测：
+// 下划线开头会被 validate 拒，整段 workflow 起不来）。key = sprint + ".<stage>"，
+// 所以在入口就校验 sprint 名，而不是等第一个 runs.run 炸。
+if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,125}$/.test(String(sprint))) {
+  return { state: "rejected", reason: "sprint 名不能用作 runs.run key 前缀（需以字母/数字开头，只含字母数字 . _ -）：" + sprint };
+}
+
 const verifyCmd = args.verifyCmd || "tools/verify.sh " + sprint;
 const rep = function (name) {
   return REPO + "/tmp/reports/" + sprint + "." + name + ".md";

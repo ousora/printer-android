@@ -10,5 +10,9 @@
       }
     }
   },
-  "_comment": "见 docs/workflow.md §10：reserveTokens 按【模型申报窗口】算，qwen3.8-flash 申报 1M、token plan 真实 256k。这条要精确生效需把 256000 写进全局 ~/.pi/agent/models.json（未写，属 §11 D 级）；主闸是 .pi/extensions/orchestrator-compact.ts，按 256k 判定，88% ≈ 225k 起压。"
+  "_comment": "见 docs/workflow.md §10：reserveTokens 按【模型申报窗口】算，qwen3.8-flash 申报 1M、token plan 真实 256k。这条要精确生效需把 256000 写进全局 ~/.pi/agent/models.json（未写，属 §11 D 级）；主闸是 .pi/extensions/orchestrator-compact.ts，按 256k 判定，88% ≈ 225k 起压。",
+  "images": {
+    "blockImages": true
+  },
+  "_comment_images": "2026-12-06：本会话 11 次 read PNG 注入 553 KB base64 ≈ 162k token，占全部工具结果体积 56%，是 429 配额打穿的最大单一来源。S2 起版面验收靠数值判据（ctm/rect/slot/字面量），不靠我肉眼看图。真要肉眼核对：临时改 false，且先 pdftoppm -r 40 或 convert -resize 900x 再读。"
 }

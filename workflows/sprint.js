@@ -23,6 +23,13 @@ const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
 
 const sprint = args.sprint;
 const brief = args.brief;
+
+// runs.run 的 key 必须匹配 /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/（2026-12-06 实测：
+// 下划线开头会被 validate 拒，整段 workflow 起不来）。key = sprint + ".<stage>"，
+// 所以在入口就校验 sprint 名，而不是等第一个 runs.run 炸。
+if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,125}$/.test(String(sprint))) {
+  return { state: "rejected", reason: "sprint 名不能用作 runs.run key 前缀（需以字母/数字开头，只含字母数字 . _ -）：" + sprint };
+}
 if (!sprint || !brief) {
   return { state: "rejected", reason: "args 缺 sprint 或 brief：请传 { sprint, brief }，否则 verifyCmd/报告路径会变成 tools/verify.sh undefined" };
 }

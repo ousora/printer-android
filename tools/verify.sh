@@ -64,6 +64,29 @@ print(json.dumps({"name": sys.argv[1], "ok": True, "ok_skipped": True,
 PY
 }
 
+# 判据段的缺席兜底（docs/workflow.md §9.t / verify r2 的 BL-12）：每段判据 heredoc 跑完**立刻**核对
+# 「这一段应有的判据名是否都在 $checks_file 里」；缺席的一律以红补上（detail 标明是补记的）。
+# 为什么必须显式调用而不是靠 shell：脚本头是 `set -uo pipefail`（**没有 -e**），而且这里的非零退出码
+# 根本不会中断脚本；`pipefail` 也吞掉了 python 中途抛异常的后果。宿主裁定明确不接受「只加 set -e」。
+guard_segment() { # 退出码  该段应有的判据名（空格分隔）  段名
+  python3 - "$1" "$2" "$3" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+rc_raw, want, label, checks_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+rc = int(rc_raw) if rc_raw.lstrip("-").isdigit() else rc_raw
+want = [n for n in want.split() if n]
+try:
+    have = [json.loads(l).get("name") for l in open(checks_path, encoding="utf-8") if l.strip()]
+except Exception:
+    have = []          # 连结果文件都读不了：那更要补红，不许静默什么都不写
+for name in want:
+    if name not in have:
+        print(json.dumps({"name": name, "ok": False,
+                          "detail": f"补记的红（{label}）：这段判据没产出 {name}（该段 python 退出码 {rc}，"
+                                    "多半是中途抛异常被 pipefail 吞掉，workflow.md §9.t / BL-12）。"
+                                    "判据缺席 ≠ 判据通过"}, ensure_ascii=False))
+PY
+}
+
 # ================================================================ S2-P0 分支（docs/briefs/S2-P0.md §6）
 # 判据逐字来自 brief §6.0–§6.5 + §8 的三条宿主裁定；**不许为了让脚本变绿而放宽**。
 # 2026-12-04 verify r1 后的裁定（docs/decisions.md 最后 6 行）在本分支加了 7 条：
@@ -114,8 +137,12 @@ def emit(name, ok, detail):
 
 
 def load(d, case):
-    with open(os.path.join(d, f"{case}.json"), encoding="utf-8") as fh:
-        return json.load(fh)
+    """§9.t：读上游 JSON 不许崩块 —— 读不到就返回 None，由调用方把那条判据记红「上游没产出」。"""
+    try:
+        with open(os.path.join(d, f"{case}.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as e:
+        return None
 
 
 SPEC_KEYS = ["paper", "up", "order", "orientation", "rotate", "trim", "trimInsetMm",
@@ -128,14 +155,18 @@ total_pages = 0
 for i in range(1, 13):
     case = f"G{i:02d}"
     fx, gold = load(fixtures_dir, case), load(golden_dir, case)
-    placements = [p for s in gold["sheets"] for p in s["placements"]]
+    if fx is None or gold is None:
+        miss = " ".join(n for n, v in (("tests/fixtures", fx), ("tests/golden", gold)) if v is None)
+        bad_present.append(f"{case}: {miss} 读不到该 JSON → 上游没产出，不判为通过")
+        continue
+    placements = [p for s in (gold.get("sheets") or []) for p in (s.get("placements") or [])]
     # present：sourcePages 数 == placement 数；layoutSpec 与 argv 在位
     for key in ("case", "schema", "argv", "layoutSpec", "sourcePages"):
         if key not in fx:
             bad_present.append(f"{case}: fixture 缺顶层字段 {key}")
     if fx.get("case") != case:
         bad_present.append(f"{case}: case={fx.get('case')}")
-    if fx.get("argv") != gold["argv"]:
+    if fx.get("argv") != gold.get("argv"):
         bad_present.append(f"{case}: argv 与基准不一致")
     spec = fx.get("layoutSpec", {})
     for k in SPEC_KEYS:
@@ -148,7 +179,7 @@ for i in range(1, 13):
         bad_present.append(f"{case}: sourcePages={len(pages)} ≠ placement 数 {len(placements)}")
     total_pages += len(pages)
     # derivation：每个 sourcePages[i] 逐字段等于基准里**同 (docIndex,pageIndex)** 的 placement（不许手抄）
-    by_key = {(p["docIndex"], p["pageIndex"]): p for p in placements}
+    by_key = {(p.get("docIndex"), p.get("pageIndex")): p for p in placements}
     for sp in pages:
         k = (sp.get("docIndex"), sp.get("pageIndex"))
         gp = by_key.get(k)
@@ -160,7 +191,7 @@ for i in range(1, 13):
                 bad_deriv.append(f"{case}: sourcePage {k}.{fk}={sp.get(fk)} ≠ 基准 placement.{gk}={gp.get(gk)}")
         if sp.get("srcLabel") != gp.get("srcLabel"):
             bad_deriv.append(f"{case}: sourcePage {k}.srcLabel={sp.get('srcLabel')!r} ≠ 基准 {gp.get('srcLabel')!r}")
-    if sorted({(p["docIndex"], p["pageIndex"]) for p in pages}) != sorted(by_key):
+    if sorted({(p.get("docIndex"), p.get("pageIndex")) for p in pages}) != sorted(by_key):
         bad_deriv.append(f"{case}: fixture 的 (docIndex,pageIndex) 集与基准不同")
 
 emit("fixtures_present", not bad_present,
@@ -173,6 +204,7 @@ emit("fixtures_derivation",
 for c in out:
     print(json.dumps(c, ensure_ascii=False))
 PY
+    guard_segment $? "fixtures_present fixtures_derivation" "S2-P0 §2 fixture 派生块"
   fi
 
   # fixtures_gen_deterministic：连跑两次到隔离目录，比两次的哈希，**并且**比入库产物
@@ -234,6 +266,17 @@ if d.get("cases") != 12:
     problems.append("cases=%s（要求 12）" % d.get("cases"))
 if d.get("passedCases") != 12:
     problems.append("passedCases=%s（要求 12）" % d.get("passedCases"))
+
+
+def dev_of(info, tier, tag, what):
+    """§9.t / BL-12：runner JSON 缺字段 ⇒ 记红「上游没产出该键」，不许 KeyError 把整块带走。"""
+    v = info.get("dev") if isinstance(info, dict) else None
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        problems.append("%s %s（%s）缺 dev 键 → 上游没产出该字段，不判为绿" % (tag, what, tier))
+        return None
+    return v
+
+
 details = d.get("caseDetails", [])
 if len(details) != 12:
     problems.append("caseDetails 长度=%s" % len(details))
@@ -244,7 +287,9 @@ for c in details:
         problems.append("%s ok=false：%s" % (tag, " | ".join(c.get("failures", []))[:200]))
     segs, binding, binding_ratio = [], None, -1.0
     for tier, info in sorted((c.get("maxDevExact") or {}).items()):
-        dev, tol = info["dev"], TOL.get(tier)
+        dev, tol = dev_of(info, tier, tag, "devExact"), TOL.get(tier)
+        if dev is None:
+            continue
         if tol and dev > tol:
             problems.append("%s %s 超档：%s > %s" % (tag, tier, dev, tol))
         segs.append("%s=%s(<%s)" % (TIER_NAME.get(tier, tier), "%.1e" % dev, "%.0e" % tol))
@@ -252,7 +297,8 @@ for c in details:
             binding_ratio, binding = dev / tol, tier
     g = c.get("maxDevFromGoldenCell") or {}
     if g:
-        gsegs = ["%s=%s" % (TIER_NAME.get(t, t), "%.1e" % v["dev"]) for t, v in sorted(g.items())]
+        gsegs = ["%s=%s" % (TIER_NAME.get(t, t), "%.1e" % dev_of(v, t, tag, "devFromGoldenCell"))
+                 for t, v in sorted(g.items()) if dev_of(v, t, tag, "devFromGoldenCell") is not None]
         segs.append("goldenCell{" + " ".join(gsegs) + "}")
     hard = [h for h in c.get("hard", []) if "全过" in h or "有红" in h]
     if any("有红" in h for h in hard):
@@ -265,10 +311,14 @@ for c in details:
     g = c.get("maxDevFromGoldenCell") or {}
     for tier, info in g.items():
         tol = TOL.get(tier)
-        if tol and info["dev"] > tol and (tier not in e or e[tier]["dev"] <= tol):
-            problems.append("%s 只有 devFromGoldenCell 红（%s=%s>%s）→ 量化噪声，按 §6.2 容差判，不许因此放宽容差" % (c["case"], tier, info["dev"], tol))
-        if tol and info["dev"] > tol and tier in e and e[tier]["dev"] > tol:
-            problems.append("%s 两档同红（%s）→ 引擎语义错" % (c["case"], tier))
+        gd = info.get("dev") if isinstance(info, dict) else None
+        if gd is None:
+            continue                      # 已在上面记红，这里不再重复
+        ed = (e.get(tier) or {}).get("dev") if isinstance(e.get(tier), dict) else None
+        if tol and gd > tol and (ed is None or ed <= tol):
+            problems.append("%s 只有 devFromGoldenCell 红（%s=%s>%s）→ 量化噪声，按 §6.2 容差判，不许因此放宽容差" % (c.get("case"), tier, gd, tol))
+        if tol and gd > tol and ed is not None and ed > tol:
+            problems.append("%s 两档同红（%s）→ 引擎语义错" % (c.get("case"), tier))
 if problems:
     print("false")
     print("runner 真执行（\"%s\"）但判据红：%s" % (task_line, "; ".join(problems[:6])))
@@ -277,13 +327,15 @@ else:
     print("12/12 逐字段全绿；runner 真执行证据：\"%s\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE，--rerun-tasks + outputs.upToDateWhen{false}）。每用例最大偏差（档=容差）： %s。归因：两档（devExact 与 devFromGoldenCell）全绿 ⇒ 既不是量化噪声也不是语义错。I2/I3/I5 硬断言全过。日志 %s、JSON %s" % (task_line, " || ".join(parts), log_path, path))
 PY
 )
+      block_rc=$?          # 判据 python 自己的退出码（set -u 不会替我看它崩没崩，§9.t）
       ok_flag=$(printf '%s\n' "$summary" | head -1)
       detail=$(printf '%s\n' "$summary" | tail -n +2 | tr '\n' ' ')
       case "$ok_flag" in
         true)  add_check "kotlin_engine_golden" "true" "$detail" ;;
         false) add_check "kotlin_engine_golden" "false" "$detail" ;;
-        *)     add_check "kotlin_engine_golden" "false" "判据自身跑失败（runner JSON=$runner_json）"
+        *)     add_check "kotlin_engine_golden" "false" "判据自身跑失败（runner JSON=$runner_json，退出码 $block_rc）"
       esac
+      guard_segment "$block_rc" "kotlin_engine_golden" "S2-P0 §3 kotlin_engine_golden 汇总块"
     fi
   fi
 
@@ -293,9 +345,14 @@ import json, sys
 name = "r6_rounding_calibration"
 try:
     d = json.load(open(sys.argv[1], encoding="utf-8"))
-    cal = d["r6Calibration"]
 except Exception as e:
-    print(json.dumps({"name": name, "ok": False, "detail": f"读不到 runner 的 r6Calibration：{e}"}, ensure_ascii=False))
+    print(json.dumps({"name": name, "ok": False, "detail": f"读不到 runner JSON（{e}）→ 记红，不猜"}, ensure_ascii=False))
+    raise SystemExit
+cal = d.get("r6Calibration")
+if not isinstance(cal, dict):
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": "上游没产出该键：runner JSON 里没有 r6Calibration（§9.t：缺键即该判据红，不许崩块也不许当绿）"},
+                     ensure_ascii=False))
     raise SystemExit
 rows = cal.get("values") or []
 if not rows:
@@ -303,11 +360,14 @@ if not rows:
     raise SystemExit
 mismatch = []
 for r in rows:
+    if not isinstance(r, dict) or "in" not in r or "halfEven" not in r:
+        mismatch.append(f"校准行缺键（要 in/halfEven，实到 {sorted(r) if isinstance(r, dict) else r!r}）→ 上游没产出该键")
+        continue
     want = round(float(r["in"]), 6)          # 基准侧的量化器：Python round()
     got = r["halfEven"]
     if abs(got - want) > 0 and not (got == 0.0 and want == 0.0):
         mismatch.append(f"round({r['in']!r},6)={want} 但 Kotlin r6={got}")
-ties = [r for r in rows if r.get("differs")]
+ties = [r for r in rows if isinstance(r, dict) and r.get("differs")]
 if mismatch:
     print(json.dumps({"name": name, "ok": False,
                       "detail": f"Kotlin r6 与 Python round() 不一致：{'; '.join(mismatch[:5])}（r6 是基准侧量化器，不一致就会把判据绑在错误的舍入上）"}, ensure_ascii=False))
@@ -318,6 +378,7 @@ else:
     print(json.dumps({"name": name, "ok": True,
                       "detail": f"{len(rows)} 个输入逐个与 python3 round(v,6) 相等（含 {len(ties)} 个十进制第 6 位上的精确 .5 平局，如 0.0078125→0.007812）；HALF_UP（Math.round(v·1e6)/1e6）在 {cal.get('halfUpWouldDiffer')} 个输入上会错一位 → 证明确实必须用 BigDecimal(HALF_EVEN)"}, ensure_ascii=False))
 PY
+  guard_segment $? "r6_rounding_calibration" "S2-P0 §4 r6 校准块"
 
   # ---- 4b) 六条**行为字面量**判据（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 的修法）
   # 效力 = **锁引擎行为（单元断言）**，不是锁基准语义：输入是 runner 里的合成值，`tests/golden` 不是这些数字的来源。
@@ -332,13 +393,24 @@ CRITERIA = ["orientation_forced_literals", "gutter_literals", "rotate_auto_liter
             "paper_table_literals", "layout_options_sequence", "tie_prefers_first_candidate"]
 
 try:
-    BE = json.load(open(sys.argv[1], encoding="utf-8"))["behaviourExpectations"]
+    RUNNER = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception as e:
     for n in CRITERIA:
         print(json.dumps({"name": n, "ok": False,
-                          "detail": f"读不到 runner 的 behaviourExpectations（{e}）→ 六条一起红：runner 没跑就等于没断言"},
+                          "detail": f"读不到 runner JSON（{e}）→ 六条一起红：runner 没跑就等于没断言"},
                          ensure_ascii=False))
     raise SystemExit
+# §9.t / BL-12：缺键不许崩块（崩块会把后面的判据一起静默吞掉），逐条记红「上游没产出该键」。
+BE = RUNNER.get("behaviourExpectations")
+
+
+def group(key):
+    """读 behaviourExpectations 的一个子块：缺键 ⇒ 返回错误串（该判据红），而不是 BE[key] 那样
+    抛 KeyError 把同一块里剩下的判据一起带走（BL-12 路径②）。"""
+    v = BE.get(key) if isinstance(BE, dict) else None
+    if v is None:
+        return None, f"上游没产出 behaviourExpectations.{key}（runner 没吐这个键）"
+    return v, None
 
 
 def pick(lst, cid):
@@ -364,8 +436,11 @@ EXPECT_ORIENT = {
     "OF-A4": ("AUTO", False, 2, 2, 595.276, 841.890),
 }
 bad, seg = [], []
+lst, gerr = group("orientationForced")
+if gerr:
+    bad.append(gerr)
 for cid, (olabel, threw_want, cols, rows, wpt, hpt) in EXPECT_ORIENT.items():
-    c = pick(BE["orientationForced"], cid)
+    c = pick(lst, cid) if lst is not None else None
     if c is None:
         bad.append(f"{cid}：runner 没产出这个用例")
         continue
@@ -397,8 +472,11 @@ EXPECT_GUTTER = {
               (11.338583, 39.685039), (206.92927, 39.685039), (402.519958, 39.685039)]),
 }
 bad, seg = [], []
+lst, gerr = group("gutter")
+if gerr:
+    bad.append(gerr)
 for cid, (cols, rows, cwpt, chpt, cellxy) in EXPECT_GUTTER.items():
-    c = pick(BE["gutter"], cid)
+    c = pick(lst, cid) if lst is not None else None
     if c is None:
         bad.append(f"{cid}：runner 没产出这个用例")
         continue
@@ -429,8 +507,11 @@ EXPECT_ROTATE = {
     "RA-4n": (2, 2, 0, 0.397638),
 }
 bad, seg = [], []
+lst, gerr = group("rotateAuto")
+if gerr:
+    bad.append(gerr)
 for cid, (cols, rows, rotcw, scale) in EXPECT_ROTATE.items():
-    c = pick(BE["rotateAuto"], cid)
+    c = pick(lst, cid) if lst is not None else None
     if c is None:
         bad.append(f"{cid}：runner 没产出这个用例")
         continue
@@ -453,8 +534,11 @@ EXPECT_PAPERS = {
     "legal": (612.0, 1008.0), "executive": (540.0, 720.0),
     "16k": (524.409449, 737.007874),      # §0.1 要求写法 `185 × MM`（MM=72/25.4）：185×MM=524.409449、260×MM=737.007874
 }
-have = {p.get("name"): p for p in BE["paperTable"]}
+pt, pt_err = group("paperTable")
+have = {p.get("name"): p for p in (pt or [])}
 bad = []
+if pt_err:
+    bad.append(pt_err)
 for pname, (wpt, hpt) in sorted(EXPECT_PAPERS.items()):
     p = have.get(pname)
     if p is None:
@@ -467,7 +551,7 @@ if extra:
     bad.append(f"表外纸名：{extra}")
 emit("paper_table_literals", bad,
      f"§0.1 纸名表 {len(EXPECT_PAPERS)} 个纸名 × 2 值逐条相等（最大差 ≤{TOL:g}）："
-     + " ".join(f"{k}={have[k]['widthPt']}×{have[k]['heightPt']}" for k in sorted(EXPECT_PAPERS) if k in have)
+     + " ".join(f"{k}={have[k].get('widthPt')}×{have[k].get('heightPt')}" for k in sorted(EXPECT_PAPERS) if k in have)
      + "；基准只用 a4 ⇒ 其余 8 个今天全靠这条锁")
 
 # ---- layout_options_sequence（BL-8：ff5908b 裁定的「枚举序列断言」）
@@ -485,8 +569,11 @@ EXPECT_SEQ = {
     "LO-SQ4": [(1, 4, 612.0, 612.0), (2, 2, 612.0, 612.0), (4, 1, 612.0, 612.0)],
 }
 bad, seg = [], []
+lst, gerr = group("layoutOptionsSequence")
+if gerr:
+    bad.append(gerr)
 for sid, want in EXPECT_SEQ.items():
-    c = pick(BE["layoutOptionsSequence"], sid)
+    c = pick(lst, sid) if lst is not None else None
     if c is None:
         bad.append(f"{sid}：runner 没产出这个序列")
         continue
@@ -502,7 +589,8 @@ for sid, want in EXPECT_SEQ.items():
             bad.append(f"{sid}[{k}] (cols,rows)={g[0]}×{g[1]} ≠ 规格 {w[0]}×{w[1]}")
         num(bad, f"{sid}[{k}].sheetW", g[2], w[2])
         num(bad, f"{sid}[{k}].sheetH", g[3], w[3])
-    seg.append(f"{sid}:{c.get('count')} 个，先 {got[0][2]}×{got[0][3]}")
+    first = got[0] if got else ["?", "?", "?", "?"]
+    seg.append(f"{sid}:{c.get('count')} 个，先 {first[2]}×{first[3]}")
 emit("layout_options_sequence", bad,
      "up∈{2,4,6,9} 的候选序列长度 4/6/8/6 且**纵向块整体在前**：" + " ".join(seg)
      + f"；强制方向时只给选定的那一向（LO-P4/LO-L4 各 {len(EXPECT_SEQ['LO-P4'])} 个）；"
@@ -512,20 +600,76 @@ emit("layout_options_sequence", bad,
 # §3.3「取 key 最大的候选；并列取枚举中先出现者」。构造：letter/2 页版/两张 300×300 源页 ——
 # 枚举里第 1 个 (1,2) 与第 4 个 (2,1)（横向）的 key 都被 100% 封顶（1.282205→cap 1.0），必须取第 1 个。
 EXPECT_TIE = {"cols": 1, "rows": 2, "widthPt": 612.0, "heightPt": 792.0, "minScale": 1.0}
-c = BE.get("tieFirstCandidate")
+c, terr = group("tieFirstCandidate")
 bad = []
-if c is None:
-    bad.append("runner 没产出 TIE 用例")
+if terr:
+    # BL-12 路径①的修法：runner 少一个键 ⇒ 本条记红，而不是在下面的 detail 里 `c.get(...)` 崩块
+    bad.append(terr)
 else:
     if bool(c.get("threw")):
         bad.append(f"TIE 用例抛错：{c.get('exception')}")
     for k, want in EXPECT_TIE.items():
         num(bad, f"tie.{k}", c.get(k), want)
+tie_actual = (f"{c.get('cols')}×{c.get('rows')} sheet {c.get('widthPt')}×{c.get('heightPt')} minScale={c.get('minScale')}"
+              if c is not None else "（无 actual）")
 emit("tie_prefers_first_candidate", bad,
      "letter/up2/两张 300×300/margin4mm：并列（key 都被 100% 封顶 = 1.0）时必须取枚举里先出现的 "
-     f"(1,2)，实到 {c.get('cols')}×{c.get('rows')} sheet {c.get('widthPt')}×{c.get('heightPt')} minScale={c.get('minScale')}；"
+     f"(1,2)，实到 {tie_actual}；"
      "把目标函数改成 `key >= bestKey`（并列取后者）会给 (2,1) 横向 792×612")
+
 PY
+  guard_segment $? "orientation_forced_literals gutter_literals rotate_auto_literals paper_table_literals layout_options_sequence tie_prefers_first_candidate" "S2-P0 §4b 行为字面量块（六条）"
+
+  # ---- 4c) runner_keys_audit（§9.t 的第四格：**生产者侧**键契约，不依赖消费者良心）
+  # 上面七条全部靠「消费者遇到缺键时选择记红」。把 `BE.get(k)` 的默认值改成「空即通过」，
+  # 七条名字齐、gate_contract 绿，而「runner 少了一个键」这件事**没有任何机制知道**。
+  # 所以期望键清单作为**字面量写在本脚本里**（独立于 runner 的输出），缺任一键 ⇒ 这条红。
+  python3 - "$runner_json" <<'PY' >> "$checks_file"
+import json, sys
+name = "runner_keys_audit"
+runner_json = sys.argv[1]
+# 与 GoldenRunner.behaviourExpectations() 的产出一一对应；期望值写在本脚本里，不是从产物现算（§9.y）。
+EXPECTED_BE_KEYS = ["orientationForced", "gutter", "rotateAuto", "paperTable",
+                    "layoutOptionsSequence", "tieFirstCandidate"]
+try:
+    d = json.load(open(runner_json, encoding="utf-8"))
+except Exception as e:
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": f"读不到 {runner_json}（{e}）→ 无法审计 runner 的键集合，记红"}, ensure_ascii=False))
+    raise SystemExit
+BE = d.get("behaviourExpectations")
+if not isinstance(BE, dict):
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": f"上游没产出该键：runner JSON 里没有 behaviourExpectations 对象（审计不了 {len(EXPECTED_BE_KEYS)} 个行为子块）"},
+                     ensure_ascii=False))
+    raise SystemExit
+have = sorted(BE)
+missing = sorted(set(EXPECTED_BE_KEYS) - set(have))
+extra = sorted(set(have) - set(EXPECTED_BE_KEYS))
+
+
+def shape(v):
+    if isinstance(v, list):
+        return f"list×{len(v)}"
+    if isinstance(v, dict):
+        return f"obj×{len(v)}"          # tieFirstCandidate 是单用例对象，不是数组
+    return f"{type(v).__name__}({v!r})"
+
+
+empty = sorted(k for k in EXPECTED_BE_KEYS if k in BE and not (isinstance(BE[k], (list, dict)) and BE[k]))
+if missing or empty:
+    print(json.dumps({"name": name, "ok": False,
+                      "detail": "红：缺键 " + (str(missing) if missing else "无") +
+                                "；空/不是对象或数组的键 " + (str(empty) if empty else "无") +
+                                f"（实到键 {have}）——判据名齐但上游少键，就是 BL-12 那条失效通道"}, ensure_ascii=False))
+else:
+    print(json.dumps({"name": name, "ok": True,
+                      "detail": f"behaviourExpectations 的键集合 ⊇ 期望的 {len(EXPECTED_BE_KEYS)} 个（实到 {len(have)} 个："
+                                + " ".join(f"{k}={shape(BE[k])}" for k in EXPECTED_BE_KEYS)
+                                + f"）；额外键 {extra or '无'}（不红，但写出来）——期望键清单是本脚本里的字面量，"
+                                  "所以删 runner 任一键都会被这里点名，而不是靠下游判据自觉"}, ensure_ascii=False))
+PY
+  guard_segment $? "runner_keys_audit" "S2-P0 §4c runner 键审计"
 
   # ---- 5) core_purity（brief §3 / §6.4：:core 零 PDF、零 ghostscript、零 Android、零测试框架）
   python3 - <<'PY' >> "$checks_file"
@@ -552,7 +696,12 @@ if not srcs:
     bad.append(":core 没有 main 源码（LayoutEngine 未落地）")
 imports = set()
 for p in srcs:
-    for line in open(p, encoding="utf-8"):
+    try:
+        lines = open(p, encoding="utf-8").readlines()
+    except OSError as e:
+        bad.append(f"{p} 读不了：{e} → 无法审计 import，记红")
+        continue
+    for line in lines:
         if line.startswith("import "):
             imports.add(line.strip())
 for imp in sorted(imports):
@@ -561,11 +710,19 @@ for imp in sorted(imports):
 banned = ["pypdf", "pdfbox", "itext", "com.itextpdf", "android.", "ProcessBuilder",
           "Runtime.getRuntime", "org.junit", "ghostscript", " subprocess"]
 for p in srcs:
-    text = code_only(open(p, encoding="utf-8").read())
+    try:
+        text = code_only(open(p, encoding="utf-8").read())
+    except OSError as e:
+        bad.append(f"{p} 读不了：{e}")
+        continue
     for b in banned:
         if b in text:
             bad.append(f"{p} 出现禁止项 {b!r}（:core 不许读 PDF / 调 gs / 带 Android / 带测试框架）")
-gradle = open("core/build.gradle.kts", encoding="utf-8").read()
+gradle = ""
+try:
+    gradle = open("core/build.gradle.kts", encoding="utf-8").read()
+except OSError as e:
+    bad.append(f"core/build.gradle.kts 读不了：{e} → 无法审计 main 侧依赖，记红")
 for line in gradle.splitlines():
     s = line.strip()
     if re.match(r"^(implementation|api|compileOnly|runtimeOnly)\s*\(", s):
@@ -574,6 +731,7 @@ print(json.dumps({"name": "core_purity", "ok": not bad,
                   "detail": (f"{len(srcs)} 个 main 源文件，import 只有 JDK/本包：{sorted(imports)}；build.gradle.kts 的 main 侧依赖零条"
                              if not bad else "红：" + "; ".join(bad[:6]))}, ensure_ascii=False))
 PY
+  guard_segment $? "core_purity" "S2-P0 §5 core 纯净度块"
 
   # ---- 6) nupgeom_ref_only（brief §8 Q2 裁定：它是归因参照实现，不是交付物）
   if [ ! -f tools/nupgeom.py ]; then
@@ -614,6 +772,7 @@ print(json.dumps({"name": "nupgeom_ref_only", "ok": not problems,
                              f"引用方只有 {' '.join(refs)} —— 不在任何构建/交付路径里；"
                              f"runner 红时用它做 B1 归因，不拿它当引擎" if not problems else "红：" + "; ".join(problems))}, ensure_ascii=False))
 PY
+    guard_segment $? "nupgeom_ref_only" "S2-P0 §6 nupgeom 身份块"
   fi
 
   # ---- 7) nup_py_semantics_unchanged（brief §8 Q2：搬代码不许改原型语义；红线 = nup.py 与基准零字节改动）
@@ -661,10 +820,20 @@ def load(path):
         return {"sheets": [], "warnings": []}
 
 
+def num_cmp(tag, va, vb):
+    """§9.t / BL-12：两边任一边缺该键 ⇒ 记红「上游没产出该键」，不许把 None 当 0.0 洗成相等。"""
+    if not isinstance(va, (int, float)) or isinstance(va, bool) \
+            or not isinstance(vb, (int, float)) or isinstance(vb, bool):
+        problems.append(f"{tag}: 上游没产出该键（{va!r} vs {vb!r}）→ 缺键不判为相等")
+        return
+    if abs(va - vb) > NUM_TOL:
+        problems.append(f"{tag}: {va} vs {vb}")
+
+
 def diff(tag, a, b):
     """逐字段比两份 {sheets, warnings}：离散量精确相等，数值 1e-9。"""
-    sa = sorted(a.get("sheets", []), key=lambda s: s["sheetIndex"])
-    sb = sorted(b.get("sheets", []), key=lambda s: s["sheetIndex"])
+    sa = sorted(a.get("sheets", []), key=lambda s: s.get("sheetIndex", -1))
+    sb = sorted(b.get("sheets", []), key=lambda s: s.get("sheetIndex", -1))
     if len(sa) != len(sb):
         problems.append(f"{tag}: 版数 {len(sa)} vs {len(sb)}")
         return
@@ -673,8 +842,7 @@ def diff(tag, a, b):
             if x.get(k) != y.get(k):
                 problems.append(f"{tag}: sheet.{k} {x.get(k)} vs {y.get(k)}")
         for k in ("widthPt", "heightPt", "cellWPt", "cellHPt", "minScale"):
-            if abs((x.get(k) or 0.0) - (y.get(k) or 0.0)) > NUM_TOL:
-                problems.append(f"{tag}: sheet.{k} {x.get(k)} vs {y.get(k)}")
+            num_cmp(f"{tag}: sheet.{k}", x.get(k), y.get(k))
         if len(x.get("cells", [])) != len(y.get("cells", [])):
             problems.append(f"{tag}: cells 数 {len(x.get('cells', []))} vs {len(y.get('cells', []))}")
         for cx, cy in zip(x.get("cells", []), y.get("cells", [])):
@@ -682,10 +850,9 @@ def diff(tag, a, b):
             if cx.get("slot") != cy.get("slot"):
                 problems.append(f"{tag}: cells.slot {cx.get('slot')} vs {cy.get('slot')}")
             for k in ("x", "y", "w", "h"):
-                if abs(cx[k] - cy[k]) > NUM_TOL:
-                    problems.append(f"{tag}: cells[{cx.get('slot')}].{k} {cx[k]} vs {cy[k]}")
-        px = sorted(x.get("placements", []), key=lambda p: p["slot"])
-        py = sorted(y.get("placements", []), key=lambda p: p["slot"])
+                num_cmp(f"{tag}: cells[{cx.get('slot')}].{k}", cx.get(k), cy.get(k))
+        px = sorted(x.get("placements", []), key=lambda p: p.get("slot", -1))
+        py = sorted(y.get("placements", []), key=lambda p: p.get("slot", -1))
         if len(px) != len(py):
             problems.append(f"{tag}: placement 数 {len(px)} vs {len(py)}")
             continue
@@ -696,15 +863,18 @@ def diff(tag, a, b):
                     problems.append(f"{tag}: slot{u.get('slot')}.{k} {u.get(k)} vs {v.get(k)}")
             for k in ("scale", "srcWidthPt", "srcHeightPt", "srcOriginXpt", "srcOriginYpt",
                       "effWidthPt", "effHeightPt"):
-                if abs(u[k] - v[k]) > NUM_TOL:
-                    problems.append(f"{tag}: slot{u['slot']}.{k} {u[k]} vs {v[k]}")
+                num_cmp(f"{tag}: slot{u.get('slot')}.{k}", u.get(k), v.get(k))
             for grp in ("cell", "rect"):
+                gu, gv = u.get(grp) or {}, v.get(grp) or {}
+                if grp not in u or grp not in v:
+                    problems.append(f"{tag}: slot{u.get('slot')}.{grp} 缺失（上游没产出该键）")
                 for k in ("x", "y", "w", "h"):
-                    if abs(u[grp][k] - v[grp][k]) > NUM_TOL:
-                        problems.append(f"{tag}: slot{u['slot']}.{grp}.{k} {u[grp][k]} vs {v[grp][k]}")
-            for j in range(6):
-                if abs(u["ctm"][j] - v["ctm"][j]) > NUM_TOL:
-                    problems.append(f"{tag}: slot{u['slot']}.ctm[{j}] {u['ctm'][j]} vs {v['ctm'][j]}")
+                    num_cmp(f"{tag}: slot{u.get('slot')}.{grp}.{k}", gu.get(k), gv.get(k))
+            cu, cv = u.get("ctm") or [], v.get("ctm") or []
+            if len(cu) != 6 or len(cv) != 6:
+                problems.append(f"{tag}: slot{u.get('slot')}.ctm 长度 {len(cu)} vs {len(cv)}（要求 6）")
+            for j in range(min(len(cu), len(cv))):
+                num_cmp(f"{tag}: slot{u.get('slot')}.ctm[{j}]", cu[j], cv[j])
     keyw = lambda w: (w.get("code"), w.get("severity"), w.get("docIndex"), w.get("pageIndex"), w.get("srcLabel"))
     wa = sorted(keyw(w) for w in a.get("warnings", []))
     wb = sorted(keyw(w) for w in b.get("warnings", []))
@@ -742,16 +912,26 @@ for cid, argv in SYNTH:
         problems.append(f"合成 {cid}（{' '.join(argv)}）：nup.py rc={r.returncode} {r.stderr.strip()[-160:]}")
         continue
     doc = load(gold)
-    placements = [p for s in sorted(doc["sheets"], key=lambda s: s["sheetIndex"]) for p in s["placements"]]
-    pages = sorted(placements, key=lambda p: (p["docIndex"], p["pageIndex"]))
+    if not all(k in doc for k in ("sheets", "reverse", "argv", "ptPerMm", "argv")) or \
+            not all(k in doc for k in SPEC_KEYS):
+        problems.append(f"合成 {cid}：nup.py 产物缺顶层键（实到 {sorted(k for k in ('sheets', 'reverse', 'argv', 'ptPerMm', *SPEC_KEYS) if k not in doc)}）→ 缺键不判为过")
+        continue
+    placements = [p for s in sorted(doc["sheets"], key=lambda s: s.get("sheetIndex", -1)) for p in s.get("placements") or []]
+    pages = sorted(placements, key=lambda p: (p.get("docIndex"), p.get("pageIndex")))
     if doc["reverse"]:
         pages = list(reversed(pages))
     source_pages = []
+    miss_src = []
     for p in pages:
-        sp = {"docIndex": p["docIndex"], "pageIndex": p["pageIndex"], "srcLabel": p["srcLabel"]}
+        sp = {"docIndex": p.get("docIndex"), "pageIndex": p.get("pageIndex"), "srcLabel": p.get("srcLabel")}
         for fk, gk in SRC_KEYS.items():
-            sp[fk] = p[gk]
+            if gk not in p:
+                miss_src.append(gk)
+            sp[fk] = p.get(gk)
         source_pages.append(sp)
+    if miss_src:
+        problems.append(f"合成 {cid}：nup.py 产物缺 placement 键 {sorted(set(miss_src))} → 缺键不判为过")
+        continue
     fx = {"case": cid, "schema": 1, "argv": doc["argv"], "ptPerMm": doc["ptPerMm"],
           "layoutSpec": {k: doc[k] for k in SPEC_KEYS}, "sourcePages": source_pages}
     os.makedirs("tmp/parity/synth-fx", exist_ok=True)
@@ -776,6 +956,7 @@ else:
         "两份产物只写 tmp/parity/，没写 tests/；nupgeom 评分阶段仍保留原型值 extras=[0,90,270]（Kotlin 用 [0,90,180,270]）——"
         "这条锁的是「参照没漂移」，不是「原型符合规格」")}, ensure_ascii=False))
 PY
+    guard_segment $? "nupgeom_parity" "S2-P0 §7b nupgeom 对拍块"
   else
     add_check "nupgeom_parity" "false" "nup.py 重生产物或 nupgeom 重放跑不起来：gen=$(tail -c 200 tmp/parity_gen.err | tr '\n' ' ') nupgeom=$(tail -c 200 tmp/parity_nupgeom.err | tr '\n' ' ')"
   fi
@@ -797,13 +978,57 @@ PY
     fi
   fi
 
-  # ---- S2-P0 输出契约（brief §6.7）
+  # ---- 9) S2-P0 输出契约（brief §6.7）+ 判据名/条数守卫（workflow.md §9.t，BL-12 修法 a）
+  # `gate_contract` 是**恒定可见**的判据（绿时也出现）。它只守 checks 清单：条数、名字集合、名字不重、
+  # 每条 detail 非空（detail 是证据通道，空 detail 的绿等于没跑）；它**不读上游 JSON** ——
+  # 上游键契约由 `runner_keys_audit` 管，两格各抓各的失效模式（2026-12-04 宿主裁定）。
+  # 期望名集合**不含 gate_contract 自己**（自己守自己就是自指）。
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+EXPECTED_S2P0 = {
+    "golden_baseline_hash", "fixtures_present", "fixtures_derivation", "fixtures_gen_deterministic",
+    "kotlin_engine_golden", "r6_rounding_calibration",
+    "orientation_forced_literals", "gutter_literals", "rotate_auto_literals", "paper_table_literals",
+    "layout_options_sequence", "tie_prefers_first_candidate", "runner_keys_audit",
+    "core_purity", "nupgeom_ref_only", "nup_py_semantics_unchanged", "nupgeom_parity", "kotlin_unit_tests",
+}
+MIN_DETAIL = 8      # detail 短于这个长度就等于没说：记红（§9.t 补格）
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception as e:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S2P0) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S2P0))
+dupes = sorted({n for n in names if names.count(n) > 1})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S2P0)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）→ 没有判据被静默丢弃/改名/空转")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S2P0)} 条，实到 {len(names)} 条。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（§9.t：`passed = all(...)` 只对**已存在**的判据求值，条数与名字本身是契约）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S2-P0 §9 契约守卫自身"
+
   python3 - "$sprint" "$checks_file" <<'PY'
 import json, sys
-checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception as e:
+    checks = []
 if not checks:
+    # 连 gate_contract 都没写进去（契约守卫自身崩了）：不许“没结果”等于“没红”
     print(json.dumps({"sprint": sys.argv[1], "passed": False,
-                      "checks": [{"name": "verify_internal", "ok": False, "detail": "没有任何检查结果"}]}, ensure_ascii=False))
+                      "checks": [{"name": "verify_internal", "ok": False,
+                                  "detail": "没有任何检查结果：gate_contract 自己也没产出，门禁不许当绿"}]}, ensure_ascii=False))
     sys.exit(3)
 passed = all(c["ok"] for c in checks)
 print(json.dumps({"sprint": sys.argv[1], "passed": passed, "checks": checks}, ensure_ascii=False))
@@ -892,8 +1117,12 @@ def load_case(case):
     path = os.path.join(golden_dir, f"{case}.json")
     if not os.path.isfile(path):
         return None
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as e:
+        # §9.t：读不动上游 JSON 不许崩掉整个语义块（会把它而下的判据一起吞），当作“读不到”递逐条记红
+        return {"__unreadable__": str(e)}
 
 
 def num(v):
@@ -901,22 +1130,36 @@ def num(v):
 
 
 def valid_schema(doc):
-    """schema 合法 = 顶层 sheets/warnings 在位，且 sheets[].placements[].ctm 是长度 6 的数组。"""
-    for key in ("case", "schema", "sheets", "warnings", "oneToOne", "allowUpscale"):
+    """schema 合法 = 顶层字段在位，且 sheets/placements/cells 的字段在位、ctm 是长度 6 的数值数组。
+    这里列全下面所有判据要下标取的键：缺任一个就记红「缺字段」，而不是让下游 `doc[key]` 抽 KeyError
+    把同一块里剩下的判据静默吞掉（workflow.md §9.t / BL-12）。"""
+    if "__unreadable__" in doc and len(doc) == 1:
+        return f"JSON 读不了：{doc['__unreadable__']}"
+    for key in ("case", "schema", "sheets", "warnings", "oneToOne", "allowUpscale",
+                "marginMm", "gutterMm"):
         if key not in doc:
             return f"缺顶层字段 {key}"
     if not isinstance(doc["sheets"], list) or not isinstance(doc["warnings"], list):
         return "sheets/warnings 不是数组"
     for s in doc["sheets"]:
-        for key in ("widthPt", "heightPt", "cols", "rows", "landscape", "cells", "placements"):
+        for key in ("sheetIndex", "widthPt", "heightPt", "cols", "rows", "landscape",
+                    "cellWPt", "cellHPt", "cells", "placements"):
             if key not in s:
                 return f"sheet 缺字段 {key}"
         if not isinstance(s["cells"], list) or len(s["cells"]) != s["cols"] * s["rows"]:
             return "cells 不是 cols*rows 的数组"
+        for c in s["cells"]:
+            for key in ("slot", "x", "y", "w", "h"):
+                if key not in c:
+                    return f"cells[] 缺字段 {key}"
         for p in s["placements"]:
-            for key in ("slot", "scale", "rotateCw", "rect", "ctm"):
+            for key in ("slot", "pageIndex", "docIndex", "scale", "rotateCw", "pageRotate",
+                        "effWidthPt", "effHeightPt", "cell", "rect", "ctm"):
                 if key not in p:
                     return f"placement 缺字段 {key}"
+            for key in ("slot", "x", "y", "w", "h"):
+                if key not in p["cell"]:
+                    return f"placement.cell 缺字段 {key}"
             ctm = p["ctm"]
             if not isinstance(ctm, list) or len(ctm) != 6 or not all(num(v) for v in ctm):
                 return "ctm 不是长度 6 的数值数组"
@@ -1185,6 +1428,12 @@ else:
 for c in out:
     print(json.dumps(c, ensure_ascii=False))
 PY
+  local block_rc=$? want="" n
+  for n in golden_count expected_values upscale_cap rotate_case order_case g6_per_sheet_solve \
+            last_sheet_no_backfill one_to_one_case rect_slot_formula; do
+    if [ "$2" = "committed" ]; then want="$want $n"; else want="$want $n@$2"; fi
+  done
+  guard_segment "$block_rc" "$want" "S1-P0 语义块（$2 轨）"
 }
 
 # 轨①：入库基准（它同时是「S2 必须复现的语义」与「基准文件此刻的字节」的证据）
@@ -1353,13 +1602,56 @@ else
 fi
 
 # ---------------------------------------------------------------- 输出契约
+# ---------------------------------------------------------------- 16) 输出契约 + 判据名/条数守卫（workflow.md §9.t，BL-12）
+# 与 S2-P0 分支同一套机制：`gate_contract` 恒定可见，只守 checks 清单（条数、名字集合、不重复、detail 非空）。
+# 期望名集合从上一轮实跑输出里取（23 条），**不含 gate_contract 自己**。
+python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+EXPECTED_S1P0 = {
+    "spec_sections", "golden_baseline_hash", "golden_deterministic", "golden_semantic_dual_track",
+    "gradle_skeleton",
+    "golden_count", "expected_values", "upscale_cap", "rotate_case", "order_case",
+    "g6_per_sheet_solve", "last_sheet_no_backfill", "one_to_one_case", "rect_slot_formula",
+    "golden_count@regen", "expected_values@regen", "upscale_cap@regen", "rotate_case@regen",
+    "order_case@regen", "g6_per_sheet_solve@regen", "last_sheet_no_backfill@regen",
+    "one_to_one_case@regen", "rect_slot_formula@regen",
+}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S1P0) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S1P0))
+dupes = sorted({n for n in names if names.count(n) > 1})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S1P0)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）→ 没有判据被静默丢弃/改名/空转")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S1P0)} 条，实到 {len(names)} 条。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（§9.t：重生成轨缺席（gen_golden.sh 没产出 12 个 JSON）也会在这里现形，而不是只靠汇总判据）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+guard_segment $? "gate_contract" "S1-P0 §16 契约守卫自身"
+
 python3 - "$sprint" "$checks_file" <<'PY'
 import json, sys
-checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
 if not checks:
     print(json.dumps({"sprint": sys.argv[1], "passed": False,
                       "checks": [{"name": "verify_internal", "ok": False,
-                                  "detail": "没有任何检查结果"}]}, ensure_ascii=False))
+                                  "detail": "没有任何检查结果：gate_contract 自己也没产出，门禁不许当绿"}]}, ensure_ascii=False))
     sys.exit(3)
 passed = all(c["ok"] for c in checks)
 print(json.dumps({"sprint": sys.argv[1], "passed": passed, "checks": checks},

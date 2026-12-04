@@ -134,7 +134,7 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
   无 decision、无判据。最贵的一处：`PageSize(widthMm,heightMm)` 被 `paper: String` 取代 ⇒
   **自定义纸张（FR 里 32K 的唯一出路）在三份实现里既无表达也无 oracle**；`Plan.equivalentFontSize`
   （**FR-225 = M**）未实现。裁定方式：逐条"采纳代码形状"写进 decisions，或按文档补代码，**不许两套并存**。
-- **C7/N2**：harness + `main()` 在 `core/src/main/`（实测 709 行，review 文字写 568 是旧数）（`core_purity` 的 import 白名单因此
+- **C7/N2**：harness + `main()` 在 `core/src/main/`（现状 GoldenRunner 913 行 / Json 205 行，含 contract 段；568/709 都是旧数）（`core_purity` 的 import 白名单因此
   从不断言"`:core` main 零 I/O"），且与 `LayoutEngine.kt:8` 的"没有 CLI 壳"KDoc 打脸；
   新建 `core/src/gate/kotlin/` source set，`core_purity` 的 root 保持审 main。`r6` 降 `internal`
   或改名 `GoldenQuantizer`（它是基准侧量化器，S3 很可能被顺手拿去四舍五入 mm 显示值）。

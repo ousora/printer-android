@@ -36,11 +36,12 @@
   `up ≥ 1`、`marginMm/gutterMm/trimInsetMm` 有限且 ≥0。另加一条**推导校验**：选定候选的 `cellW ≤ 0 || cellH ≤ 0`
   → `LayoutFailure("no-layout")`（否则 margin=200mm 会静默产出负尺寸格子与负 scale）。
   另：`pages.isEmpty()` → `LayoutFailure("no-layout")`（§1 第 6 条：没有可用页面 = 输入错误，不许产出空白 PDF）。
-- **A-5 `resolveSourceRect(media, ink?, insetPt)`**：把 `nup.py:157-163` 的越界保护原样搬进 `:core`；
-  `ink == null` 或越界/退化 → 返回 `null`（调用方退回 MediaBox 并发 `trim-inactive`）。
+- **A-5 `resolveSourceRect(media, ink?, insetPt)`**：把 `nup.py:157-163` 的越界保护原样搬进 `:core`。
+  **语义（review r2 第 4 条修正，宿主 2026-12-06 裁定）**：`ink == null` = 调用方选择不裁 → 返回 **media 本身**（不是 null）；
+  只有 `ink` 非空但越界/退化才返回 `null`（调用方退回 MediaBox 并发 `trim-inactive`）。§6.1 的 R2 是权威。
 - **A-6 `checkPrinterMax(wPt,hPt)`**：`min(w,h) ≤ 216·MM && max(w,h) ≤ 355.6·MM`（方向无关，§0.1）。
 - **A-7 `Plan.equivalentFontSize(bodyPt = 24.0)`** = `bodyPt × min(所有 placement 的 scale)`；空版按 `1.0`。
-- **A-8 harness 归位**：`GoldenRunner.kt` + `Json.kt` 移到 `core/src/test/kotlin/com/networkprint/core/`（实测 harness 709 行；review 文字里的“568 行”是旧数）；
+- **A-8 harness 归位**：`GoldenRunner.kt` + `Json.kt` 移到 `core/src/test/kotlin/com/networkprint/core/`（现状 `GoldenRunner.kt` 913 行 / `Json.kt` 205 行，含 contract 段；“568/709 行”都是旧数）；
   `runGoldenRunner` 改用 `sourceSets["test"].runtimeClasspath`；`solveSheet / solveSheetForOneToOneGolden / planGroups /
   cellsFor / physicalSlot / gridPositions / cellBox / r6` 全部降 `internal`。`core_purity` 的 root 保持 `core/src/main/kotlin`。
 - **A-9 `tools/verify.sh` 新增 `S2-P1a` 分支**（见 §6）。
@@ -80,7 +81,7 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 | # | 判据名 | 断言 |
 |---|---|---|
 | 1 | `s2p0_gate` | 子进程 `tools/verify.sh S2-P0` 退出码 0 且 `passed: true`；detail 给条数（如 `22/22`）。红时 detail 必须贴上子进程最后一行 JSON 的 `checks[].name` 红名单 |
-| 2 | `api_failure_codes` | 四个可达性：`Paper.Named("a3")` → `unknown-paper`；`pages=[]` → `no-layout`；`marginMm=200` → `no-layout`；1:1 + `THROW` + A4 页放 4 页版 → `one-to-one-does-not-fit` |
+| 2 | `api_failure_codes` | 五个可达性：`Paper.Named("a3")` → `unknown-paper`；`pages=[]` → `no-layout`；`marginMm=200` → `no-layout`；1:1 + `THROW` + A4 页放 4 页版 → `one-to-one-does-not-fit`；**`marginMm=200` + 1:1 + `THROW` → 仍是 `no-layout`**（review r2 第 3 条：THROW 只许在“1:1 真塞不下”时用这个 code，推导校验的 no-layout 不许被吞成 one-to-one；`cause` 必须保留内层异常） |
 | 3 | `one_to_one_policy_split` | 同一输入（1 页 595.276×841.89，a4/up=4/oneToOne）：`WARN` → `warnings.size == 1` 且 `max(scale) == 1.0`、`min(scale) == 1.0`；`THROW` → 抛 `one-to-one-does-not-fit` 且无 Plan |
 | 4 | `input_validation` | 四格全部 `IllegalArgumentException`：`widthPt=0` / `rotate=45` / `up=0` / `marginMm=-1` |
 | 5 | `resolve_source_rect_literals` | 6 个合成输入，期望见下表 §6.1（档 1e-9） |
@@ -88,8 +89,8 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 | 7 | `equivalent_font_size_literals` | 3 格，期望见 §6.3（档 1e-12） |
 | 8 | `custom_paper_literals` | `Paper.Custom(100,150)` + 1 页 100×100mm、a4? 不，纸=该自定义、up=1、margin 4mm、gutter 0：sheet 尺寸与 scale 见 §6.4（档 1e-9） |
 | 9 | `gate_source_set` | `git ls-files core/src/main` 的 `.kt` 集合**恰好** = `LayoutModel.kt`, `LayoutEngine.kt`；main 里没有 `fun main(`；`GoldenRunner.kt` 与 `Json.kt` 在 `core/src/test/kotlin/`。**已认可收紧**：实现同时看工作树孴 `git ls-files`（§9.x 的 `cp` 注入副本未跟踪，只看 ls-files 会漏）|
-| 10 | `internal_decl_check` | 文本声明检查：`LayoutEngine.kt`/`LayoutModel.kt` 里 `solveSheet`/`solveSheetForOneToOneGolden`/`planGroups`/`cellsFor`/`physicalSlot`/`gridPositions`/`cellBox`/`r6` 都带 `internal` 修饰，`plan(`/`layoutOptions(`/`paperSizes(`/`placeMatrix(`/`transformedBBox(` 不带。**detail 必须写明这只是声明检查**；编译级证明在 S2-P1b（`:cli` 真调用时） |
-| 11 | `core_main_purity_io` | **main 零 I/O**（fix r1 §B-1 发现 `core_purity` 的 import 白名单含 `java.io`，对 harness 回迁不咬）：`core/src/main/kotlin/**/*.kt` 的 import **不得出现** `java.io.` / `java.nio.`，源码里不得出现 `File(` / `readText(` / `writeText(` / `ProcessBuilder` / `Runtime.getRuntime`；detail 必须列出实际扫的文件名与 import 清单。**本判据属 S2-P1a，不改 S2-P0 分支的 `core_purity`** |
+| 10 | `internal_decl_check` | 文本声明检查：`LayoutEngine.kt`/`LayoutModel.kt` 里 8 个内部名都带 `internal` 修饰；5 个入口（`plan`/`layoutOptions`/`paperSizes`/`placeMatrix`/`transformedBBox`）**不带任何修饰符**——`private`/`protected`/`internal` 都算红（review r2 第 1 条：旧实现只挡 internal）。**detail 必须写明这只是声明检查**；编译级证明在 S2-P1b（`:cli` 真调用时） |
+| 11 | `core_main_purity_io` | **main 零 I/O**（fix r1 §B-1 发现 `core_purity` 的 import 白名单含 `java.io`，对 harness 回迁不咬）：扫 `core/src/main/kotlin/**/*.kt`，四类必须零命中——① import 含 `java.io.` / `java.nio.`；② **全限定用法** `java.io.` / `java.nio.`（review r2 第 2 条：`java.io.FileInputStream(...)` 可以无 import 绕过）；③ 字面量 `File(` / `readText(` / `writeText(` / `ProcessBuilder` / `Runtime.getRuntime`；④ stdout/stderr：`System.out` / `System.err` / `println(`。detail 列实际扫的文件与 import 清单，措辞必须写“**按 §6 清单**”，不许写“零 I/O 已证明”。**本判据属 S2-P1a，不改 S2-P0 分支的 `core_purity`** |
 | — | `gate_contract` | 11 条名字集合相等、无重名、detail 均 ≥8 字 |
 
 ### 6.1 `resolve_source_rect_literals`（`MM = 72.0/25.4`，期望值按原型公式手算）
@@ -162,6 +163,8 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 | ⑦ | 把 `solveSheet` 的 `internal` 删掉 | `{internal_decl_check}` |
 | ⑧ | `verify.sh` 的 `EXPECTED_S2P1A` 删一个名字 | `{gate_contract}`（§9.t：判据蒸发必须能被看见） |
 | ⑧b | 删掉整个 `add_check "equivalent_font_size_literals" …` 块（连同契约值断言） | `{gate_contract}`，且 detail 必须说“缺名”，与 ⑧ 的“多名”分开 |
+| ⑨ | `plan(` 前加 `private`（review r2 第 1 条） | `{internal_decl_check}`（旧实现会漏） |
+| ⑩ | 在 main 里写一行 `val x = java.io.File("/tmp/x")`（无 import，review r2 第 2 条） | `{core_main_purity_io}`（旧实现会漏） |
 
 ## 9. 报告要求
 

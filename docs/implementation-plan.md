@@ -42,7 +42,7 @@
 | 用途 | 选择 | 许可证 | 体积 | 理由 |
 |---|---|---|---|---|
 | **拼版（读源页 → 写成 Form XObject 嵌入新页）** | **PdfBox-Android `com.tom-roush:pdfbox-android:2.0.27.0`** | Apache-2.0 | AAR ~3.2 MB（+BouncyCastle，可 exclude 减体积） | 唯一"能改 PDF 结构 + 保矢量 + 许可证干净"的可选。API 与桌面 PDFBox **2.0.x 完全同源**（这是 §2 共享源码技巧成立的前提） |
-| 桌面侧同一份代码 | `org.apache.pdfbox:pdfbox:2.0.27` | Apache-2.0 | — | 用于 `:cli` 在 Linux 上端到端验证，无需模拟器/手机 |
+| 桌面侧同一份代码 | `org.apache.pdfbox:pdfbox:2.0.31` | Apache-2.0 | — | 用于 `:cli` 在 Linux 上端到端验证，无需模拟器/手机。**2.0.x 是唯一在 Android 上可用的线**（3.x 的 `Loader` 重构 + `java.awt` 依赖断掉 Android），所以桌面跟 2.0.31 的最新补丁、Android 侧 `pdfbox-android` 跟它自己的 2.0.x 版本线（S3 再定具体版本） |
 | **预览渲染** | **框架自带 `android.graphics.pdf.PdfRenderer`**（API 21+） | 系统 | 0 | 只读渲染成 Bitmap 足够画预览网格；零依赖、零许可证风险。限制：不支持加密 PDF（我们生成的不加密） |
 | 图片 → PDF | JPEG **原始字节直接封成 DCTDecode 图像 XObject**（自写 ~40 行）；非 JPEG 走 `BitmapFactory` + `LosslessFactory` | — | — | 不重编码手机拍的 JPEG，省内存且不掉质量 |
 
@@ -96,14 +96,16 @@
 
 ```
 :core      纯 Kotlin JVM —— 版面模型、求解器、页序、约束。零 PDF 依赖，零 Android 依赖
-:pdfbox    共享源码目录（不是 Gradle 模块）—— 用 PDFBox 2.0 API 实现的矢量拼版写入器
-:cli       JVM —— :core + :pdfbox + 桌面 pdfbox 2.0.27  →  Linux 命令行端到端验证、黄金用例比对
+:pdfbox    Kotlin/JVM 模块 —— loader + imposer（PDFBox 2.0 API），`:cli` 与 `:app` 都依赖它
+:cli       JVM —— :core + :pdfbox + 桌面 pdfbox 2.0.31  →  Linux 命令行端到端验证、黄金用例比对
 :app       Android —— :core + :pdfbox + pdfbox-android + Compose UI + 预览 + 打印通道
 ```
 
-**`:pdfbox` 共享源码的做法**：同一批 `.kt` 文件同时加进 `:cli` 和 `:app` 的 `sourceSets`
-（`kotlin.srcDir(".../pdfbox/src")`），因为 PdfBox-Android 就是 PDFBox 2.0.x 的 Android 移植，API 同源。
-收益：**拼版写入器的代码在 P1 阶段就用桌面 PDFBox 在 Linux 上跑通、和 `nup.py` 逐字节比对**，
+**`:pdfbox` 的形态（S2-P1b 裁定，2026-12-06）**：它是**真 Gradle 模块**（Kotlin/JVM），不是 `kotlin.srcDir` 拼源集——
+`:cli` 与 `:app` 都 `implementation(project(":pdfbox"))`。理由是判据要能独立跑：`pdfbox_module` 检查依赖来自
+`libs.versions.toml`、`java.awt` 零命中；拼源集的做法连"这个模块能不能编译"都没法单独问。
+PdfBox-Android 就是 PDFBox 2.0.x 的 Android 移植，API 同源，所以同一模块的 JVM 产物可直接被 Android 消费。
+收益不变：**拼版写入器在 P1 阶段就用桌面 PDFBox 在 Linux 上跑通、和 `nup.py` 逐字段比对**，
 到 Android 上只剩"资源加载初始化 + 真机性能"两类问题。
 约束（写进代码规范）：共享源码里**只允许**用 `PDDocument`/`PDPage`/`PDPageContentStream`/
 `LayerUtility.importPageAsForm`/`AffineTransform` 这些两端一致的类；
@@ -222,8 +224,8 @@ fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean
 
 | 交付物 | 验收 |
 |---|---|
-| **P1a** `:core` 契约收敛 | ✅ done：`verify.sh S2-P1a` 12/12（gate_context 与基准解耦），S2-P0 仍 22/22 |
-| **P1b** `:pdfbox` 共享源码 + `:cli` 对拍 | `impose(src, plan, out)` 在桌面 PDFBox 产合法 PDF；`nupcli --up 4 --trim --order across in.pdf out.pdf` 与 `nup.py` 同参数产物：页数/页尺寸/placement 一致。**0 纸** |
+| **P1a** `:core` 契约收敛 | ✅ done：`verify.sh S2-P1a` 12/12（= `EXPECTED_S2P1A` 11 + `gate_contract`，契约段与基准红解耦），S2-P0 仍 22/22（= 21 + 1） |
+| **P1b** `:pdfbox` 模块 + `:cli` 对拍 | `impose(src, plan, out)` 在桌面 PDFBox 产合法 PDF；`nupcli --up 4 --trim --order across in.pdf out.pdf` 与 `nup.py` 同参数产物：页数/页尺寸/placement 一致（1e-6 档）。**0 纸** |
 | **P1c** 3 张样张 | ≤3 纸：2 页版 / 4 页版横 / 发票裁白边，纸上方向、页序、大小、无空白格（先渲图 @150dpi 再打） |
 | 基准（已 done） | 19 条，清单 `tests/golden/manifest.txt`；数值按 layout-spec §2.1 分档，不比像素 |
 | 打印前闸门沿用 | 空白页拒绝送打 |

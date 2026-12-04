@@ -42,7 +42,7 @@
 而不是直接写小数：基准的 `sheets[].widthPt/heightPt` 就是这些表达式算出来的，
 换写法会在 I1 的 1e-9 档上抖位。
 
-| `PRINTER_MAX` | `216 × 355.6` mm | 目标机上限（`requirements.md` §3.2），本规格不参与几何计算，只做输入校验 |
+| `PRINTER_MAX` | `216 × 355.6` mm | 目标机上限（`requirements.md` §3.2），本规格不参与几何计算，只做输入校验。**判法（S2-P1a 裁定）**：`checkPrinterMax(wPt,hPt) = min(w,h) ≤ 216mm 且 max(w,h) ≤ 355.6mm`——方向无关，否则会拒掉引擎自己产出的每个横向 A4（297×210）。纯函数在 `:core`，由 `:cli`/`:app` 送打前调用 |
 
 规则：**用户输入 mm → 立刻换算成 pt**，之后所有几何、比较、输出都用 pt。
 不许在几何里再出现 mm，也不许用整数 pt（原型用 float，Kotlin 用 `Double`）。
@@ -145,14 +145,16 @@ data class SourcePage(
    - 取 `(bx0, by0, bx1, by1)`；
    - `ox = bx0 − trimInset`，`oy = by0 − trimInset`，`rawW = (bx1−bx0) + 2·trimInset`，`rawH = (by1−by0) + 2·trimInset`；
    - **越界保护**：墨迹盒必须满足 `bx1 > bx0`、`by1 > by0`、且不超出 MediaBox 太多（原型用 ±2pt 容差）；
-     否则**退回 MediaBox**（不裁），不许产出飞出页面的摆放。
+     否则**退回 MediaBox**（不裁），不许产出飞出页面的摆放。S2-P1a 起这条逻辑住在 `:core` 纯函数
+     `resolveSourceRect(media, ink?, insetPt): RectPt?`（`null` = 退回 MediaBox），由 loader 发 `trim-inactive`。
 4. `docIndex` 按命令行/选择顺序从 0 递增；`pageIndex` 是**源文件里的 0-based 页号**（不是输出页号）。
 5. `pages` 选择串（`1-5,8,10-`）**只在单文件时生效**（多文件时按文件顺序连排，FR-105）。
 6. **没有可用页面 = 输入错误**：选空、文件无页、`--pages` 越界等情形必须**报错退出，绝不产出空白 PDF**
    （原型：`nup.py: build()` / `golden_build()` 的 `SystemExit("没有可用页面")`）。失败路径的 code 由 S2 在 §7.2 表里登记。
 7. **加密 PDF 不支持**（`requirements.md` FR-106 = C）：读到加密输入就失败并说明原因，不许静默产出几何错的摆放。
 8. **纸张上限存在**：目标机 LJ2268W 的 media-supported 与自定义上限（原型 `PRINTER_MAX = 216×355.6mm`，`requirements.md` §3.2）
-   是输入约束的边界；**具体校验规则（拒还是提示、按纸名还是按 pt）归 S2 定**，本规格只声明“上限存在、必须被校验”。
+   是输入约束的边界；校验规则已定（S2-P1a，§0.1 的 `checkPrinterMax`）：**按输出页几何、方向无关比较，
+   由 `:cli`/`:app` 送打前调用，引擎几何不消费**。FR-508 的“超出则自动缩放或明确报错”由 UI/CLI 决定。
 
 ---
 
@@ -521,10 +523,14 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 |---|---|---|
 | `one-to-one-does-not-fit` | `oneToOne` 且页的 eff 尺寸大于格子 | "塞不进"，让用户换档位（FR-221） |
 | `no-layout` | 候选版面全灭（原型 `SystemExit`） | 任务失败，给换档建议 |
+| `unknown-paper` | `Paper.Named` 的名字不在 §0.1 闭集里 | 参数/UI 传错；直接报错，不猜默认纸 |
 | `trim-inactive` | 墨迹盒越界/退化，退回 MediaBox | 告诉用户"这页没裁到"（§1.3 的越界保护） |
 
 `severity` 只有 `warning` / `error`；文案是人话（UI 直接显示，FR-221/失败路径要求"不静默"）。
 新增 code 要在这张表里登记，不许散落字符串。
+**抛错形态（S2-P1a 起）**：`LayoutFailure(code, message, cause?)`，`code` 取本表闭集；
+`oneToOnePolicy = THROW` 时用 `one-to-one-does-not-fit`，未知输入尺寸/`rotate` 不是 0/90/180/270 属调用方 bug →
+`IllegalArgumentException`（快炸，不放宽成 warning）。
 
 ---
 
@@ -656,7 +662,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 ### 9.1 命名与生成
 
-- 12 个文件：`G01.json … G12.json`（`verify.sh` 按"**恰好 12 个 `*.json`**"判定）
+- 文件：`G01.json … G19.json`（条数**不在文档里写**；唯一权威是 `tools/gen_golden.sh` 的 `^gen ` 行 → `tests/golden/manifest.txt`，`verify.sh` 按 manifest 判）
 - 生成：`tools/gen_golden.sh` → `python3 tools/nup.py <样本> <参数> --golden tests/golden/Gxx.json`
 - 生成前置：先跑 `tools/samples/build.sh`；再用 pypdf 现生成 `tmp/rot90.pdf`
 
@@ -746,7 +752,10 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 |---|---|---|
 | §1 输入模型 | `load_sources()` / `SrcPage` | `SourcePage`（墨迹盒由 `:pdfbox`/`:app` 侧测量后传入） |
 | §2.1 slot/格子 | `grid_positions()` / `cell_box()` / `physical_slot()`（导出时把页序序号换成格号） | `LayoutEngine.cellsFor(cols,rows,order,sheet,margin,gutter)` |
-| §2.2 分组 | `plan_groups()`（`nup.py:244`，被 `build()` 与 `golden_build()` 共用）的 `pages[i:i+up]`；`warnings=None` → 1:1 单页塞不下时抛 `SystemExit`（CLI），`warnings=list` → 不抛、该页独占一组并记 warning（`--golden`） | `LayoutEngine.planGroups(..., warnings: MutableList<Warning>?)`。**已知缺口（review B4）**：`plan()` 恒传非空 list ⇒ `planGroups` 的抛错分支在产品 API 上不可达，`:cli` 的 `--one-to-one` 语义待 S2-P1 定接口形态 |
+| §2.2 分组 | `plan_groups()`（`nup.py:244`，被 `build()` 与 `golden_build()` 共用）的 `pages[i:i+up]`；`warnings=None` → 1:1 单页塞不下时抛 `SystemExit`（CLI），`warnings=list` → 不抛、该页独占一组并记 warning（`--golden`） | `LayoutEngine.planGroups(..., warnings: MutableList<Warning>?)`（**internal**）。判由 `plan(..., oneToOnePolicy)` 选：`WARN` → 传空 list（§7.1 目标），`THROW` → 传 null（原型 CLI 行为，供 `:cli` 对拍） |
+| §1 第 3 条/§7.2 `trim-inactive` | `load_sources()` 的越界保护（`nup.py:157-163`，静默退回 MediaBox、不发 code） | `resolveSourceRect(media, ink?, insetPt): RectPt?`（纯函数）+ loader 侧发 `trim-inactive` |
+| §1 第 8 条 `PRINTER_MAX` | 三份实现均无（2026-12-06 前的已知缺口） | `checkPrinterMax(wPt,hPt)`（纯函数，方向无关）；`:cli`/`:app` 调用 |
+| FR-225 等效字号 | 无（需求侧数字 6.8pt 来自实测记录） | `Plan.equivalentFontSize(bodyPt = 24.0)` = `bodyPt × min(minScale)`，空版按 1.0 |
 | §3.1 候选枚举 | `layout_options(up, paper, orientation)` | `layoutOptions(up, paper, orientation: PaperOrientation)`（BL-7 后为方向唯一决策点） |
 | §3.2/3.3 求解 | `solve_sheet()` 前半 | `solveSheet(...)` |
 | §4 ctm | `place_matrix()` / `transformed_bbox()` | `placeMatrix(rotCw, s, tx, ty)` / `transformedBBox(...)` |
@@ -771,6 +780,23 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 7. `I7`：G4/G5 的 `landscape == true`。
 8. `G6`：三版 `minScale` 互不相同，且每版每 placement 的 `scale ≤ min(cellW/ew, cellH/eh)`、`fitsInCell == true`。
 9. `G11`：`oneToOne == true`、`warnings` 非空、且不存在 `scale ≠ 1.0` 的 placement（与 `verify.sh` 的 `one_to_one_case` 同一条）。
+10. **契约四件**（S2-P1a 起，`:core` 字面量断言，`verify.sh S2-P1a` 分支）：
+    `LayoutFailure` 的三个 code 各自可达（未知纸名 / 候选全灭 / 1:1 且 `Policy.THROW`）；
+    `Policy.WARN` 与 `THROW` 在同一合成输入上必须分叉；`widthPt=0`、`rotate=45` 抛 `IllegalArgumentException`；
+    `resolveSourceRect` 的越界/退化输入返回 `null`；`checkPrinterMax` 的 A4 纵/横都通过、
+    `250×250mm` 拒（min 边超 216mm）、`300×370mm` 拒（长边超 355.6mm）；
+    `equivalentFontSize` 在手建 `Plan` 上等于 `bodyPt × minScale`。
+
+**效力类型（四类，S2-P1a 补第四类）**：
+
+| 类型 | 含义 | 今天由谁承担 |
+|---|---|---|
+| 锁基准语义 | 入库基准里的数值就是规格期望 ⇒ Kotlin 必须复现 | `kotlin_engine_golden` + G1–G19 |
+| 锁引擎行为 | 原型/引擎**今天**的行为（重生成轨、单元断言） | `@regen` 轨、`layout_options_sequence`、`tie_prefers_first_candidate` |
+| 锁基准未被编辑 | 基准字节没被改过 | `golden_baseline_hash` 常量锚点 |
+| **锁字面量行为（合成输入）** | 期望值来自规格公式手算，输入是合成的、不入库基准 | `orientation_forced_literals` / `gutter_literals` / `rotate_auto_literals` / `paper_table_literals` / `upscale_literals` / `baseline_v2_literals` / S2-P1a 的契约字面量 |
+
+第四类**不是**“基准已覆盖”：它证明的是“引擎在这条合成输入上按规格算”，不证明任何端到端用例存在。
 
 比数值不比像素：**容差是分层的，不是统一 1e-6**（见 §2.1 容差分工表）——
 `scale` / `ctm[0..3]` 用 **1e-6**，`rect` / `src*` 用 **5e-6**，slot ↔ 几何一致性用 **1e-5**
@@ -795,16 +821,17 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    - r2 起它是真跑的：`./gradlew`（wrapper 8.14.2）+ `--rerun-tasks`，日志里有一条不带后缀的
      `> Task :core:test`（原文写进 detail）。只有 `java` 不在 PATH 时才记 `skipped`；
      一旦记了 skipped，“骨架能跑”就是**未验证项**，补好环境必须重跑，不许沿用旧结论（workflow §9.y）。
-   - `:cli:compileKotlin` 今天是 `NO-SOURCE`（`:cli` 还没源码，S2 才给）。所以它盖的是
+   - `:cli:compileKotlin` 今天是 `NO-SOURCE`（`:cli` 还没源码，S2-P1b 才给）。所以它盖的是
      插件解析 / 仓库声明 / JDK ≥ 21 / `:core` 测试任务真执行，而不是“两个模块都有代码被验”。
-     S2 给 `:cli` 源码前，不要把这条 gate 读成端到端覆盖。
+     **S2-P1b 起该判据必须要求非 `NO-SOURCE`**（给 `:cli` 源码后仍允许 NO-SOURCE = 放行“没源码”）。
 5. Gradle 缓存假绿（docs/workflow.md §9.y 第一条）已封但需时时警惕：判据只认日志里
    **非 UP-TO-DATE / FROM-CACHE / NO-SOURCE / SKIPPED** 的 `> Task :core:test` 行，不看产物时间戳；
    封法是 `--rerun-tasks` + `core/build.gradle.kts` 的 `outputs.upToDateWhen { false }`。
    `org.gradle.caching=true` 保留：缓存只能决定 task 能不能被跳过，而 --rerun-tasks 强迫它重执行，
    所以缓存不再参与“有没有跑”的判定。上一轮（r2）正是因为 `-q` 把 `> Task` 行全吞（日志 0 字节），
    “绿：1s”没有任何证据——review P1-1 补的就是这个通道。
-6. `Warning` 的 UI 呈现与 `no-layout` 的产生路径（`Plan` 失败还是异常）留给 S2 决定，本文只定 code/字段。
+6. `Warning` 的 UI 呈现与失败形态已在 S2-P1a 定：用户可解释的失败抛 `LayoutFailure(code,…)`（§7.2 闭集），
+   调用方 bug 抛 `IllegalArgumentException`；`no-layout` 不再靠 `SystemExit`。
 7. `trim-inactive` 只是**登记**（§7.2）：原型 `nup.py: load_sources()` 的越界保护（`nup.py:157-163`）
    只是**静默退回 MediaBox**，不发 code，入库 19 条基准全不触发（G13/G18/G19 用了 trim 也不触发）。本 sprint 不改版面行为（brief §3），
    所以它今天没有判据。S2 在 Kotlin 端发这个 code 时，必须同时给一条能触发它的基准。

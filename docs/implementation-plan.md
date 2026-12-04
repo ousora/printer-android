@@ -109,58 +109,64 @@
 `LayerUtility.importPageAsForm`/`AffineTransform` 这些两端一致的类；
 Android 专有的（`PDFBoxResourceLoader.init`、JPEG 嵌入、临时目录）留在 `:app`。
 
-### 2.1 核心接口（P0 冻结，P1 实现）
+### 2.1 核心接口（P0 冻结，P1 实现；**S2-P1a 起以代码为准**）
+
+> 2026-12-06 裁定（`docs/decisions.md` 同日 B3 行）：本节此前与交付代码有 8 处漂移，**一律采纳代码形状**。
+> `Border`/`LabelMode` 不是引擎输入（S3 的打印作业属性；`nup.py` 里也走 gs 二次生成）；
+> `NUp` 不复活（`up: Int`，档位限制落在 `:cli`/UI，decisions R-1）；`PageSize` 由 `Paper` sealed 取代
+> （自定义纸是 FR-205b 的唯一表达）。**改代码必须同 commit 改本节。**
 
 ```kotlin
 // :core
-data class PageSize(val widthMm: Double, val heightMm: Double)
-// 档位由用户确定为 1/2/4/6/9；8/16 已移出范围（§15.1：9 档对幻灯片只有 28.4%）
-enum class NUp { ONE, TWO, FOUR, SIX, NINE }
-enum class Order { ACROSS, DOWN }                 // 页序：先横后竖 / 先竖后横
-enum class Orientation { AUTO, PORTRAIT, LANDSCAPE }
-enum class Border { NONE, LINE, CROP_MARKS }
-enum class LabelMode { NONE, PAGE_INDEX, SLOT }
-
-data class LayoutSpec(
-    val nUp: NUp,
-    val order: Order = Order.ACROSS,
-    val orientation: Orientation = Orientation.AUTO,
-    val marginMm: Double = 4.0,
-    val gutterMm: Double = 0.0,
-    val border: Border = Border.NONE,
-    val label: LabelMode = LabelMode.NONE,
-    val trimWhitespace: Boolean = false,   // FR-205d 裁白边
-    val allowUpscale: Boolean = false,     // FR-205c 默认关
-    val allowRotateToFill: Boolean = false,// FR-208
-    val oneToOne: Boolean = false,         // FR-221
-    // FR-213 装订边已确认不做（C），故不进气泡模型
-)
-
-/** 引擎输入：已知的源页几何（谁去读 PDF 不是 :core 的事） */
-data class SourcePage(
-    val docIndex: Int, val pageIndex: Int,
-    val widthPt: Double, val heightPt: Double,   // MediaBox 尺寸
-    val rotate: Int,                              // /Rotate，0/90/180/270
-    val inkRect: RectPt?,                         // 墨迹包围盒；null=不裁
-)
-
-data class Ctm(val a: Double, val b: Double, val c: Double,
-               val d: Double, val e: Double, val f: Double)   // PDF cm 六元组
-
-data class Placement(val page: SourcePage, val indexInGroup: Int, val slot: Int, val scale: Double,
-                     val rotateCw: Int, val rect: RectPt, val ctm: Ctm)
-data class Sheet(val widthPt: Double, val heightPt: Double,
-                 val cols: Int, val rows: Int, val landscape: Boolean,
-                 val cells: List<RectPt>, val placements: List<Placement>)
-
-class LayoutEngine {
-    fun plan(pages: List<SourcePage>, spec: LayoutSpec, paper: PageSize): Plan
+sealed class Paper {
+    data class Named(val name: String) : Paper()                            // §0.1 纸名闭集（9 个）
+    data class Custom(val widthMm: Double, val heightMm: Double) : Paper()  // FR-205b 自定义尺寸
 }
+data class RectPt(val x: Double, val y: Double, val w: Double, val h: Double)
+data class Ctm(val a: Double, val b: Double, val c: Double, val d: Double, val e: Double, val f: Double)
+
+enum class PageOrder { ACROSS, DOWN }
+enum class PaperOrientation { AUTO, PORTRAIT, LANDSCAPE }
+enum class RotateMode { NONE, AUTO }
+enum class OneToOnePolicy { WARN, THROW }   // WARN = §7.1 目标行为；THROW = 原型 CLI 行为（:cli 对拍用）
+
+data class SourcePage(
+    val docIndex: Int, val pageIndex: Int, val srcLabel: String,
+    val widthPt: Double, val heightPt: Double,      // 摆放矩形（裁白边后 = 墨迹盒 + inset）
+    val originXpt: Double, val originYpt: Double,   // 摆放矩形左下角
+    val rotate: Int,                                // /Rotate：0/90/180/270
+)
+data class LayoutSpec(
+    val paper: Paper = Paper.Named("a4"),
+    val up: Int = 4, val order: PageOrder = PageOrder.ACROSS,
+    val orientation: PaperOrientation = PaperOrientation.AUTO, val rotate: RotateMode = RotateMode.NONE,
+    val trim: Boolean = false, val trimInsetMm: Double = 1.0,
+    val reverse: Boolean = false,                   // loader 面（:pdfbox 消费；引擎不读）
+    val oneToOne: Boolean = false, val allowUpscale: Boolean = false,
+    val marginMm: Double = 4.0, val gutterMm: Double = 0.0,
+)
+
+/** 用户可解释的失败（§7.2 闭集）：no-layout / unknown-paper / one-to-one-does-not-fit。 */
+class LayoutFailure(val code: String, message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+object LayoutEngine {
+    /** 唯一产品入口（:cli/:app 只准调它）。输入非法抛 IllegalArgumentException（调用方 bug，快炸）。 */
+    fun plan(pages: List<SourcePage>, spec: LayoutSpec, oneToOnePolicy: OneToOnePolicy = OneToOnePolicy.WARN): Plan
+    // public：layoutOptions / paperSizes / placeMatrix / transformedBBox（诊断与字面量断言用）
+    // internal：gridPositions / cellBox / physicalSlot / cellsFor / solveSheet /
+    //           solveSheetForOneToOneGolden / planGroups / r6
+}
+
 data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
-    /** FR-225（M）：UI 用它把"可读性 vs 省纸"量化给用户看。
-     *  原型实测：幻灯片 9 档只有 28.4% → 24pt 正文变 6.8pt，等于不可读。 */
+    /** FR-225（M）：24pt 正文在最小缩放下的等效字号；空版按 1.0（即不缩放）。 */
     fun equivalentFontSize(bodyPt: Double = 24.0): Double
 }
+
+/** §1 第 3 条的越界保护：返回 null = 退回 MediaBox（调用方发 trim-inactive）。 */
+fun resolveSourceRect(media: RectPt, ink: RectPt?, insetPt: Double): RectPt?
+
+/** FR-508：方向无关比较（min 边 ≤216mm 且 max 边 ≤355.6mm）；:cli/:app 送打前调用，引擎几何不消费。 */
+fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean
 ```
 
 ### 2.2 必须守住的 7 条不变式（全部来自原型实测踩坑）

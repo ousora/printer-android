@@ -15,9 +15,9 @@
 | A2 | `nup.py --golden` 导出 12 个基准 JSON | FR-2xx | S1 | 1–2 h | 12 个 JSON 存在、schema 合法、可重跑一致 | **ready** |
 | A3 | `tools/verify.sh` 机械验收骨架 | — | S1 | 1 h | 输出契约 JSON、退出码正确 | **ready** |
 | A4 | Gradle 骨架（`:core`/`:cli`）+ version catalog | — | S1 | 1 h | `gradle :core:test` 绿（空测试也算） | blocked：需 JDK21+Gradle |
-| A5 | `LayoutEngine`（Kotlin 直译 `:core`） | FR-201~219 | S2 | 6–10 h | 黄金 12/12 数值一致（**分层容差**，layout-spec §2.1：`scale`/`ctm[0..3]` 1e-6、`rect`/`src*` 5e-6、cell 几何 1e-5、**`ctm[4]/ctm[5]` 1e-4**、`-0.0` 按数值比） | ready（依赖 A4） |
-| A6 | `:pdfbox` 共享源码 + `:cli` 矢量拼版 | FR-215 | S2 | 4–6 h | CLI 产物页数/页尺寸/placement 与 `nup.py` 一致 | ready（依赖 A5） |
-| A7 | 真机样张 3 张（2 页版 / 4 页版横 / 发票裁白边） | FR-205d,222 | S2 | 1 h | 纸上方向、页序、大小正确；台账记 3 张 | ready（依赖 A6） |
+| A5 | `LayoutEngine`（Kotlin 直译 `:core`） | FR-201~219 | S2-P0 | 6–10 h | 黄金 19/19 数值一致（**分层容差**，layout-spec §2.1） | ✅ 完成（S2-P0，19/19） |
+| A6 | `:pdfbox` 共享源码 + `:cli` 矢量拼版 | FR-215 | S2-P1b | 4–6 h | CLI 产物页数/页尺寸/placement 与 `nup.py` 一致 | ready（依赖 A5） |
+| A7 | 真机样张 3 张（2 页版 / 4 页版横 / 发票裁白边） | FR-205d,222 | S2-P1c | 1 h | 纸上方向、页序、大小正确；台账记 3 张 | ready（依赖 A6） |
 | A8 | 8/16 页版 | FR-219 | — | — | — | **删除**（用户定档 1/2/4/6/9） |
 | A9 | 装订边留白 | FR-213 | — | — | — | **删除**（用户确认不需要） |
 
@@ -69,7 +69,10 @@
 | Sprint | 包含 story | 增量（Demo） | 试纸 | 前置 |
 |---|---|---|---|---|
 | **S1-P0** | A1 A2 A3 A4 | `layout-spec.md` + 12 黄金基准 + `verify.sh` 绿 | 0 | `git init`；装 JDK21+Gradle |
-| **S2-P1** | A5 A6 A7 | `nupcli` 产物与 `nup.py` 一致 + 3 张样张 | ≤3 | S1 done |
+| **S2-P0b** | 基准 v2（G13–G19） | 19 条基准 + 清单单一来源 | 0 | ✅ done（2026-12-06，hash v3 `8a0fdee9…`）|
+| **S2-P1a** | 接口契约收敛（review B3/B4/B5/C2/C7/N2） | `:core` 失败/校验/自定义纸/策略四件齐，S2-P0 gate 仍 22/22 | 0 | S2-P0b done |
+| **S2-P1b** | A6 + loader 面 | `nupcli --up 4 --trim` 产物与 `nup.py` 页数/页尺寸/placement 一致 | 0 | S2-P1a done |
+| **S2-P1c** | A7 | 3 张样张（2 页版 / 4 页版横 / 发票裁白边）纸上正确 | ≤3 | S2-P1b done |
 | **S3-P2** | C1–C6 | 手机侧载 APK 完成一次 4 页版打印 | ≤5 | S2 done；装 Android SDK |
 | **S4-P3** | B1 B4 B5 B6 | 12 张发票 → 3 张 A4 贴票 | ≤5 | S3 done |
 | **S5-P4** | D1–D5 | 关掉 CUPS 也能打，且能看到 job 状态 | ≤3 | S4 done；EXP-4 |
@@ -81,12 +84,16 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 
 | # | 事项 | 出处 | 归属 |
 |---|---|---|---|
-| 1 | `output_given` 手工嗅探 argv 有低危误报：文件名以 `-o` 开头且写在 `--golden` 之前会误判"给了 -o"（fail-loud，不产生半截基准）。改 `ap.parse_known_args()` 或只检查 `--golden` 之前的 token | `nup.py:678`；`tmp/vr3/` 探针 2 | S2 |
+| 1 | `output_given` 手工嗅探 argv 有低危误报：文件名以 `-o` 开头且写在 `--golden` 之前会误判"给了 -o"（fail-loud，不产生半截基准）。改 `ap.parse_known_args()` 或只检查 `--golden` 之前的 token | `nup.py:678`；`tmp/vr3/` 探针 2 | S2-P1b（与 `:cli` 的 argparse 等价物同批）|
 | 2 | `--label slot` 打印 `slot {i+1}`（枚举序号），与 `--golden` 导出的物理格号 `r*cols+c` 不一致 | r1 裁定遗留 | S3（UI 前统一） |
 | 3 | `:cli:compileKotlin` 现为 `NO-SOURCE`（`cli/` 无源码），判据只要求该行存在；`:cli` 真写代码后自然变真执行 | verify r2 §4 | S2（无需动作） |
-| 4 | 规格效力类型表（`锁基准语义` / `锁引擎行为` / `锁基准未被编辑`）是 S2 Kotlin 单测的复用依据，照表实现，不许照抄"已机械执行"这句笼统话 | brief §6.1；layout-spec §6-I6/§9.5-3 | S2 |
+| 4 | 规格效力类型表（`锁基准语义` / `锁引擎行为` / `锁基准未被编辑`）是 S2 Kotlin 单测的复用依据，照表实现，不许照抄"已机械执行"这句笼统话 | brief §6.1；layout-spec §6-I6/§9.5-3 | S2-P1a（补第四类「锁字面量行为」）|
 
-## S2-P0b 基准 v2（锚点升版，verify r2 的选题；纸张 0）
+## S2-P0b 基准 v2（锚点升版，verify r2 的选题；纸张 0）—— ✅ **已交付**（2026-12-06，hash v3 `8a0fdee9…`，gate 22/22）
+
+> 收尾说明：本段无 `S2-P0b.retro.md`（DoD 的 retro 形状未产出），结论已在 `tmp/reports/S2-P0b.ledger.md`
+> 与 `docs/decisions.md` 逐条落盘；缺口登记为流程债，**不再补跑 retro**（补跑只会在结论已固化后再派一个 child）。
+> 下面第 2 条 `--up 3` 已被 verify r1 的 B-2 换掉（非规格档位不入库基准），实际入库的是 `a4doc.pdf --pages 1-6 --up 6 --order down`。
 
 加这些端到端用例**必然打穿** `golden_baseline_hash`（v1 `bdc49f87…` → v2 `17a2d818…` → **v3 `8a0fdee9…`**，见 decisions 2026-12-06），所以单独成段：
 同一 commit 里改 `tools/verify.sh` 的写死常量 + `docs/decisions.md` 记升版理由 + 旧值留档。
@@ -103,13 +110,13 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 
 ## S2-P0 review 带出的债（2026-12-06，verdict=request-changes；B1/B2/N4 已在收尾内修完）
 
-**归 S2-P0b（基准 v2，加用例之前）**
-- **B6**：把"恰好 12"从散落的 ≥8 处硬编码收成**单一来源**（`GoldenRunner.kt:536`、`verify.sh` 多处、
+**归 S2-P0b（基准 v2，加用例之前）—— ✅ B6/N1 已在 S2-P0b 交付**
+- ~~**B6**~~：把"恰好 12"从散落的 ≥8 处硬编码收成**单一来源**（`GoldenRunner.kt:536`、`verify.sh` 多处、
   `gen_fixtures.sh:71`、`nupgeom.py:381`）。不收：加一条基准要改 8 处，漏任一处即**假绿**。
 - **N1**（比"扩 SYNTH 纸名"更省的一条）：`nupgeom_parity` 合成轨从 `{letter}` 扩到全 9 纸名，
   约 15s 门禁时间；否则纸名表 5 份里 `nup.py`/`nupgeom.py` 的 7 个纸名改了不红。
 
-**归 S2-P1（开工第一个 commit 之前必须裁定，否则 `:cli` 会被迫现编胶水层）**
+**归 S2-P1（开工第一个 commit 之前必须裁定，否则 `:cli` 会被迫现编胶水层）—— ✅ 2026-12-06 全部裁定，见 `docs/decisions.md` 同日行 + `docs/briefs/S2-P1a.md**
 - **B4**：`LayoutEngine.plan()` 恒传非空 warnings ⇒ §7.1 的 CLI 抛错分支**产品不可达**；
   `--one-to-one` 塞不下时 Kotlin 出 PDF+warning、`nup.py` `exit 1` 无产物 ⇒ 对拍必撞一次结构分歧。
   二选一：`plan(..., oneToOnePolicy: OneToOnePolicy = WARN)`，或把决策移给 `:cli`（那就要把
@@ -133,9 +140,12 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
   或改名 `GoldenQuantizer`（它是基准侧量化器，S3 很可能被顺手拿去四舍五入 mm 显示值）。
 - `:cli` 只准调 `plan()`；`solveSheet/planGroups/cellsFor/physicalSlot` 降 `internal`
   （`solveSheet` 返回的 `sheetIndex` 是内部约定的 0，1-based 由 `plan()` 统一加）。
+- 效力表加**第四类**：「锁字面量行为（合成输入）」——7 条新判据的效力正是这一类，
+  现在只活在 `verify.sh` 注释里；不写进文档，下一段就会把 `gutter_literals` 读成"基准已覆盖"。（S2-P1a）
+
+**归 S2-P1b**
 - `gradle_skeleton` 要给 `:cli:compileKotlin` 加**非 NO-SOURCE** 要求（现在只要有一行就放过"没源码"）。
-- 效力表加**第四列**：「锁字面量行为（合成输入）」——7 条新判据的效力正是这一类，
-  现在只活在 `verify.sh` 注释里；不写进文档，下一段就会把 `gutter_literals` 读成"基准已覆盖"。
+- loader 面（§10 已登记引擎零覆盖）：`LayoutSpec.reverse` 与 `--pages` 必须被 `:pdfbox` 消费，否则 `reverse` 是死字段（S2-P1b 的判据里点它）。
 
 **归 S3（含一条要问用户的 D 级）**
 - **N3**：UI **不**按 FR-204 字面给三值方向按钮——强制方向在目标函数上被 AUTO 弱支配

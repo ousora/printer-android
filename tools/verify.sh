@@ -1946,10 +1946,14 @@ PY
 fi
 
 # ================================================================ S2-P1a 分支（docs/briefs/S2-P1a.md §6）
-# 判据名就是契约：**10 条 + gate_contract**，逐字来自 brief §6 的表。期望值全部写死在本脚本的字面量里
+# 判据名就是契约：**11 条 + gate_contract**，逐字来自 brief §6 的表。期望值全部写死在本脚本的字面量里
 # （按 docs/layout-spec.md §0.1 / §1 第 3/6/8 条 / §7.2 + `tools/nup.py:157-163` 的公式手算），
 # 实测值来自 `:core:runGoldenRunner` 的 `contractExpectations`（合成输入，不读 tests/golden）——
 # runner 只报实测值，不许由它决定及格线（workflow.md §9.y）。
+# 两种红要分开（brief §7 第 6 条，fix r1 §B-3）：runner 的退出码由 **19 条基准段** 决定，
+# 基准红只记在判据 1 `s2p0_gate`；判据 2–8 读 JSON 里的 `contractExpectations` 段自己判定——
+# 只有 JSON 不存在 / 该段不可解析时才记「无法判定」（runner 在 exitProcess(1) 之前已写完 JSON）。
+# main 零 I/O 由本分支的新判据 11 `core_main_purity_io` 承担（brief §7 第 7 条：S2-P0 的 `core_purity` 一个字不动）。
 # 判据 1 用**子进程**跑 `tools/verify.sh S2-P0`，不复制它的 22 条判据（brief §3：S2-P0 分支逐字不动）。
 # 数值档：brief §6.1/§6.4 = 1e-9，§6.3 = 1e-12（与 §2.1 的基准侧六档无关：这一层不碰基准）。
 if [ "$sprint" = "S2-P1a" ]; then
@@ -2006,7 +2010,8 @@ PY
   # ---- 上游产物：跑一次 harness 拿 contractExpectations（判据 2–8 的实测值通道）
   # 与 kotlin_engine_golden 同一套防缓存假绿纪律：--rerun-tasks + outputs.upToDateWhen { false } + 必须有一条真执行行。
   rm -f "$runner_json"        # 上一轮的残留 JSON 会让「runner 没跑」看起来像跑过
-  runner_note=""
+  runner_note=""              # 只用于「contract 段无法判定」：环境不足 / 拿不到 contract 段
+  baseline_note=""            # 基准段红（brief §7 第 6 条）：它由 s2p0_gate 报，不连坐判据 2–8
   task_line=""
   if [ ! -x ./gradlew ] || ! command -v timeout > /dev/null 2>&1; then
     runner_note="缺 ./gradlew 或 timeout：不许无上限地跑 gradle，判据 2–8 一律记红"
@@ -2016,17 +2021,19 @@ PY
     runner_rc=$?
     task_line=$(grep -E '^> Task :core:runGoldenRunner( |$)' "$runner_log" 2> /dev/null | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
     if [ "$runner_rc" -ne 0 ]; then
-      runner_note=":core:runGoldenRunner 失败（exit $runner_rc）：$(tail -c 240 "$runner_log" | tr '\n' ' ')"
+      # 基准红（19 条里任何一条死）⇒ exit 1；JSON 已在 exitProcess(1) 之前写完 ⇒ 不连坐判据 2–8
+      baseline_note=":core:runGoldenRunner exit $runner_rc（基准段/编译段红）：$(tail -c 240 "$runner_log" | tr '\n' ' ')"
     elif [ -z "$task_line" ]; then
-      runner_note=":core:runGoldenRunner 没有一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的执行行（§9.y 的缓存假绿）"
+      baseline_note=":core:runGoldenRunner 没有一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED/FAILED 的执行行（§9.y 的缓存假绿）"
     fi
   fi
 
   # ---- 2..8) 七条契约字面量（brief §6 #2–#8）：一次 python 段产七条，guard_segment 兜底
-  python3 - "$runner_json" "$runner_note" "$task_line" <<'PY' >> "$checks_file"
+  # 契约段自己判定（brief §7 第 6 条）：runner 退出码非 0 时照旧比对 contractExpectations 的值。
+  python3 - "$runner_json" "$runner_note" "$task_line" "$baseline_note" <<'PY' >> "$checks_file"
 import json, sys
 
-runner_json, runner_note, task_line = sys.argv[1], sys.argv[2], sys.argv[3]
+runner_json, runner_note, task_line, baseline_note = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
 CHECKS = ["api_failure_codes", "one_to_one_policy_split", "input_validation",
           "resolve_source_rect_literals", "printer_max_literals",
@@ -2037,8 +2044,11 @@ INSET = 1.0 * MM                      # §6.1 的 inset = 1mm
 A4_MEDIA = [0.0, 0.0, 595.276, 841.890]      # §0.1 的 a4（写死，不从产物反查）
 
 
+CAVEAT = ""          # 基准段红的说明：读到了 contract 段但 runner 退出码非 0 时贴到每条 detail 尾
+
+
 def out(name, ok, detail):
-    print(json.dumps({"name": name, "ok": bool(ok), "detail": detail}, ensure_ascii=False))
+    print(json.dumps({"name": name, "ok": bool(ok), "detail": detail + CAVEAT}, ensure_ascii=False))
 
 
 def close(a, b, tol):
@@ -2056,11 +2066,18 @@ try:
 except Exception:
     doc = None
 CE = doc.get("contractExpectations") if isinstance(doc, dict) else None
-if runner_note or not isinstance(CE, dict):
-    why = runner_note or f"读不到 {runner_json} 里的 contractExpectations 对象（runner 没产出这一键？）"
+if not isinstance(CE, dict):
+    why = (runner_note
+           or (f"{baseline_note}；且 {runner_json} 里没有可解析的 contractExpectations 段（runner 没跑到写 JSON，或编译段就红了）"
+               if baseline_note else f"读不到 {runner_json} 里的 contractExpectations 对象（runner 没产出这一键？）"))
     for name in CHECKS:
         out(name, False, f"无法判定：{why} → 这一条不许记绿（workflow.md §9.t）")
     raise SystemExit
+
+# contract 段拿到了：runner 退出码非 0 也只说明 **基准段** 红（那条记在判据 1 s2p0_gate）。
+# 这七条照契约值判定，绿/红都贴上这一句，读者能分清「契约自己红」与「基准红」。
+if baseline_note:
+    CAVEAT = (f"（基准红：{baseline_note}；这一条的红/绿只按 contract 段的值判定，基准那条记在 s2p0_gate）")
 
 
 def by_id(key):
@@ -2390,14 +2407,66 @@ print(json.dumps({"name": "internal_decl_check", "ok": ok, "detail": detail}, en
 PY
   guard_segment $? "internal_decl_check" "S2-P1a §10 internal 声明块"
 
-  # ---- 11) gate_contract（brief §6 末行 + workflow.md §9.t）：10 条名字集合相等、无重名、detail 均 ≥8 字
+  # ---- 11) core_main_purity_io（brief §6 #11，fix r1 §B-1）：main 零 I/O。
+  # 为什么不能拿 S2-P0 的 core_purity 顶：它的 import 白名单是 `^import (java\.|…)`，`java.io.File` 正好在名单里，
+  # banned 列表里没有任何一个字面量能匹文件 I/O（fix r1 §B-1 实测）。brief §7 第 7 条：core_purity 不改，新锁在本分支。
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re, subprocess
+
+MAIN_DIR = "core/src/main/kotlin"
+BANNED_IMPORTS = ["java.io.", "java.nio."]
+BANNED_TOKENS = ["File(", "readText(", "writeText(", "ProcessBuilder", "Runtime.getRuntime"]
+
+
+def tracked(dir_):
+    out = subprocess.run(["git", "ls-files", dir_], capture_output=True, text=True).stdout.split()
+    return {p for p in out if p.endswith(".kt")}
+
+
+def on_disk(dir_):
+    found = set()
+    for dp, _d, fs in os.walk(dir_):
+        for f in fs:
+            if f.endswith(".kt"):
+                found.add(os.path.normpath(os.path.join(dp, f)))
+    return found
+
+
+# 两把锁（同 gate_source_set / §9.x）：`cp` 进来的未跟踪 harness 也会被 gradle 编译进 main，只看 ls-files 会漏。
+paths = sorted(tracked(MAIN_DIR) | on_disk(MAIN_DIR))
+scanned, all_imports, hits, unreadable = [], [], [], []
+for path in paths:
+    try:
+        src = open(path, encoding="utf-8").read()
+    except OSError as e:
+        unreadable.append(f"{path} 读不了：{e} → 无法断言 main 零 I/O")
+        continue
+    imports = re.findall(r"^\s*import\s+([^\s]+)", src, re.M)
+    short = os.path.basename(path)
+    scanned.append(f"{short} import={sorted(imports)}")
+    all_imports += imports
+    for tok in BANNED_TOKENS:
+        if tok in src:
+            hits.append(f"{short} 出现 {tok}")
+    for bad in BANNED_IMPORTS:
+        hits += [f"{short} import {imp}" for imp in imports if imp.startswith(bad)]
+problems = hits + unreadable
+detail = (f"main 零 I/O：扫 {len(scanned)} 个 .kt（{scanned}）；banned import {BANNED_IMPORTS} 与 banned 字面量 {BANNED_TOKENS} 都没出现；"
+          f"import 总清单 {sorted(set(all_imports))}（这一条是 S2-P1a 的锁，S2-P0 的 core_purity 一字未改）"
+          if not problems else
+          f"红：{problems}（扫的 main 源文件：{[os.path.basename(p) for p in paths]}；档：字面量存在性，不是数值）")
+print(json.dumps({"name": "core_main_purity_io", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "core_main_purity_io" "S2-P1a §11 main 零 I/O 块"
+
+  # ---- 12) gate_contract（brief §6 末行 + workflow.md §9.t）：11 条名字集合相等、无重名、detail 均 ≥8 字
   python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
 import json, sys
 
 EXPECTED_S2P1A = {
     "s2p0_gate", "api_failure_codes", "one_to_one_policy_split", "input_validation",
     "resolve_source_rect_literals", "printer_max_literals", "equivalent_font_size_literals",
-    "custom_paper_literals", "gate_source_set", "internal_decl_check",
+    "custom_paper_literals", "gate_source_set", "internal_decl_check", "core_main_purity_io",
 }
 MIN_DETAIL = 8
 try:
@@ -2431,7 +2500,7 @@ fi
 
 # 未知 sprint：不许"没实现就当过"
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前只实现 S1-P0 的判据（收到 $sprint）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

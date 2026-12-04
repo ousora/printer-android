@@ -19,7 +19,7 @@ object LayoutEngine {
      * 第 `i` 页要占的格子 `(c, r)`，`r` 从**顶部**数（layout-spec §2.1）。
      * `ACROSS`：`c = i % cols, r = i / cols`；`DOWN`：`c = i / rows, r = i % rows`。
      */
-    fun gridPositions(cols: Int, rows: Int, order: PageOrder): List<Pair<Int, Int>> {
+    internal fun gridPositions(cols: Int, rows: Int, order: PageOrder): List<Pair<Int, Int>> {
         val pts = ArrayList<Pair<Int, Int>>(cols * rows)
         if (order == PageOrder.ACROSS) {
             for (r in 0 until rows) for (c in 0 until cols) pts += (c to r)
@@ -32,7 +32,7 @@ object LayoutEngine {
     /**
      * 强制方向 = **选定纸张尺寸**，不是「先给纵向、再用 `continue` 过滤」（layout-spec §3.1，2026-12-04 BL-7 修正）。
      * `Papers` 里永远是纵向定义，旧写法下 `LANDSCAPE` 会被 `sheetH > sheetW` 那条 `continue` 滤光
-     * ⇒ 候选恒空 ⇒ `orientation = landscape` 必然抛 [NoLayoutException]（判据 `orientation_forced_literals`）。
+     * ⇒ 候选恒空 ⇒ `orientation = landscape` 必然抛 [LayoutFailure] `no-layout`（判据 `orientation_forced_literals`）。
      * `AUTO` 保持「纵向块整体在前」的规范顺序；正方形纸两向相同 ⇒ 去重。
      */
     fun paperSizes(paper: Pair<Double, Double>, orientation: PaperOrientation): List<Pair<Double, Double>> {
@@ -64,7 +64,7 @@ object LayoutEngine {
      * 第 `i` 页（页序序号，不是格号）的格子矩形（layout-spec §2.1）。
      * **单乘式** `margin + c·(cellW + gutter)`：写成累加会在 G12 上与基准差 8.9e-7（brief §6.2）。
      */
-    fun cellBox(cols: Int, rows: Int, i: Int, order: PageOrder,
+    internal fun cellBox(cols: Int, rows: Int, i: Int, order: PageOrder,
                 sheetW: Double, sheetH: Double, margin: Double, gutter: Double): RectPt {
         val cellW = (sheetW - 2 * margin - (cols - 1) * gutter) / cols
         val cellH = (sheetH - 2 * margin - (rows - 1) * gutter) / rows
@@ -75,13 +75,13 @@ object LayoutEngine {
     }
 
     /** 页序序号 → **物理格号** `r·cols + c`（layout-spec §2.1；基准 JSON 的 `slot` 就是这个）。 */
-    fun physicalSlot(cols: Int, rows: Int, i: Int, order: PageOrder): Int {
+    internal fun physicalSlot(cols: Int, rows: Int, i: Int, order: PageOrder): Int {
         val (c, r) = gridPositions(cols, rows, order)[i]
         return r * cols + c
     }
 
     /** 按物理格号升序展开本版所有格子（含空格子），与 `order` 无关（layout-spec §9.3 的 `cells`）。 */
-    fun cellsFor(cols: Int, rows: Int, order: PageOrder,
+    internal fun cellsFor(cols: Int, rows: Int, order: PageOrder,
                  sheetW: Double, sheetH: Double, margin: Double, gutter: Double): List<RectPt> {
         val at = arrayOfNulls<RectPt>(cols * rows)
         for (i in 0 until cols * rows) {
@@ -152,7 +152,7 @@ object LayoutEngine {
      * `rotate_auto_literals` 红。能区分 `[0,90,180,270]` 与 `[0,270,90,180]` 的输入只由那条判据提供
      * （verify r1 的 BL-4/5；旧文案「12 个基准的 rotate 全是 none」在 19 条上已经是假话）。
      */
-    fun solveSheet(
+    internal fun solveSheet(
         group: List<SourcePage>, up: Int, paper: Pair<Double, Double>,
         margin: Double, gutter: Double, order: PageOrder,
         allowRotate: Boolean, oneToOne: Boolean, orientation: PaperOrientation,
@@ -194,7 +194,21 @@ object LayoutEngine {
             if (best == null || key > bestKey) { best = cand; bestKey = key }
         }
 
-        val chosen = best ?: throw NoLayoutException("无法为 ${group.size} 页找到可用版面（up=$up）")
+        val chosen = best ?: throw LayoutFailure("no-layout", "无法为 ${group.size} 页找到可用版面（up=$up）")
+
+        // **推导校验**（brief §2 A-4）：margin/gutter 比纸张还大时候选仍会被选出来（`cell/ew` 是负数，
+        // 目标函数取严格 `>` 时「不那么负」的那个反而胜出），不卡这里就会静默产出负尺寸格子与负 scale。
+        val probeCell = cellBox(chosen.cols, chosen.rows, 0, order, chosen.sheetW, chosen.sheetH, margin, gutter)
+        if (probeCell.w <= 0.0 || probeCell.h <= 0.0) {
+            throw LayoutFailure(
+                "no-layout",
+                String.format(
+                    Locale.ROOT,
+                    "边距/间隔占满了版面：格 %.1f x %.1f pt（up=%d）",
+                    probeCell.w, probeCell.h, up,
+                ),
+            )
+        }
         val cells = cellsFor(chosen.cols, chosen.rows, order, chosen.sheetW, chosen.sheetH, margin, gutter)
         val placements = ArrayList<Placement>()
 
@@ -216,7 +230,10 @@ object LayoutEngine {
             // FR-221：1:1 塞不下**不许静默缩放**。原型里那条"已改为缩放"的回退实际到不了
             // （`planGroups` 先把这种页分出去），Kotlin 不保留它 —— 到不了的路径不留静默缩放通道。
             if (cands.isEmpty()) {
-                throw NoLayoutException("1:1 模式下放不下：${page.srcLabel} ${r6(page.effWidthPt / MM)}x${r6(page.effHeightPt / MM)}mm")
+                throw LayoutFailure(
+                    "one-to-one-does-not-fit",
+                    "1:1 模式下放不下：${page.srcLabel} ${r6(page.effWidthPt / MM)}x${r6(page.effHeightPt / MM)}mm",
+                )
             }
             var picked = cands[0]
             for (c in cands.drop(1)) if (c.first > picked.first) picked = c
@@ -241,9 +258,9 @@ object LayoutEngine {
     /**
      * `oneToOne` 且塞不下时的 golden 语义（layout-spec §9.5、decisions 2026-12-03 FR-221）：
      * 借「非 1:1 路径」选出同一套候选（枚举与目标函数不变）→ 本版所有 placement 的 `scale` 强制回 1.0
-     * → 按 §4 重算 ctm/rect → 逐页记 `one-to-one-does-not-fit`。非 1:1 候选全灭时照旧抛 [NoLayoutException]。
+     * → 按 §4 重算 ctm/rect → 逐页记 `one-to-one-does-not-fit`。非 1:1 候选全灭时照旧抛 [LayoutFailure] `no-layout`。
      */
-    fun solveSheetForOneToOneGolden(
+    internal fun solveSheetForOneToOneGolden(
         group: List<SourcePage>, up: Int, paper: Pair<Double, Double>,
         margin: Double, gutter: Double, order: PageOrder, allowRotate: Boolean,
         oneToOne: Boolean, orientation: PaperOrientation, allowUpscale: Boolean,
@@ -251,7 +268,7 @@ object LayoutEngine {
     ): Sheet {
         val sheet: Sheet = try {
             solveSheet(group, up, paper, margin, gutter, order, allowRotate, oneToOne, orientation, allowUpscale)
-        } catch (e: NoLayoutException) {
+        } catch (e: LayoutFailure) {
             if (!oneToOne) throw e
             val forced = solveSheet(group, up, paper, margin, gutter, order, allowRotate, false, orientation, allowUpscale)
             val rebuilt = forced.placements.map { pl ->
@@ -284,7 +301,7 @@ object LayoutEngine {
      * `warnings != null` 是 golden 路径（不抛，让该页独占一组，warning 由 [solveSheetForOneToOneGolden] 记，
      * 避免同一页报两次）。S2-P0 只走 golden 那条，但两条语义都照搬，不在这里改行为。
      */
-    fun planGroups(
+    internal fun planGroups(
         pages: List<SourcePage>, up: Int, paper: Pair<Double, Double>, margin: Double, gutter: Double,
         order: PageOrder, allowRotate: Boolean, oneToOne: Boolean, orientation: PaperOrientation,
         allowUpscale: Boolean, warnings: MutableList<Warning>?,
@@ -299,7 +316,7 @@ object LayoutEngine {
             val fits = try {
                 solveSheet(trial, up, paper, margin, gutter, order, allowRotate, true, orientation, allowUpscale)
                     .placements.size == trial.size
-            } catch (e: NoLayoutException) {
+            } catch (e: LayoutFailure) {
                 false
             }
             if (fits) {
@@ -307,7 +324,8 @@ object LayoutEngine {
             } else {
                 if (buf.isEmpty()) {
                     if (warnings == null) {
-                        throw NoLayoutException(
+                        throw LayoutFailure(
+                            "one-to-one-does-not-fit",
                             String.format(
                                 Locale.ROOT, "1:1 模式下单页也放不下：%s %.0fx%.0fmm",
                                 pg.srcLabel, pg.effWidthPt / MM, pg.effHeightPt / MM,
@@ -327,28 +345,91 @@ object LayoutEngine {
     }
 
     /**
-     * 端到端：源页 + [LayoutSpec] → [Plan]（layout-spec §10）。
-     * 与 `nup.py: golden_build()` 同构（1:1 走 §9.5 的告警分支），不写 PDF、不跑 overlay。
-     * 候选全灭时抛 [NoLayoutException]（`no-layout`，§7.2）。
+     * 端到端：源页 + [LayoutSpec] → [Plan]（layout-spec §10）。唯一产品入口（implementation-plan §2.1）。
+     *
+     * 失败分工（§7.2 / brief §7 第 2 条）：非法输入 → [IllegalArgumentException]（调用方 bug，快炸）；
+     * 候选全灭 / 未知纸名 / `THROW` 下 1:1 桦不下 → [LayoutFailure]（code 取 `no-layout` /
+     * `unknown-paper` / `one-to-one-does-not-fit`）。
+     * [oneToOnePolicy]：`WARN` = `nup.py: golden_build()` 的告警语义（§9.5）；`THROW` = 原型 CLI 语义（§7.1）。
      */
-    fun plan(pages: List<SourcePage>, spec: LayoutSpec): Plan {
-        val paper = Papers.byName[spec.paper]
-            ?: throw NoLayoutException("未知纸张 ${spec.paper}（可选：${Papers.byName.keys.sorted().joinToString()}）")
+    fun plan(
+        pages: List<SourcePage>,
+        spec: LayoutSpec,
+        oneToOnePolicy: OneToOnePolicy = OneToOnePolicy.WARN,
+    ): Plan {
+        requireValidInput(pages, spec)
+        val paper = Papers.resolve(spec.paper)
+        // layout-spec §1 第 6 条：没有可用页面 = 输入错误，绝不产出空白版面（必须在切组之前）。
+        if (pages.isEmpty()) {
+            throw LayoutFailure("no-layout", "没有可用页面（pages 为空）：layout-spec §1 第 6 条——输入错误，不产出空白版面")
+        }
         val margin = spec.marginMm * MM
         val gutter = spec.gutterMm * MM
         val allowRotate = spec.rotate == RotateMode.AUTO
-        val warnings = ArrayList<Warning>()
+        // `warnings == null` 就是 [planGroups] 里的 THROW 分支开关（§9.5 vs §7.1）。
+        val warnings = if (oneToOnePolicy == OneToOnePolicy.WARN) ArrayList<Warning>() else null
         val groups = planGroups(
             pages, spec.up, paper, margin, gutter, spec.order, allowRotate,
             spec.oneToOne, spec.orientation, spec.allowUpscale, warnings,
         )
         val sheets = groups.mapIndexed { idx, group ->
-            val sheet = solveSheetForOneToOneGolden(
-                group, spec.up, paper, margin, gutter, spec.order, allowRotate,
-                spec.oneToOne, spec.orientation, spec.allowUpscale, warnings,
-            )
+            val sheet = if (warnings != null) {
+                solveSheetForOneToOneGolden(
+                    group, spec.up, paper, margin, gutter, spec.order, allowRotate,
+                    spec.oneToOne, spec.orientation, spec.allowUpscale, warnings,
+                )
+            } else {
+                solveSheet(
+                    group, spec.up, paper, margin, gutter, spec.order, allowRotate,
+                    spec.oneToOne, spec.orientation, spec.allowUpscale,
+                )
+            }
             sheet.copy(sheetIndex = idx + 1)      // sheetIndex 是 1-based（§9.3）
         }
-        return Plan(sheets, warnings)
+        return Plan(sheets, warnings ?: emptyList())
     }
+
+    /**
+     * `plan()` 入口的输入校验（brief §2 A-4）：全部 [IllegalArgumentException]。
+     * `:core` 对 `up` 保持宽容（brief §7 第 1 条 / decisions R-1）：只查 `up ≥ 1`，档位限制在 `:cli`/UI。
+     */
+    private fun requireValidInput(pages: List<SourcePage>, spec: LayoutSpec) {
+        require(spec.up >= 1) { "up 必须 ≥ 1（实到 ${spec.up}）" }
+        for ((label, v) in listOf("marginMm" to spec.marginMm, "gutterMm" to spec.gutterMm, "trimInsetMm" to spec.trimInsetMm)) {
+            require(v.isFinite() && v >= 0.0) { "$label 必须是有限且 ≥ 0 的毫米数（实到 $v）" }
+        }
+        for (p in pages) {
+            require(p.widthPt.isFinite() && p.widthPt > 0.0) { "widthPt 必须是有限正数（${p.srcLabel} 实到 ${p.widthPt}）" }
+            require(p.heightPt.isFinite() && p.heightPt > 0.0) { "heightPt 必须是有限正数（${p.srcLabel} 实到 ${p.heightPt}）" }
+            require(p.originXpt.isFinite() && p.originYpt.isFinite()) { "originXpt/originYpt 必须是有限数（${p.srcLabel} 实到 ${p.originXpt}/${p.originYpt}）" }
+            // §1 第 2 条 / §7.2：`/Rotate` 只允许这四个值（I5 要手动乘进矩阵，不猜其它角）。
+            require(p.rotate in ROTATE_CW_VALUES) { "rotate 必须取 ${ROTATE_CW_VALUES}（${p.srcLabel} 实到 ${p.rotate}）" }
+        }
+    }
+
+    /** 合法的 `/Rotate` 值（layout-spec §1 第 2 条）。 */
+    private val ROTATE_CW_VALUES = setOf(0, 90, 180, 270)
+}
+
+/** 原型（`nup.py:157`）的越界容差：± 2pt。 */
+private const val SRC_RECT_TOLERANCE_PT = 2.0
+
+
+/**
+ * layout-spec §1 第 3 条的越界保护：`tools/nup.py:157-163` 的逐字移植（brief §2 A-5）。
+ * 墨迹盒退化（`bx1 ≤ bx0` 或 `by1 ≤ by0`）或超出 MediaBox 超过 ± 2pt → 返回 `null`，
+ * 调用方退回 MediaBox 并发 `trim-inactive`（§7.2）——不许产出飞出页面的摆放（I2）。
+ * 命中时按 §1 第 3 条的公式返回摆放矩形：`ox = bx0 − inset`、`w = (bx1−bx0) + 2·inset`。
+ */
+fun resolveSourceRect(media: RectPt, ink: RectPt?, insetPt: Double): RectPt? {
+    if (ink == null) return media
+    val (bx0, by0) = ink.x to ink.y
+    val (bx1, by1) = (ink.x + ink.w) to (ink.y + ink.h)
+    val (x0, y0) = media.x to media.y
+    val tol = SRC_RECT_TOLERANCE_PT
+    // 逐字比对 nup.py:157-163 的六个条件
+    val fits = bx1 > bx0 && by1 > by0 && bx0 >= x0 - tol && by0 >= y0 - tol &&
+        bx1 <= x0 + media.w + tol && by1 <= y0 + media.h + tol
+    if (!fits) return null
+    return RectPt(bx0 - insetPt, by0 - insetPt, (bx1 - bx0) + 2 * insetPt, (by1 - by0) + 2 * insetPt)
 }

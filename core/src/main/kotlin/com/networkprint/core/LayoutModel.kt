@@ -18,6 +18,15 @@ data class Ctm(val a: Double, val b: Double, val c: Double, val d: Double, val e
 /** pt/mm（layout-spec §0.1）：所有对外参数用 mm，内部几何一律用 pt。 */
 const val MM: Double = 72.0 / 25.4
 
+/**
+ * 纸张（implementation-plan §2.1，2026-12-06 B3 裁定：`PageSize` 由 `Paper` sealed 取代）。
+ * `Named` 只接受 layout-spec §0.1 的 9 个纸名；自定义尺寸是 FR-205b 的唯一表达（`Custom`）。
+ */
+sealed class Paper {
+    data class Named(val name: String) : Paper()
+    data class Custom(val widthMm: Double, val heightMm: Double) : Paper()
+}
+
 /** 纸名 → (宽pt, 高pt)，纵向定义、横向由交换得到（layout-spec §0.1）。 */
 object Papers {
     /**
@@ -35,6 +44,43 @@ object Papers {
         "executive" to (540.0 to 720.0),
         "16k" to (185 * MM to 260 * MM),                     // 国产 16 开
     )
+
+    /**
+     * [Paper] → **纵向** `(宽pt, 高pt)`（取向交给 `LayoutEngine.paperSizes` / `layoutOptions`，这里不换向）。
+     * 名字不在 §0.1 闭集里 → [LayoutFailure] `unknown-paper`（§7.2：直接报错，不猜默认纸）；
+     * `Custom` 的边长不是有限正数 → [IllegalArgumentException]（调用方 bug，§7.2 的分工）。
+     */
+    fun resolve(paper: Paper): Pair<Double, Double> = when (paper) {
+        is Paper.Named -> byName[paper.name]
+            ?: throw LayoutFailure(
+                "unknown-paper",
+                "未知纸张 ${paper.name}（可选：${byName.keys.sorted().joinToString()}）",
+            )
+        is Paper.Custom -> {
+            require(isFinitePositive(paper.widthMm) && isFinitePositive(paper.heightMm)) {
+                "Paper.Custom 的边长必须是有限正数：widthMm=${paper.widthMm} heightMm=${paper.heightMm}"
+            }
+            (paper.widthMm * MM to paper.heightMm * MM)
+        }
+    }
+
+    private fun isFinitePositive(v: Double): Boolean = v.isFinite() && v > 0.0
+}
+
+/** 目标机 media-supported 上限（layout-spec §0.1 的 `PRINTER_MAX` = 216 × 355.6 mm）。 */
+const val PRINTER_MAX_SHORT_PT: Double = 216.0 * MM
+const val PRINTER_MAX_LONG_PT: Double = 355.6 * MM
+
+/**
+ * FR-508 / layout-spec §1 第 8 条：送打前的输入约束，**方向无关**
+ * （`min(w,h) ≤ 216mm 且 max(w,h) ≤ 355.6mm`，闭区间）。
+ * 判法必须是方向无关的：否则引擎自己产出的每个横向 A4（297×210）都会被拒（§0.1 的 S2-P1a 裁定）。
+ * 纯函数，`:cli`/`:app` 送打前调用；引擎几何不消费它。
+ */
+fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean {
+    val lo = minOf(widthPt, heightPt)
+    val hi = maxOf(widthPt, heightPt)
+    return lo <= PRINTER_MAX_SHORT_PT && hi <= PRINTER_MAX_LONG_PT
 }
 
 /**
@@ -42,7 +88,7 @@ object Papers {
  * 与 Python `round(v, 6)` 对齐 = **HALF_EVEN**（brief §6.4）。`Math.round` 是 HALF_UP，
  * 在 `.5` 上会错一位——`GoldenRunner` 的 `r6Calibration` 就是这条的实测校准证据。
  */
-fun r6(v: Double): Double = BigDecimal(v).setScale(6, RoundingMode.HALF_EVEN).toDouble()
+internal fun r6(v: Double): Double = BigDecimal(v).setScale(6, RoundingMode.HALF_EVEN).toDouble()
 
 /** 一页源文档的摆放几何（layout-spec §1）。值来自 fixture 快照，`:core` 不读 PDF。 */
 data class SourcePage(
@@ -72,9 +118,16 @@ enum class PaperOrientation { AUTO, PORTRAIT, LANDSCAPE }
 /** FR-208：是否允许为了放大而旋转源页（默认关，方向保真优先，I4）。 */
 enum class RotateMode { NONE, AUTO }
 
+/**
+ * 1:1 桦不下时的策略（layout-spec §7.1/§7.2 的两种语义）：
+ * `WARN` = 目标行为（独占一版 + `one-to-one-does-not-fit` warning，不桦）；
+ * `THROW` = 原型 CLI 语义（桦 [LayoutFailure] `one-to-one-does-not-fit` 且不产出 Plan，`:cli` 对拍用）。
+ */
+enum class OneToOnePolicy { WARN, THROW }
+
 /** 求解器输入（默认值 = layout-spec §0.5，与 `nup.py` 一致）。 */
 data class LayoutSpec(
-    val paper: String = "a4",
+    val paper: Paper = Paper.Named("a4"),
     val up: Int = 4,
     val order: PageOrder = PageOrder.ACROSS,
     val orientation: PaperOrientation = PaperOrientation.AUTO,
@@ -137,8 +190,22 @@ data class Warning(
     val message: String,
 )
 
-/** 候选版面全灭（layout-spec §3.4 的 `NoLayout` / §7.2 的 `no-layout`）。 */
-class NoLayoutException(message: String) : RuntimeException(message)
+/**
+ * 用户可解释的失败（layout-spec §7.2 的 code 闭集）：
+ * `no-layout` / `unknown-paper` / `one-to-one-does-not-fit`。
+ * 与 [IllegalArgumentException] 的分工（brief §7 第 2 条）：用户能看懂的失败走这里，
+ * 调用方传错参数走 `IllegalArgumentException`，不许为了「统一」把后者降级成 warning。
+ */
+class LayoutFailure(val code: String, message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 /** `LayoutEngine.plan` 的产物（layout-spec §10：warnings 从这里出去，不再靠 stderr）。 */
-data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>)
+data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
+    /**
+     * FR-225：`bodyPt` 正文在**最小缩放**下的等效字号（pt）= `bodyPt × min(所有 placement 的 scale)`。
+     * 空版（`sheets` 为空或某版没有 placement）按 1.0 计，即不缩放——「没有内容」不是「缩到 0」。
+     */
+    fun equivalentFontSize(bodyPt: Double = 24.0): Double {
+        val minScale = sheets.flatMap { it.placements }.minOfOrNull { it.scale } ?: 1.0
+        return bodyPt * minScale
+    }
+}

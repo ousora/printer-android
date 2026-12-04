@@ -20,7 +20,10 @@ tasks.register<JavaExec>("runGoldenRunner") {
     group = "verification"
     description = "黄金基准的纯 JVM 断言 runner（用例清单读 tests/golden/manifest.txt；S2-P0 的主判据，无测试框架依赖）"
     mainClass.set("com.networkprint.core.GoldenRunnerKt")
-    classpath = sourceSets["main"].runtimeClasspath
+    // S2-P1a A-8（brief §2）：gate harness 住在 test 源集 —— `:core` 的 main 只剩模型与引擎，
+    // `core_purity` 才能真的断言「main 零 I/O」。JavaExec 可以用 test 的 runtimeClasspath：
+    // test 编译单元是 main 的 associated compilation，所以 harness 仍能看到 main 的 internal 成员。
+    classpath = sourceSets["test"].runtimeClasspath
     // JavaExec 的默认 workingDir 是 **模块目录**（core/），而 --args 里的路径是仓库相对路径
     // （brief §6.1 的命令就是在仓库根跑的）；不钉这一条，runner 会去 core/tests/fixtures 找文件。
     workingDir = rootDir

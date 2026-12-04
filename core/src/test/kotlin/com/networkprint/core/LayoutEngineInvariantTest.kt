@@ -28,7 +28,7 @@ class LayoutEngineInvariantTest {
         val fx = Json.parse(File(repoRoot, "tests/fixtures/$name.json").readText()).asMap()
         val s = fx.req("layoutSpec").asMap()
         val spec = LayoutSpec(
-            paper = s.req("paper").asString(),
+            paper = Paper.Named(s.req("paper").asString()),
             up = s.req("up").asInt(),
             order = PageOrder.valueOf(s.req("order").asString().uppercase(java.util.Locale.ROOT)),
             orientation = PaperOrientation.valueOf(s.req("orientation").asString().uppercase(java.util.Locale.ROOT)),

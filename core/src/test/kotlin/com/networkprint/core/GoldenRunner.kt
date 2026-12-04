@@ -127,10 +127,16 @@ object GoldenRunner {
         return cases.sorted()
     }
 
+    /** `Paper` → JSON 里的纸名字符串（基准侧的 `paper` 字段是名，`Paper.Custom` 没有名）。 */
+    private fun paperLabel(paper: Paper): String = when (paper) {
+        is Paper.Named -> paper.name
+        is Paper.Custom -> "custom-${paper.widthMm}x${paper.heightMm}"
+    }
+
     private fun fixtureToSpec(fx: Map<String, Any?>): Pair<LayoutSpec, List<SourcePage>> {
         val s = fx.req("layoutSpec").asMap()
         val spec = LayoutSpec(
-            paper = s.req("paper").asString(),
+            paper = Paper.Named(s.req("paper").asString()),
             up = s.req("up").asInt(),
             order = PageOrder.valueOf(s.req("order").asString().uppercase(Locale.ROOT)),
             orientation = PaperOrientation.valueOf(s.req("orientation").asString().uppercase(Locale.ROOT)),
@@ -189,7 +195,7 @@ object GoldenRunner {
         // ---- 输入回放字段精确相等（§6.2 第一行）：fixture 必须与基准同一份参数
         rep.checkExact("$case/argv", fx.req("argv"), gold.req("argv"), "argv 回放")
         rep.checkExact("$case/schema", fx.req("schema").asInt(), gold.req("schema").asInt(), "schema")
-        rep.checkExact("$case/paper", spec.paper, gold.req("paper").asString(), "paper")
+        rep.checkExact("$case/paper", paperLabel(spec.paper), gold.req("paper").asString(), "paper")
         rep.checkExact("$case/up", spec.up, gold.req("up").asInt(), "up")
         rep.checkExact("$case/order", spec.order.name.lowercase(Locale.ROOT), gold.req("order").asString(), "order")
         rep.checkExact("$case/orientation", spec.orientation.name.lowercase(Locale.ROOT), gold.req("orientation").asString(), "orientation")
@@ -207,7 +213,7 @@ object GoldenRunner {
         rep.checkExact("$case/sheets", plan.sheets.size, goldSheets.size, "版数")
         if (plan.sheets.size != goldSheets.size) return false
 
-        val paper = Papers.byName.getValue(spec.paper)
+        val paper = Papers.resolve(spec.paper)
         // I1：页尺寸必须是该纸张的两个取向之一。强制方向时它只包含**选定的那一个**
         // （layout-spec §3.1 的 2026-12-04 修正）；「选的是哪一个」由判据 orientation_forced_literals 锁。
         val wantSizes = LayoutEngine.paperSizes(paper, spec.orientation)
@@ -239,7 +245,7 @@ object GoldenRunner {
             rep.checkNum(rep.devExact, "sheetPt", sh.heightPt, gs.req("heightPt").asDouble(), "$tag/heightPt")
             val asPaper = wantSizes.firstOrNull { it.first == sh.widthPt && it.second == sh.heightPt }
             if (asPaper == null) {
-                rep.failures += "$tag: 页尺寸 (${sh.widthPt}, ${sh.heightPt}) 不在纸张 ${spec.paper} 按 orientation=${spec.orientation.name.lowercase(Locale.ROOT)} 选定的尺寸里（I1）"
+                rep.failures += "$tag: 页尺寸 (${sh.widthPt}, ${sh.heightPt}) 不在纸张 ${paperLabel(spec.paper)} 按 orientation=${spec.orientation.name.lowercase(Locale.ROOT)} 选定的尺寸里（I1）"
                 hardOk = false
             }
             rep.checkNum(rep.devExact, "cell", sh.cellWPt, gs.req("cellWPt").asDouble(), "$tag/cellWPt")
@@ -502,7 +508,7 @@ object GoldenRunner {
         paper: String, up: Int, orientation: PaperOrientation, rotate: RotateMode,
         marginMm: Double = 4.0, gutterMm: Double = 0.0, order: PageOrder = PageOrder.ACROSS,
     ): LayoutSpec = LayoutSpec(
-        paper = paper, up = up, order = order, orientation = orientation, rotate = rotate,
+        paper = Paper.Named(paper), up = up, order = order, orientation = orientation, rotate = rotate,
         trim = false, trimInsetMm = 1.0, reverse = false, oneToOne = false, allowUpscale = false,
         marginMm = marginMm, gutterMm = gutterMm,
     )
@@ -511,7 +517,7 @@ object GoldenRunner {
     private fun planCase(id: String, pages: List<SourcePage>, spec: LayoutSpec): Map<String, Any?> {
         val head = linkedMapOf<String, Any?>(
             "id" to id,
-            "paper" to spec.paper,
+            "paper" to paperLabel(spec.paper),
             "up" to spec.up,
             "order" to spec.order.name.lowercase(Locale.ROOT),
             "orientation" to spec.orientation.name.lowercase(Locale.ROOT),
@@ -523,7 +529,7 @@ object GoldenRunner {
         )
         val plan = try {
             LayoutEngine.plan(pages, spec)
-        } catch (e: NoLayoutException) {
+        } catch (e: LayoutFailure) {
             return head + linkedMapOf<String, Any?>("threw" to true, "exception" to "${e::class.simpleName}: ${e.message}")
         }
         val sh = plan.sheets.first()

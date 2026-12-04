@@ -181,7 +181,9 @@ object GoldenRunner {
         if (plan.sheets.size != goldSheets.size) return false
 
         val paper = Papers.byName.getValue(spec.paper)
-        val wantOrder = if (spec.orientation == PaperOrientation.AUTO) listOf(paper, paper.second to paper.first) else listOf(paper)
+        // I1：页尺寸必须是该纸张的两个取向之一。强制方向时它只包含**选定的那一个**
+        // （layout-spec §3.1 的 2026-12-04 修正）；「选的是哪一个」由判据 orientation_forced_literals 锁。
+        val wantSizes = LayoutEngine.paperSizes(paper, spec.orientation)
 
         // ---- I6 页序读取序列（§6 I6 的唯一拼法：每版内按格号升序、版间按 sheetIndex 拼接）
         val slotPageSeq = ArrayList<Int>()
@@ -208,9 +210,9 @@ object GoldenRunner {
             // I1：页尺寸 = 纸张常量（既比基准，也比引擎自己的纸张表）
             rep.checkNum(rep.devExact, "sheetPt", sh.widthPt, gs.req("widthPt").asDouble(), "$tag/widthPt")
             rep.checkNum(rep.devExact, "sheetPt", sh.heightPt, gs.req("heightPt").asDouble(), "$tag/heightPt")
-            val asPaper = wantOrder.firstOrNull { it.first == sh.widthPt && it.second == sh.heightPt }
+            val asPaper = wantSizes.firstOrNull { it.first == sh.widthPt && it.second == sh.heightPt }
             if (asPaper == null) {
-                rep.failures += "$tag: 页尺寸 (${sh.widthPt}, ${sh.heightPt}) 不在纸张 ${spec.paper} 的纵横两向里（I1）"
+                rep.failures += "$tag: 页尺寸 (${sh.widthPt}, ${sh.heightPt}) 不在纸张 ${spec.paper} 按 orientation=${spec.orientation.name.lowercase(Locale.ROOT)} 选定的尺寸里（I1）"
                 hardOk = false
             }
             rep.checkNum(rep.devExact, "cell", sh.cellWPt, gs.req("cellWPt").asDouble(), "$tag/cellWPt")
@@ -360,35 +362,49 @@ object GoldenRunner {
             }
         }
 
-        // ---- 硬断言 C'（I2 ①）：把 srcOrigin 置零 ⇒ ctm.e/f 必须变化
+        // ---- 硬断言 C'（I2 ①）：把 srcOrigin 置零 ⇒ **每一条** placement 的 ctm.e/f 都必须变化
+        // （2026-12-04 BL-9 裁定：旧的 Σ|Δe| 判法会被一条大 Δ 洗掉其余的小 Δ——只对 page0 丢原点的注入
+        // 今天会被 Σ 判「过」。Σ 只留作 detail 汇总。）
         if (originProbe.isNotEmpty()) {
             val zeroed = pages.map { it.copy(originXpt = 0.0, originYpt = 0.0) }
             val plan0 = LayoutEngine.plan(zeroed, spec)
+            val flat0 = plan0.sheets.flatMap { it.placements }
             var sumE = 0.0
             var sumF = 0.0
+            var minAbsE = Double.POSITIVE_INFINITY
+            var minAbsF = Double.POSITIVE_INFINITY
+            var probed = 0
+            var probeRed = 0
             val deltas = ArrayList<String>()
             for (sh in plan.sheets) {
                 for (pl in sh.placements) {
                     if (pl.page.originXpt == 0.0 && pl.page.originYpt == 0.0) continue
-                    val other = plan0.sheets.flatMap { it.placements }
-                        .firstOrNull { it.page.docIndex == pl.page.docIndex && it.page.pageIndex == pl.page.pageIndex }
-                        if (other == null) {
-                            rep.failures += "$case: I2 硬断言——origin 置零后页 ${pl.page.pageIndex} 没被放置，无法比对"
-                            hardOk = false
-                            continue
-                        }
-                        val de = pl.ctm.e - other.ctm.e
-                        val df = pl.ctm.f - other.ctm.f
-                        sumE += kotlin.math.abs(de)
-                        sumF += kotlin.math.abs(df)
-                        deltas += "page${pl.page.pageIndex}: Δe=${sci(de)} Δf=${sci(df)}"
+                    val other = flat0.firstOrNull { it.page.docIndex == pl.page.docIndex && it.page.pageIndex == pl.page.pageIndex }
+                    if (other == null) {
+                        rep.failures += "$case: I2 硬断言——origin 置零后页 ${pl.page.pageIndex} 没被放置，无法比对"
+                        hardOk = false
+                        continue
+                    }
+                    val de = pl.ctm.e - other.ctm.e
+                    val df = pl.ctm.f - other.ctm.f
+                    val ptag = "$case/sheet${sh.sheetIndex}/slot${pl.slot}/page${pl.page.pageIndex}"
+                    probed++
+                    sumE += kotlin.math.abs(de)
+                    sumF += kotlin.math.abs(df)
+                    minAbsE = minOf(minAbsE, kotlin.math.abs(de))
+                    minAbsF = minOf(minAbsF, kotlin.math.abs(df))
+                    deltas += "$ptag: Δe=${sci(de)} Δf=${sci(df)}"
+                    if (kotlin.math.abs(de) <= 1e-9 || kotlin.math.abs(df) <= 1e-9) {
+                        probeRed++
+                        rep.failures += "$ptag: I2 硬断言——该 placement 的 ctm.e/f 不随 srcOrigin 变化（Δe=${sci(de)} Δf=${sci(df)}，阈值 1e-9），ctm 没承载原点偏移"
+                        hardOk = false
                     }
                 }
-            if (sumE <= 1e-9 || sumF <= 1e-9) {
-                rep.failures += "$case: I2 硬断言——把 srcOriginXpt/srcOriginYpt 置零后 ctm.e/f 没变化（Σ|Δe|=${sci(sumE)} Σ|Δf|=${sci(sumF)}），说明 ctm 没承载原点偏移"
-                hardOk = false
+            }
+            if (probeRed == 0) {
+                rep.hard += "I2 origin probe：$probed 个非零原点 placement 逐条通过（${deltas.joinToString("; ")}）；汇总 Σ|Δe|=${sci(sumE)} Σ|Δf|=${sci(sumF)} min|Δe|=${sci(minAbsE)} min|Δf|=${sci(minAbsF)}"
             } else {
-                rep.hard += "I2 origin probe：${originProbe.size} 个非零原点 placement，Σ|Δe|=${sci(sumE)} Σ|Δf|=${sci(sumF)}（${deltas.joinToString("; ")}）"
+                rep.hard += "I2 origin probe：$probed 个非零原点 placement 里 $probeRed 条不随 srcOrigin 变化（逐条判定，Σ 只作汇总：Σ|Δe|=${sci(sumE)} Σ|Δf|=${sci(sumF)} min|Δe|=${sci(minAbsE)} min|Δf|=${sci(minAbsF)}）"
             }
         }
 
@@ -440,6 +456,138 @@ object GoldenRunner {
         )
     }
 
+    // ==================== 行为字面量（2026-12-04 裁定：verify r1 的 BL-1/2/3/4/5/6/7/8 修法）====================
+    //
+    // 12 个基准的 `gutterMm` 全 = 0、`rotate` 全 = none、`orientation` 全 = auto、纸名只有 a4，
+    // 于是 gutter / 强制方向 / rotate=auto / 非 a4 纸名 / 枚举顺序 / 并列方向 这些分支在端到端比对上
+    // **结构上不可观测**（verify r1 注入 b1/b3/b4/b4b/b5/o1/o2/o3 全部仍全绿）。
+    // 这一段用**固定合成输入**把引擎的这些分支跑一遍，结果原样吐进 JSON；**期望字面量不在这里**——
+    // 它们由 verify.sh 按 `docs/layout-spec.md` §0.1（纸名表）/ §2.1（格子公式）/ §3.1（枚举顺序）/ §3.2（extras）
+    // 手算持有，因此 `tests/golden` 不是这些数字的来源（效力：锁引擎行为，不是锁基准语义）。
+    // 数值一律 `r6` 量化（与基准侧同一把尺子），verify.sh 按 1e-6 档比。
+
+    /** 合成源页：n 张 `w×h` pt 的页，原点 (0,0)、无 `/Rotate`（不模拟 trim，原点偏移由 G08/G09 的基准覆盖）。 */
+    private fun synthPages(w: Double, h: Double, n: Int): List<SourcePage> =
+        (0 until n).map { SourcePage(0, it, "synth-${it + 1}", w, h, 0.0, 0.0, 0) }
+
+    private fun synthSpec(
+        paper: String, up: Int, orientation: PaperOrientation, rotate: RotateMode,
+        marginMm: Double = 4.0, gutterMm: Double = 0.0, order: PageOrder = PageOrder.ACROSS,
+    ): LayoutSpec = LayoutSpec(
+        paper = paper, up = up, order = order, orientation = orientation, rotate = rotate,
+        trim = false, trimInsetMm = 1.0, reverse = false, oneToOne = false, allowUpscale = false,
+        marginMm = marginMm, gutterMm = gutterMm,
+    )
+
+    /** 跑一遍 `plan()`：抛错也是**可断言的行为**，所以记 `threw` 而不是让 runner 挂掉。 */
+    private fun planCase(id: String, pages: List<SourcePage>, spec: LayoutSpec): Map<String, Any?> {
+        val head = linkedMapOf<String, Any?>(
+            "id" to id,
+            "paper" to spec.paper,
+            "up" to spec.up,
+            "order" to spec.order.name.lowercase(Locale.ROOT),
+            "orientation" to spec.orientation.name.lowercase(Locale.ROOT),
+            "rotate" to spec.rotate.name.lowercase(Locale.ROOT),
+            "marginMm" to spec.marginMm,
+            "gutterMm" to spec.gutterMm,
+            "srcPages" to "${pages.size}x${r6(pages.first().widthPt)}x${r6(pages.first().heightPt)}",
+        )
+        val plan = try {
+            LayoutEngine.plan(pages, spec)
+        } catch (e: NoLayoutException) {
+            return head + linkedMapOf<String, Any?>("threw" to true, "exception" to "${e::class.simpleName}: ${e.message}")
+        }
+        val sh = plan.sheets.first()
+        return head + linkedMapOf<String, Any?>(
+            "threw" to false,
+            "sheets" to plan.sheets.size,
+            "cols" to sh.cols,
+            "rows" to sh.rows,
+            "widthPt" to r6(sh.widthPt),
+            "heightPt" to r6(sh.heightPt),
+            "landscape" to sh.landscape,
+            "cellWPt" to r6(sh.cellWPt),
+            "cellHPt" to r6(sh.cellHPt),
+            "minScale" to r6(sh.minScale ?: Double.NaN),
+            // cells 按物理格号升序，下标 == slot（§2.1）
+            "cells" to sh.cells.map { listOf(r6(it.x), r6(it.y), r6(it.w), r6(it.h)) },
+            "placements" to sh.placements.map { pl ->
+                linkedMapOf<String, Any?>(
+                    "slot" to pl.slot,
+                    "pageIndex" to pl.page.pageIndex,
+                    "rotateCw" to pl.rotateCw,
+                    "scale" to r6(pl.scale),
+                )
+            },
+        )
+    }
+
+    /** 直接断言 `layoutOptions()` 的候选序列（§3.1 的规范顺序是规范的一部分，不是实现细节）。 */
+    private fun optionSequence(
+        id: String, paperLabel: String, up: Int, paper: Pair<Double, Double>, orientation: PaperOrientation,
+    ): Map<String, Any?> {
+        val cands = LayoutEngine.layoutOptions(up, paper, orientation)
+        return linkedMapOf<String, Any?>(
+            "id" to id,
+            "paper" to paperLabel,
+            "up" to up,
+            "orientation" to orientation.name.lowercase(Locale.ROOT),
+            "count" to cands.size,
+            "cands" to cands.map { listOf(it.cols, it.rows, r6(it.sheetW), r6(it.sheetH)) },
+        )
+    }
+
+    private fun behaviourExpectations(): Map<String, Any?> {
+        val a4 = Papers.byName.getValue("a4")
+        val a4Pages = synthPages(595.276, 841.890, 9)
+
+        // orientation_forced_literals（BL-3 + BL-7）：强制方向必须选定尺寸，且**不许抛错**
+        val orientationForced = listOf(
+            planCase("OF-P4", a4Pages.take(4), synthSpec("a4", 4, PaperOrientation.PORTRAIT, RotateMode.NONE)),
+            planCase("OF-L4", a4Pages.take(4), synthSpec("a4", 4, PaperOrientation.LANDSCAPE, RotateMode.NONE)),
+            planCase("OF-A4", a4Pages.take(4), synthSpec("a4", 4, PaperOrientation.AUTO, RotateMode.NONE)),
+        )
+        // gutter_literals（BL-1/2）：gutter=5mm 的格子坐标必须带 gutter；基准里 gutter 恒 0
+        val gutter = listOf(
+            planCase("GU-4", a4Pages.take(4), synthSpec("a4", 4, PaperOrientation.AUTO, RotateMode.NONE, gutterMm = 5.0)),
+            planCase("GU-9", a4Pages, synthSpec("a4", 9, PaperOrientation.AUTO, RotateMode.NONE, gutterMm = 5.0)),
+        )
+        // rotate_auto_literals（BL-4/5）：FR-208 的「为塞进而旋转」分支，auto 必须与 none 分叉
+        val slide = listOf(synthSpec("a4", 1, PaperOrientation.PORTRAIT, RotateMode.AUTO),
+            synthSpec("a4", 1, PaperOrientation.PORTRAIT, RotateMode.NONE),
+            synthSpec("a4", 4, PaperOrientation.PORTRAIT, RotateMode.AUTO),
+            synthSpec("a4", 4, PaperOrientation.PORTRAIT, RotateMode.NONE))
+        val rotateAuto = listOf(
+            planCase("RA-1a", synthPages(720.0, 540.0, 1), slide[0]),
+            planCase("RA-1n", synthPages(720.0, 540.0, 1), slide[1]),
+            planCase("RA-4a", synthPages(720.0, 540.0, 4), slide[2]),
+            planCase("RA-4n", synthPages(720.0, 540.0, 4), slide[3]),
+        )
+        // paper_table_literals（BL-6）：§0.1 纸名表是闭集，8 个纸名今天在基准上零覆盖
+        val paperTable = Papers.byName.keys.sorted().map { name ->
+            val wh = Papers.byName.getValue(name)
+            linkedMapOf<String, Any?>("name" to name, "widthPt" to r6(wh.first), "heightPt" to r6(wh.second))
+        }
+        // layout_options_sequence（BL-8）：长度 + (cols,rows) + 每个候选的纸张尺寸（纵向块整体在前）
+        val sequences = ArrayList<Map<String, Any?>>()
+        for (up in listOf(2, 4, 6, 9)) sequences += optionSequence("LO-$up", "a4", up, a4, PaperOrientation.AUTO)
+        sequences += optionSequence("LO-P4", "a4", 4, a4, PaperOrientation.PORTRAIT)
+        sequences += optionSequence("LO-L4", "a4", 4, a4, PaperOrientation.LANDSCAPE)
+        sequences += optionSequence("LO-SQ4", "synth-612x612", 4, 612.0 to 612.0, PaperOrientation.AUTO)   // 正方形 ⇒ 两向去重
+        // tie_prefers_first_candidate（BL-8）：两个候选 key 相等（都被 100% 封顶）时必须取枚举里先出现的那个
+        val tie = planCase("TIE-L2", synthPages(300.0, 300.0, 2), synthSpec("letter", 2, PaperOrientation.AUTO, RotateMode.NONE))
+
+        return linkedMapOf<String, Any?>(
+            "note" to "输入是合成值，不读 tests/golden；期望字面量在 verify.sh 里按 docs/layout-spec.md 手算持有（效力 = 锁引擎行为，不是锁基准语义）",
+            "orientationForced" to orientationForced,
+            "gutter" to gutter,
+            "rotateAuto" to rotateAuto,
+            "paperTable" to paperTable,
+            "layoutOptionsSequence" to sequences,
+            "tieFirstCandidate" to tie,
+        )
+    }
+
     fun run(fixturesDir: String, goldenDir: String): Pair<Map<String, Any?>, Boolean> {
         val cases = (1..12).map { "G%02d".format(it) }
         val reports = ArrayList<CaseReport>()
@@ -472,6 +620,7 @@ object GoldenRunner {
             ),
             "caseDetails" to reports.map { it.toMap() },
             "r6Calibration" to r6Calibration(),
+            "behaviourExpectations" to behaviourExpectations(),
         )
         return out to allOk
     }

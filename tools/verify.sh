@@ -5533,16 +5533,22 @@ PY
     fi
   fi
 
-  # ---- 4) print_job_dispatched（brief §6 #4）：现读 `adb shell dumpsys print`，每条真打记录里的 job 名必须真在里面
-  #      真打本身在 gate 之外（要用户点按，brief §7 H3），本判据只核「job 真存在 + 状态原文」，不拿「用户说打了」当证据。
+  # ---- 4) print_job_dispatched（brief §6 #4 + 宿主 2026-12-04 裁定 D9）：**对账型**判据，不是活体探针
+  #      两条硬条件：(1) 每条真打记录的 label 必须真出现在 live `adb shell dumpsys print` 里；
+  #      (2) 记录里的 creation_time 必须与该 label 的 dumpsys `creation_time=` **逐字相等**（旧 job 冒充、名字撞了都抓）。
+  #      未出纸的记录必须显式 paper=false 且 sheets=0（paper 只允许 true/false 两个字面；判据 5 只对 paper=true 求和）。
+  #      D9 否掉的写法 = gate 自己派发一条探针 job：那等于每跑一次 gate 就弹一次系统打印界面 + 留一条机械上清不掉的
+  #      queued job（人一碰就出纸）。因此 brief §6.1 原注入格 c（`PrintManager.print` 改 `ACTION_VIEW`）记为
+  #      「不可机械验证」，注入格换成 c1（塞一条不存在的 label）/ c2（把某行 creation_time 改成别的值）。
   timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
   dumpsys_rc=$?
-  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" <<'PY' >> "$checks_file"
+  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" <<'PYEOF' >> "$checks_file"
 import json, os, subprocess, sys
 
-log_path, list_path, dump_path, dump_rc_raw, adb_ok, device = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
-MIN_DETAIL_LINES = 3      # 每个 job 至少递出 label / print_job_id / state 三行原文
+log_path, list_path, dump_path, dump_rc_raw, adb_ok, device = sys.argv[1:7]
+MIN_DETAIL_LINES = 3          # 每个 job 至少递出 label / print_job_id / state 三行原文
 PRINT_UI = "com.hihonor.printassistant"
+PAPER_WORDS = ("true", "false")   # 宿主裁定 D9：只这两个字面，不许 yes/no/0/1
 
 
 def read_tsv(path, min_cols):
@@ -5557,11 +5563,11 @@ def read_tsv(path, min_cols):
     return rows
 
 
-records = read_tsv(log_path, 3)      # label<TAB>job<TAB>plan_sha<TAB>张数<TAB>说明
-samples = {r[0]: r for r in read_tsv(list_path, 5)}   # label<TAB>pdf<TAB>plan_json<TAB>plan_sha<TAB>张数<TAB>说明
+records = read_tsv(log_path, 7)      # label job plan_sha sheets creation_time paper 说明
+samples = {r[0]: r for r in read_tsv(list_path, 5)}   # label pdf plan_json plan_sha 张数 说明
 try:
     dump_lines = [l.rstrip("\r") for l in open(dump_path, encoding="utf-8", errors="replace")]
-except Exception as e:
+except Exception:
     dump_lines = []
 dump_rc = int(dump_rc_raw) if dump_rc_raw.lstrip("-").isdigit() else dump_rc_raw
 
@@ -5569,14 +5575,23 @@ problems, evidence = [], []
 if dump_rc != 0 or not dump_lines:
     problems.append(f"adb shell dumpsys print 没拿到输出（exit {dump_rc}，{len(dump_lines)} 行）：本分支不许 skipped ⇒ 记红")
 if not records:
-    problems.append(f"读不到 {log_path}（或它是空的）：判据 4 要的是「用户点按后 dumpsys print 里真出现的 job」，没有真打记录就没有对账对象")
+    problems.append(f"读不到 {log_path}（或它是空的）：判据 4 是「记录 ↔ dumpsys」的对账，没有记录就没有对账对象（本分支不记 skipped）")
 
-# 哪个服务在提供打印机（宿主 2026-12-04 裁定：detail 里必须写实际服务名，不然以后分不清是谁在打）
-svc = sorted({l.strip() for l in dump_lines if l.strip().startswith("package_name=")})
+
+def job_block(label):
+    hits = [i for i, l in enumerate(dump_lines) if l.strip() == "label=" + label]
+    return None if not hits else dump_lines[hits[0]:hits[0] + 60]
+
+
+def field(block, key):
+    for l in block:
+        s = l.strip()
+        if s.startswith(key + "="):
+            return s
+    return ""
 
 
 def service_list_block(header):
-    """拓出 dumpsys 里 `actives_services=[…]` / `disabled_services=[…]` 里的 package_name。"""
     out, inside = [], False
     for l in dump_lines:
         s = l.strip()
@@ -5593,45 +5608,62 @@ def service_list_block(header):
 
 active_block = service_list_block("actives_services=[")
 disabled_block = service_list_block("disabled_services=[")
-printer_lines = [l.strip() for l in dump_lines if l.strip().startswith(("name=", "description="))]
+printer_lines = []
+for i, l in enumerate(dump_lines):
+    if l.strip() == "discovery_service={":
+        for sub in dump_lines[i + 1:i + 40]:
+            s = sub.strip()
+            if s.startswith("capabilities={"):
+                break
+            if s.startswith(("name=", "description=", "status=")):
+                printer_lines.append(s)
+        break
 
 our_queued = []
 for rec in records:
-    label, job = rec[0], rec[1]
-    plan_sha = rec[2] if len(rec) > 2 else ""
+    label, job, plan_sha, sheets_txt, created, paper = rec[0], rec[1], rec[2], rec[3], rec[4], rec[5]
     if not job:
         problems.append(f"{label}：真打记录的 job 字段是空的（{log_path}）")
         continue
-    hits = [i for i, l in enumerate(dump_lines) if l.strip() == f"label={job}"]
-    if not hits:
+    if paper not in PAPER_WORDS:
+        problems.append(f"{label}：paper 列是 {paper!r}，只允许 true/false 两个字面（D9：混用就是口径漂移）")
+    block = job_block(job)
+    if block is None:
         problems.append(f"{label}：dumpsys print 里没有 label={job} 这个 job（不许拿「用户说打了」当证据，brief §6 #4）")
         continue
-    block = []
-    for key in ("label", "print_job_id", "state", "creation_time"):
-        got = [l.strip() for l in dump_lines[hits[0]:hits[0] + 40] if l.strip().startswith(key + "=")]
-        if got:
-            block.append(got[0])
-        elif key in ("label", "print_job_id", "state"):
-            problems.append(f"{label}：job 块里没有 {key}= 那一行（dumpsys 原文不够长：{len(dump_lines)} 行）")
-    svc_lines = [l.strip() for l in dump_lines[hits[0]:hits[0] + 40] if l.strip().startswith("package_name=")]
-    id_lines = [l.strip() for l in dump_lines[hits[0]:hits[0] + 40] if l.strip().startswith("local_id=")]
-    if len(block) < MIN_DETAIL_LINES:
-        problems.append(f"{label}：job 状态原文只读到 {len(block)} 行（<{MIN_DETAIL_LINES}）")
-    else:
-        evidence.append(f"{label} → " + " ｜ ".join(block) + f"｜服务/打印机：{' '.join(svc_lines + id_lines) or '（job 块里没写）'}")
-    if any("state=1" in b for b in block):
+    core = [field(block, k) for k in ("label", "print_job_id", "state")]
+    core = [c for c in core if c]
+    if len(core) < MIN_DETAIL_LINES:
+        problems.append(f"{label}：job 状态原文只读到 {len(core)} 行（<{MIN_DETAIL_LINES}）")
+    state_line = field(block, "state")
+    if "state=1" in state_line:
         our_queued.append(label)
+    created_line = field(block, "creation_time")
+    if not created:
+        problems.append(f"{label}：{log_path} 里 creation_time 是空的 ⇒ D9 的第二条硬条件没有比对对象")
+    elif not created_line:
+        problems.append(f"{label}：dumpsys 的 job 块里没有 creation_time= 行（tsv 记的是 {created!r}）")
+    elif created != created_line.split("=", 1)[1].strip():
+        problems.append(f"{label}：creation_time 不逐字相等 —— 记录里是 {created!r}，dumpsys 里是 {created_line!r}（同名旧 job 冒充就是靠这条抓）")
+    else:
+        evidence.append(f"{label} creation_time 逐字相等（{created}）")
+    if paper == "false":
+        if sheets_txt.strip() != "0":
+            problems.append(f"{label}：paper=false 但 sheets 列是 {sheets_txt!r}，未出纸的行不许计张数")
+        evidence.append(f"{label} 显式标注未出纸（paper=false / sheets=0）")
+    svc_lines = [l.strip() for l in block if l.strip().startswith("package_name=")]
+    id_lines = [l.strip() for l in block if l.strip().startswith("local_id=")]
+    evidence.insert(len(evidence), f"{label} → " + " ｜ ".join(core) + f"｜服务/打印机：{' '.join(svc_lines + id_lines) or '（job 块里没写）'}")
     sample = samples.get(label)
     if sample is None:
         problems.append(f"{label}：{list_path} 里没有这条样张 ⇒ 真打记录对不上样张清单（判据 5 的三方对账也起不来）")
     elif plan_sha and sample[3] and plan_sha != sample[3]:
         problems.append(f"{label}：真打记录的 plan-json sha256 {plan_sha[:12]}… ≠ 样张清单里的 {sample[3][:12]}… ⇒ 送打的那份不是清单里那份版面")
 
-# 收尾兜底（宿主 2026-12-04 裁定：只能在「本轮没有 ours job 还在 created/queued」时停残留界面）
-ui_note = ""
+# 收尾兜底（宿主裁定：只能在「本轮没有 ours job 处于 queued」时停残留界面）
 if adb_ok == "yes":
     if our_queued:
-        ui_note = f"残留打印界面没停：本轮还有 {len(our_queued)} 条 job 处于 queued（state=1）：{our_queued} ⇒ 不许 force-stop（会把用户正要点的界面干掉）"
+        ui_note = f"残留打印界面没停：本轮有 {len(our_queued)} 条 job 处于 queued（state=1）：{our_queued} ⇒ 不许 force-stop（会把用户正要点的界面干掉）"
     else:
         try:
             subprocess.run(["adb", "-s", device, "shell", "am", "force-stop", PRINT_UI], capture_output=True, timeout=60)
@@ -5642,23 +5674,26 @@ else:
     ui_note = "设备不在线 ⇒ 没执行任何 force-stop"
 
 detail = (
-    f"真打记录 {len(records)} 条，全部在 `adb shell dumpsys print` 里找到了 job 块（原文已拓出）：" + "；".join(evidence) +
-    f"。提供打印机的服务：actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；打印机行 [{' '.join(printer_lines) or '无'}]。"
+    f"真打记录 {len(records)} 条，逐条在 `adb shell dumpsys print` 里找到 job 块且 creation_time 逐字相等：" + "；".join(evidence) +
+    f"。出纸通道：actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；打印机行 [{' '.join(printer_lines) or '本轮 dumpsys 里没有 discovery_service 块 ⇒ 当时没有打印界面在发现打印机（发现只在界面开着时跑），不是“没配打印机”：配了哪台见 tmp/S3-P2b/dumpsys-now.txt 的 name=Lenovo LJ2268W / description=203.0.113.100'}]。"
     f"dumpsys 共 {len(dump_lines)} 行（落盘 {dump_path}）。{ui_note}。"
-    "口径：这条守的是「job 真存在于系统打印服务里 + 名字对得上本轮记录」，不证明纸本身（state 是 spooler 的状态机）"
+    "口径（宿主裁定 D9）：这条守「job 真存在 + 名字与 creation_time 都对得上本轮记录」，不证明纸本身（state 是 spooler 状态机），"
+    "也不做活体派发探针（那会每次弹界面 + 留机械清不掉的 queued job）"
     if not problems else
     "红：" + " ｜ ".join(problems[:10]) + f"（真打记录 {len(records)} 条；dumpsys {len(dump_lines)} 行；{ui_note}）"
 )
 print(json.dumps({"name": "print_job_dispatched", "ok": not problems, "detail": detail}, ensure_ascii=False))
-PY
+PYEOF
   guard_segment $? "print_job_dispatched" "S3-P2b §4 dumpsys job 块"
 
-  # ---- 5) paper_log（brief §6 #5）：台账的 S3-P2b 行 ≤5 / 每行有 job 名与样张 label / 与真打记录对账；>5 = 红
-  python3 - "docs/paper-budget.md" "$print_log" "$sample_list" <<'PY' >> "$checks_file"
+  # ---- 5) paper_log（brief §6 #5 + 宿主裁定 D9）：台账的 S3-P2b 行 ≤5 / 每行有 job 名与样张 label /
+  #      合计只算 paper=true 的记录；>5 = 红
+  python3 - "docs/paper-budget.md" "$print_log" "$sample_list" <<'PYEOF' >> "$checks_file"
 import json, os, re, sys
 
 budget, log_path, list_path = sys.argv[1], sys.argv[2], sys.argv[3]
 MAX_SHEETS = 5      # brief §0：S3-P2b 最多 5 张；超额度 = 红（要超必须 contact_supervisor，本脚本不代劳）
+PAPER_WORDS = ("true", "false")
 
 
 def read_tsv(path, min_cols):
@@ -5673,7 +5708,7 @@ def read_tsv(path, min_cols):
     return rows
 
 
-records = read_tsv(log_path, 3)
+records = read_tsv(log_path, 7)
 samples = {r[0]: r for r in read_tsv(list_path, 5)}
 rows = []
 for lineno, line in enumerate(open(budget, encoding="utf-8"), 1):
@@ -5682,6 +5717,17 @@ for lineno, line in enumerate(open(budget, encoding="utf-8"), 1):
 
 problems, evidence = [], []
 total = 0
+expected = 0
+for rec in records:
+    if rec[5] not in PAPER_WORDS:
+        problems.append(f"{rec[0]}：paper 列是 {rec[5]!r}，只允许 true/false 两个字面（D9）")
+        continue
+    if rec[5] == "true":
+        m = re.search(r"\d+", rec[3])
+        if not m:
+            problems.append(f"{rec[0]}：真打记录的 sheets 列读不出数字（{rec[3]!r}）")
+        else:
+            expected += int(m.group())
 for lineno, cols, _ in rows:
     job = cols[1] if len(cols) > 1 else ""
     content = cols[2] if len(cols) > 2 else ""
@@ -5700,32 +5746,33 @@ for lineno, cols, _ in rows:
         problems.append(f"第 {lineno} 行的 job（{job}）在 {log_path} 里没有对应记录 ⇒ 台账行没真打过")
     else:
         rec = matched[0]
-        ids = [r[0] for r in records if r[1] == rec[1]]
-        label = ids[0] if ids else ""
+        label = rec[0]
         sample = samples.get(label)
         if sample is None:
             problems.append(f"第 {lineno} 行对应的记录（label={label}，job={rec[1]}）在 {list_path} 里没有样张条目")
+        elif rec[2] and sample[3] and rec[2] != sample[3]:
+            problems.append(f"{label}：台账那一行绑到的记录记的 plan sha {rec[2][:12]}… ≠ 样张清单的 {sample[3][:12]}…")
+        elif rec[5] == "false" and int(m.group()) != 0:
+            problems.append(f"{label}：记录里 paper=false（未出纸），台账行却记了 {m.group()} 张")
         else:
-            rec_sha, sample_sha = rec[2], sample[3]
-            if rec_sha and sample_sha and rec_sha != sample_sha:
-                problems.append(f"{label}：台账那一行绑到的记录记的 plan sha {rec_sha[:12]}… ≠ 样张清单的 {sample_sha[:12]}…")
-            else:
-                evidence.append(f"第 {lineno} 行 job={rec[1]} label={label} 张数={int(m.group())} plan sha={sample_sha[:12]}…")
+            evidence.append(f"第 {lineno} 行 job={rec[1]} label={label} 台账张数={int(m.group())} 记录 paper={rec[5]} / sheets={rec[3]} plan sha={sample[3][:12]}…")
 if total > MAX_SHEETS:
     problems.append(f"S3-P2b 的张数合计 {total} > {MAX_SHEETS}（超 brief §0 的额度；超额必须宿主裁定，不许先打了再说）")
+if total != expected:
+    problems.append(f"台账合计 {total} 张 ≠ 真打记录里 paper=true 的 sheets 之和 {expected}（D9：只对 paper=true 求和）⇒「合计 = 实际出纸张数」的机械半边不成立")
 if len(rows) != len(records):
-    problems.append(f"台账 {len(rows)} 行 vs 真打记录 {len(records)} 条不相等 ⇒ 「合计 = 实际出纸张数」的机械半边不成立")
+    problems.append(f"台账 {len(rows)} 行 vs 真打记录 {len(records)} 条不相等 ⇒ 有一条记录没落账或有一行没记录")
 if not rows and not records:
     problems.append("台账里没有任何 S3-P2b 行，也没有真打记录：brief §8 #2 要的「三张样张 + 台账行」还没发生（本分支不记 skipped）")
 
 detail = (
-    f"台账 {len(rows)} 行 / 合计 {total} 张（≤{MAX_SHEETS}）；真打记录 {len(records)} 条；逐行对账通过：" + "；".join(evidence) +
-    "。口径：这条守的是「台账行 ↔ job 记录 ↔ 本轮版面(plan-json sha256)」的对应关系，不证明纸本身（brief §8 #5：纸面由用户目视）"
+    f"台账 {len(rows)} 行 / 合计 {total} 张（≤{MAX_SHEETS}）；真打记录 {len(records)} 条（paper=true 的 sheets 之和 = {expected}）；逐行对账通过：" + "；".join(evidence) +
+    "。口径：这条守的是「台账行 ↔ job 记录 ↔ 本轮版面(plan-json sha256) ↔ paper 字面」的对应关系，不证明纸本身（brief §8 #5：纸面由用户目视）"
     if not problems else
     "红：" + " ｜ ".join(problems[:10]) + f"（台账 {len(rows)} 行 / 合计 {total} 张；真打记录 {len(records)} 条）"
 )
 print(json.dumps({"name": "paper_log", "ok": not problems, "detail": detail}, ensure_ascii=False))
-PY
+PYEOF
   guard_segment $? "paper_log" "S3-P2b §5 台账与真打记录对账块"
 
   # ---- 6) gate_contract（brief §6 #6）：EXPECTED_S3P2B 恰 5 名且与发射集合相等；skipped 在本分支算红

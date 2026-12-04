@@ -733,6 +733,13 @@ object GoldenRunner {
             probe("margin-200mm-one-to-one-throw") {
                 LayoutEngine.plan(oneA4, LayoutSpec(up = 4, oneToOne = true, marginMm = 200.0), OneToOnePolicy.THROW)
             },
+            // 第 6 格（backlog「S2-P1a 剩余债」第 2 条 / brief §7 H6）：**混合尺寸**——100×100mm 能塞进 up=4 的格,
+            // A4 尾部单页塞不下。旧实现不在 planGroups 分诊，它到 solveSheet 才以「候选全灭」的名义抛
+            // no-layout；H6 后必须与第 4 格同一个 code（cause 仍是内层 no-layout）。
+            probe("mixed-size-tail-one-to-one-throw") {
+                val mixed = synthPages(100.0 * MM, 100.0 * MM, 1) + oneA4
+                LayoutEngine.plan(mixed, LayoutSpec(up = 4, oneToOne = true), OneToOnePolicy.THROW)
+            },
         )
 
         // 判据 3 `one_to_one_policy_split`：**同一份输入**跑两条策略（A4 纵页放 A4 的 up=4 版，1:1）。
@@ -821,6 +828,20 @@ object GoldenRunner {
         val customPlan = LayoutEngine.plan(synthPages(customSrcPt, customSrcPt, 1), customSpec)
         val customSheet = customPlan.sheets.first()
         val customPaper = linkedMapOf<String, Any?>(
+            // 输入回显（backlog「S2-P1a 剩余债」最后一行）：不回显时 gate 只能比「产物的数」，
+            // 读不出「跑的是哪份输入」——custom 纸的任何改动都可能把输入一起换掉。
+            "input" to linkedMapOf<String, Any?>(
+                "paper" to paperLabel(customSpec.paper),
+                "up" to customSpec.up,
+                "order" to customSpec.order.name.lowercase(Locale.ROOT),
+                "orientation" to customSpec.orientation.name.lowercase(Locale.ROOT),
+                "rotate" to customSpec.rotate.name.lowercase(Locale.ROOT),
+                "oneToOne" to customSpec.oneToOne,
+                "allowUpscale" to customSpec.allowUpscale,
+                "marginMm" to customSpec.marginMm,
+                "gutterMm" to customSpec.gutterMm,
+                "srcCount" to 1,
+            ),
             "resolveWPt" to customResolve.first,
             "resolveHPt" to customResolve.second,
             "srcWPt" to customSrcPt,

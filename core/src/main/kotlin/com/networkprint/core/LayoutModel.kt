@@ -119,9 +119,9 @@ enum class PaperOrientation { AUTO, PORTRAIT, LANDSCAPE }
 enum class RotateMode { NONE, AUTO }
 
 /**
- * 1:1 桦不下时的策略（layout-spec §7.1/§7.2 的两种语义）：
- * `WARN` = 目标行为（独占一版 + `one-to-one-does-not-fit` warning，不桦）；
- * `THROW` = 原型 CLI 语义（桦 [LayoutFailure] `one-to-one-does-not-fit` 且不产出 Plan，`:cli` 对拍用）。
+ * 1:1 塞不下时的策略（layout-spec §7.1/§7.2 的两种语义）：
+ * `WARN` = 目标行为（独占一版 + `one-to-one-does-not-fit` warning，不抛）；
+ * `THROW` = 原型 CLI 语义（抛 [LayoutFailure] `one-to-one-does-not-fit` 且不产出 Plan，`:cli` 对拍用）。
  */
 enum class OneToOnePolicy { WARN, THROW }
 

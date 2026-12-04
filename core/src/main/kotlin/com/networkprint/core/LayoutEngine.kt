@@ -335,6 +335,22 @@ object LayoutEngine {
                     buf = emptyList()
                     continue
                 }
+                // 混合尺寸的尾部单页（backlog「S2-P1a 剩余债」第 2 条 / brief §7 H6）：这一页单独成组时也塞不下，
+                // 用户可见条件与上面那条完全相同 ⇒ 必须走同一个 helper。以前不在这里分诊：它会在后面的
+                // `solveSheet` 里以「候选全灭」的名义抛 `no-layout`，而 `:cli`（S2-P1b）按 code 分诊 ⇒ 读错。
+                var tailInner: LayoutFailure? = null
+                val tailFits = try {
+                    solveSheet(listOf(pg), up, paper, margin, gutter, order, allowRotate, true, orientation, allowUpscale)
+                        .placements.size == 1
+                } catch (e: LayoutFailure) {
+                    tailInner = e
+                    false
+                }
+                if (!tailFits && warnings == null) {
+                    throw oneToOneFailure(
+                        pg, listOf(pg), up, paper, margin, gutter, order, allowRotate, orientation, allowUpscale, tailInner,
+                    )
+                }
                 groups += buf
                 buf = listOf(pg)
             }
@@ -344,6 +360,8 @@ object LayoutEngine {
     }
 
     /**
+     * `planGroups` 的两条 `THROW` 抛出路径（`buf.isEmpty()` 与混合尺寸的尾部单页，H6）都走这一份。
+     *
      * `THROW` 分支的失败码（brief §6 判据 2 第 5 格 / review r2 第 3 条）：`one-to-one-does-not-fit` 只许用于
      * **「1:1 真塞不下」**——同一组页去掉 1:1 约束后**有**可用版面。去掉约束也没有版面（候选全灭、
      * 推导校验 `cellW/cellH ≤ 0`、边距占满）就是结构性失败，必须保留内层 code（`no-layout`）并把内层异常
@@ -383,7 +401,7 @@ object LayoutEngine {
      * 端到端：源页 + [LayoutSpec] → [Plan]（layout-spec §10）。唯一产品入口（implementation-plan §2.1）。
      *
      * 失败分工（§7.2 / brief §7 第 2 条）：非法输入 → [IllegalArgumentException]（调用方 bug，快炸）；
-     * 候选全灭 / 未知纸名 / `THROW` 下 1:1 桦不下 → [LayoutFailure]（code 取 `no-layout` /
+     * 候选全灭 / 未知纸名 / `THROW` 下 1:1 塞不下 → [LayoutFailure]（code 取 `no-layout` /
      * `unknown-paper` / `one-to-one-does-not-fit`）。
      * [oneToOnePolicy]：`WARN` = `nup.py: golden_build()` 的告警语义（§9.5）；`THROW` = 原型 CLI 语义（§7.1）。
      */

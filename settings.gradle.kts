@@ -4,6 +4,7 @@
 rootProject.name = "networkprint"
 
 include(":core")
+include(":pdfbox")      // S2-P1b（brief §4）：loader + imposer，`:cli` 与将来的 `:app` 共用同一份源码
 include(":cli")
 
 // 仓库只在这一处声明（implementation-plan.md §1.1「只用 wrapper + Maven Central」）。

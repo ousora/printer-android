@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a | S2-P1b）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -2527,9 +2527,876 @@ PY
   exit $?
 fi
 
+# ================================================================ S2-P1b 分支（docs/briefs/S2-P1b.md §6）
+# 12 条判据（名字进 EXPECTED_S2P1B，gate_contract 比对发射集合；brief §7 H9：条数 = add_check 实到数）：
+#   1 s2p1a_gate  2 gradle_skeleton  3 pdfbox_module  4 cli_visibility_compile  5 plan_json_parity
+#   6 cli_pdf_output  7 pages_reverse_consumed  8 rotate_normalize  9 cli_exit_codes
+#   10 internal_decl_check  11 core_main_purity_io  12 gate_contract
+# 本分支**零调用 add_skipped**（brief §7 H11）：缺 java / 缺 nupcli / 缺 pypdf 一律记红——旧分支里
+# 「skipped 不算失败」是那条分支的契约，不适用于这里（workflow.md §9.y：环境不足不能被记成绿）。
+# S1-P0 / S2-P0 / S2-P1a 三条分支一个字不动（brief §4）。本分支的 10/11 是 brief §2 B-4 要修的
+# **新实现**（同名不同实现：补绕过口 / 补 print(），不是回头改 S2-P1a 分支里的同名判据。
+if [ "$sprint" = "S2-P1b" ]; then
+  ENGINE_TIMEOUT=${ENGINE_TIMEOUT:-300}     # 子 gate / gradle 单次调用的上限
+  GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-600}
+  nupcli_bin=cli/build/install/nupcli/bin/nupcli
+  par_dir=tmp/S2-P1b.parity                 # 对拍产物（tmp/ 不入库）
+  inj_dir=tmp/S2-P1b.inj                    # 注入格的红集合原文（brief §6.2）
+  s2p1a_log=tmp/S2-P1b.s2p1a.gate.out
+  gradle_log=tmp/S2-P1b.gradle.log
+  gen_log=tmp/S2-P1b.gen.log
+  probe_file=cli/src/main/kotlin/com/networkprint/cli/InternalProbe.kt
+  mkdir -p "$par_dir" "$inj_dir"
+
+  # ---- 0) 样本现生成（brief §5「不许拿 tmp/ 的历史 PDF 当输入」）
+  # tmp/rot90.pdf 不是 tools/samples/build.sh 的产物（layout-spec §0.7：由 gen_golden.sh 现生成），
+  # 所以这里用 gen_golden.sh 的隔离目录模式（GOLDEN_DIR=tmp/…，同 S2-P0 分支的写法）：
+  # 样本 + rot90 + manifest 一次生成齐，tests/golden 一个字节都不动。
+  GOLDEN_DIR=tmp/golden.s2p1b timeout "$ENGINE_TIMEOUT" bash tools/gen_golden.sh > "$gen_log" 2>&1
+  gen_rc=$?
+
+  # ---- 1) s2p1a_gate（brief §6 #1）：子进程跑上游 gate，12 条全绿；红只记在本条 detail
+  if ! command -v timeout > /dev/null 2>&1 || [ ! -x tools/verify.sh ]; then
+    add_check "s2p1a_gate" "false" "缺 timeout 或 tools/verify.sh 不可执行：继承的 12 条判据无法判定（不许记绿，本分支也不记 skipped）"
+  else
+    timeout "$ENGINE_TIMEOUT" tools/verify.sh S2-P1a > "$s2p1a_log" 2>&1
+    s2p1a_rc=$?
+    python3 - "$s2p1a_rc" "$s2p1a_log" "$gen_rc" "$gen_log" <<'PY' >> "$checks_file"
+import json, sys
+
+rc_raw, log_path, gen_rc_raw, gen_log = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+rc = int(rc_raw) if rc_raw.lstrip("-").isdigit() else rc_raw
+gen_rc = int(gen_rc_raw)
+
+
+def tail(path, n):
+    try:
+        return open(path, encoding="utf-8", errors="replace").read()[-n:].replace("\n", " ")
+    except Exception as e:
+        return f"（读不了 {path}：{e}）"
+
+
+doc = None
+for line in reversed([l for l in open(log_path, encoding="utf-8").read().splitlines() if l.strip()]):
+    if line.lstrip().startswith("{"):
+        doc = json.loads(line)
+        break
+gen_note = "" if gen_rc == 0 else f"（前置样本生成失败：tools/gen_golden.sh exit {gen_rc}，日志尾 {tail(gen_log, 200)}）"
+if doc is None:
+    print(json.dumps({"name": "s2p1a_gate", "ok": False,
+                      "detail": f"子进程 tools/verify.sh S2-P1a（exit {rc}）的 stdout 里没有末行 JSON：继承的判据无法判定{gen_note}；日志尾：{tail(log_path, 300)}"},
+                     ensure_ascii=False))
+    raise SystemExit
+checks = doc.get("checks") or []
+red = [c.get("name") for c in checks if not c.get("ok")]
+skipped = [c.get("name") for c in checks if c.get("ok_skipped")]
+ok = rc == 0 and doc.get("passed") is True and not red and not skipped
+detail = (f"子进程 tools/verify.sh S2-P1a：{len(checks) - len(red)}/{len(checks)} 绿（passed={doc.get('passed')}、exit {rc}、skipped {len(skipped)} 条），"
+          f"判据未复制、上游一行未改{gen_note}" if ok else
+          f"子进程 tools/verify.sh S2-P1a 红：exit {rc}、passed={doc.get('passed')}、{len(checks)} 条里红 {len(red)} 条{gen_note}；"
+          f"红名单 {red}（原文取自子进程末行 JSON 的 checks[].name）；日志尾：{tail(log_path, 200)}")
+print(json.dumps({"name": "s2p1a_gate", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "s2p1a_gate" "S2-P1b §1 S2-P1a gate 继承块"
+  fi
+
+  # ---- 2) gradle_skeleton（brief §6 #2）
+  # 「沿用 S2 口径」在脚本里只有一份可抄的实现：gradle_skeleton 只存在于 S1-P0 的 fall-through 分支
+  # （S2-P0 / S2-P1a 分支都不跑它；recon dod_gap #1）。所以这里照抄它的**防假绿骨架**
+  # （wrapper 优先 → 单条命令包 timeout → --console=plain 不静默 → --rerun-tasks → 读日志里的 task 执行行），
+  # 再加本分支的新要求：`:cli:compileKotlin` 与 `:pdfbox:compileKotlin` 必须**真执行**（行内不许有 NO-SOURCE）。
+  # 不含 :core:test：S2 的语义门禁是 :core:runGoldenRunner（brief §8 Q3），把 JUnit artifact 可达性拉进
+  # 「模块骨架」这条只会让它测到别的东西，而本分支不许用 skipped 兜底。
+  if ! command -v java > /dev/null 2>&1; then
+    add_check "gradle_skeleton" "false" "no JDK（java 不在 PATH）：本分支不许记 skipped（brief §7 H11），判据直接红"
+  elif ! command -v timeout > /dev/null 2>&1; then
+    add_check "gradle_skeleton" "false" "没有 timeout 命令，不允许无上限地跑 gradle"
+  elif [ ! -x ./gradlew ]; then
+    add_check "gradle_skeleton" "false" "缺 ./gradlew：本分支不许退回系统 gradle（wrapper 是 implementation-plan §1.1 的选型）"
+  else
+    gradle_tasks=":core:compileKotlin :pdfbox:compileKotlin :cli:compileKotlin :cli:installDist"
+    started=$SECONDS
+    timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks $gradle_tasks > "$gradle_log" 2>&1
+    rc=$?
+    spent=$((SECONDS - started))
+    all_task_lines=$(grep -E '^> Task ' "$gradle_log" 2> /dev/null | tr '\n' ' ' || true)
+    exec_lines=$(grep -E '^> Task ' "$gradle_log" 2> /dev/null \
+      | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' || true)
+    core_line=$(printf '%s\n' "$exec_lines" | grep -E '^> Task :core:compileKotlin( |$)' | head -1)
+    pdfbox_line=$(printf '%s\n' "$exec_lines" | grep -E '^> Task :pdfbox:compileKotlin( |$)' | head -1)
+    cli_line=$(printf '%s\n' "$exec_lines" | grep -E '^> Task :cli:compileKotlin( |$)' | head -1)
+    cli_any=$(printf '%s\n' "$all_task_lines" | tr ' ' '\n' | grep -E '^:cli:compileKotlin' | head -1)
+    pdfbox_any=$(printf '%s\n' "$all_task_lines" | tr ' ' '\n' | grep -E '^:pdfbox:compileKotlin' | head -1)
+    if [ "$rc" -ne 0 ]; then
+      add_check "gradle_skeleton" "false" "./gradlew --rerun-tasks $gradle_tasks 失败（exit $rc，${spent}s）：$(tail -c 300 "$gradle_log" | tr '\n' ' ')"
+    elif [ -z "$pdfbox_line" ] || [ -z "$cli_line" ] || [ -z "$core_line" ]; then
+      add_check "gradle_skeleton" "false" \
+        "exit 0 但没有三条真执行的 compileKotlin 行（§9.y 的假绿 / :cli 或 :pdfbox 没有源码）：要求非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；实到 core=[${core_line}] pdfbox=[${pdfbox_line:-${pdfbox_any:-无}}] cli=[${cli_line:-${cli_any:-无}}]；日志全部 task 行 [${all_task_lines}]"
+    elif [ ! -x "$nupcli_bin" ]; then
+      add_check "gradle_skeleton" "false" ":cli:installDist 退出 0 但没有 $nupcli_bin（brief §1 的可演示入口不成立）；日志全部 task 行 [${all_task_lines}]"
+    else
+      add_check "gradle_skeleton" "true" \
+        "真跑证据（三行原文）：\"$core_line\" / \"$pdfbox_line\" / \"$cli_line\"（无 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；--console=plain + --rerun-tasks）；:cli:installDist 产出 $nupcli_bin；wrapper 优先、单条命令包 timeout ${GRADLE_TIMEOUT}s，rc=0，${spent}s；不含 :core:test（S2 的门禁是 runGoldenRunner，brief §8 Q3）；日志 $gradle_log"
+    fi
+  fi
+
+  # ---- 3) pdfbox_module（brief §6 #3）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re, subprocess
+
+BUILD = "pdfbox/build.gradle.kts"
+CATALOG = "gradle/libs.versions.toml"
+MAIN_DIR = "pdfbox/src/main"
+problems, evidence = [], []
+
+
+def strip_comments(text):
+    """注释里的 `java.awt` / `implementation(project(":core"))` 不是用法也不是依赖（同 S2-P0 分支
+    对 nup.py 文档字符串里 ghostscript/pypdf 的口径：那是**边界声明**）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        s = line.strip()
+        if in_block:
+            if "*/" in s:
+                in_block = False
+            continue
+        if s.startswith("/*"):
+            if "*/" not in s:
+                in_block = True
+            continue
+        if s.startswith("*") or s.startswith("//"):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+settings = strip_comments(open("settings.gradle.kts", encoding="utf-8").read())
+if 'include(":pdfbox")' not in settings:
+    problems.append("settings.gradle.kts 没有 include(\":pdfbox\")")
+else:
+    evidence.append('settings.gradle.kts 有 include(":pdfbox")')
+
+if not os.path.isfile(BUILD):
+    problems.append(f"{BUILD} 不存在")
+    build = ""
+else:
+    build = strip_comments(open(BUILD, encoding="utf-8").read())
+if build:
+    if "implementation(project(\":core\"))" not in build:
+        problems.append("pdfbox/build.gradle.kts 不依赖 :core")
+    else:
+        evidence.append("依赖 :core")
+    if "libs.pdfbox" not in build:
+        problems.append("pdfbox/build.gradle.kts 没有 implementation(libs.pdfbox)")
+    else:
+        evidence.append("implementation(libs.pdfbox)")
+    hardcoded = re.findall(r"""["']2\.0\.[0-9]+["']""", build)
+    if hardcoded:
+        problems.append(f"pdfbox/build.gradle.kts 里写死了版本字面量 {hardcoded}（版本只能来自 catalog）")
+    else:
+        evidence.append("模块内无版本字面量")
+    if "com.android.library" in build:
+        problems.append("pdfbox/build.gradle.kts 用了 com.android.library（H5：:pdfbox 是 Kotlin/JVM 模块）")
+    else:
+        evidence.append("Kotlin/JVM（无 com.android.library）")
+
+cat = strip_comments(open(CATALOG, encoding="utf-8").read())
+m = re.search(r'^\s*pdfbox\s*=\s*"([^"]+)"', cat, re.M)
+if not m:
+    problems.append("gradle/libs.versions.toml 的 [versions] 里没有 pdfbox")
+elif m.group(1) != "2.0.31":
+    problems.append(f"catalog 的 pdfbox 版本 = {m.group(1)}，期望 2.0.31（brief §7 H10 / implementation-plan §1.2）")
+else:
+    evidence.append(f"catalog pdfbox={m.group(1)}")
+if not re.search(r'pdfbox\s*=\s*\{\s*module\s*=\s*"org\.apache\.pdfbox:pdfbox"\s*,\s*version\.ref\s*=\s*"pdfbox"', cat):
+    problems.append('catalog 的 [libraries] 里没有 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }')
+else:
+    evidence.append("[libraries] pdfbox → org.apache.pdfbox:pdfbox + version.ref")
+
+
+def kt_files():
+    out = []
+    for dp, _d, fs in os.walk(MAIN_DIR):
+        for f in fs:
+            if f.endswith(".kt"):
+                out.append(os.path.join(dp, f))
+    return sorted(out)
+
+
+files = kt_files()
+if not files:
+    problems.append(f"{MAIN_DIR} 里没有 .kt（模块骨架存在但没有实现）")
+for path in files:
+    src = strip_comments(open(path, encoding="utf-8").read())
+    for pat, label in [(r"\bjava\.awt\b", "java.awt"), (r"\bjavax\.imageio\b", "javax.imageio")]:
+        hits = [(lineno, line.strip()) for lineno, line in enumerate(src.splitlines(), 1) if re.search(pat, line)]
+        if hits:
+            problems.append(f"{path} 出现 {label}：{hits[:3]}（brief §3：:pdfbox 的 main 不许用 java.awt / javax.imageio，:app 要直接消费同一份源码）")
+if files and not problems:
+    evidence.append(f"{MAIN_DIR} 的 {len(files)} 个 .kt 零 java.awt / javax.imageio 命中（只扫非注释行）")
+print(json.dumps({"name": "pdfbox_module", "ok": not problems,
+                  "detail": ("红：" + "；".join(problems)) if problems else
+                            f"模块检查通过：{'；'.join(evidence)}（文件 {files}）"
+                            "——判据只断言「版本来自 catalog + 依赖形状 + 禁用 import 零命中」，不断言「选对了 2.0.x 这条线」之外的东西"},
+                 ensure_ascii=False))
+PY
+  guard_segment $? "pdfbox_module" "S2-P1b §3 :pdfbox 模块块"
+
+  # ---- 4) cli_visibility_compile（brief §6 #4 / H4）：编译级双向证明
+  # ① `:cli` 正常编译（它真调 `plan()`）；② 临时写 InternalProbe.kt 调 `LayoutEngine.solveSheet(...)`
+  #    → 必须编译失败且日志含 "cannot access"。落盘只 cp/rm（workflow.md §9.x 禁 git checkout/reset/stash）。
+  pos_log=tmp/S2-P1b.cli_ok.log
+  neg_log=tmp/S2-P1b.cli_probe.log
+  if [ ! -x ./gradlew ] || ! command -v timeout > /dev/null 2>&1; then
+    add_check "cli_visibility_compile" "false" "缺 ./gradlew 或 timeout：编译级证明无法执行（不许记绿）"
+  else
+    timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :cli:compileKotlin > "$pos_log" 2>&1
+    pos_rc=$?
+    pos_line=$(grep -E '^> Task :cli:compileKotlin( |$)' "$pos_log" 2> /dev/null \
+      | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
+    cat > "$probe_file" <<'PROBE'
+// S2-P1b 判据 4 的临时探针（tools/verify.sh 写入、跑完立刻 rm）：
+// 唯一目的 = 让「`:core` 的 internal 跨不过模块边界」变成一条编译错误，而不是文本约定。
+package com.networkprint.cli
+
+import com.networkprint.core.LayoutEngine
+import com.networkprint.core.PageOrder
+import com.networkprint.core.PaperOrientation
+import com.networkprint.core.SourcePage
+
+fun internalProbe(): Any =
+    LayoutEngine.solveSheet(
+        listOf(SourcePage(0, 0, "probe", 595.276, 841.890, 0.0, 0.0, 0)),
+        4, 595.276 to 841.890, 11.338583, 0.0, PageOrder.ACROSS, false, false, PaperOrientation.AUTO,
+    )
+PROBE
+    timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :cli:compileKotlin > "$neg_log" 2>&1
+    neg_rc=$?
+    rm -f "$probe_file"
+    probe_left=$([ -e "$probe_file" ] && echo yes || echo no)
+    neg_line=$(grep -iE "cannot access" "$neg_log" 2> /dev/null | head -1)
+    if [ "$pos_rc" -ne 0 ]; then
+      add_check "cli_visibility_compile" "false" "① 正向半边红：`:cli` 正常编译失败（exit $pos_rc）——它调 plan() 的可见性都不成立：$(tail -c 300 "$pos_log" | tr '\n' ' ')"
+    elif [ -z "$pos_line" ]; then
+      add_check "cli_visibility_compile" "false" "① 正向半边红：:cli:compileKotlin 没有真执行行（NO-SOURCE/UP-TO-DATE 都不算）：日志 task 行 [$(grep -E '^> Task ' "$pos_log" | tr '\n' ' ')]"
+    elif [ "$neg_rc" -eq 0 ]; then
+      add_check "cli_visibility_compile" "false" "② 反向半边红：InternalProbe.kt 调 LayoutEngine.solveSheet(...) 居然**编译通过** ⇒ internal 没有守住模块边界（H4 的证明不成立）；探针已删（残留=$probe_left）"
+    elif [ -z "$neg_line" ]; then
+      add_check "cli_visibility_compile" "false" "② 反向半边红：探针编译失败（exit $neg_rc）但日志里没有 \"cannot access\" 类信息 ⇒ 红的原因不是可见性（写错了？入口改名了？）：$(tail -c 400 "$neg_log" | tr '\n' ' ')"
+    elif [ "$probe_left" = "yes" ]; then
+      add_check "cli_visibility_compile" "false" "两半边都对，但探针 $probe_file 没被删掉（工作树脏 = 后面的判据读到脏源码）"
+    else
+      add_check "cli_visibility_compile" "true" \
+        "① 正向：$pos_line（:cli 真编译，它调 plan()）；② 反向：InternalProbe.kt 调 solveSheet → exit $neg_rc，编译器原文「$(printf '%s' "$neg_line" | tr -s ' ')」；探针已 rm（残留=no，git 未用 checkout/reset/stash）；日志 $pos_log / $neg_log"
+    fi
+  fi
+
+  # ---- 5) plan_json_parity（brief §6 #5 + §6.1）：同一份参数跑 nupcli --plan-json 与 nup.py --golden
+  python3 - "$par_dir" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
+
+par_dir = sys.argv[1]
+TOL = 1e-6          # brief §7 H3：对拍档（基准本身就是 r6 产物）
+NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+
+# 五组 = brief §6.1 逐字。A1 是**加法**不是替换：brief 的 C2 看点写「71.3% 量级」，
+# 但那个量级属于 `--up 4 --trim`（= 入库基准 G08 的参数；C2 字面参数实测 99.6%），
+# 所以额外拿 CLI 产物比一次**入库基准 G08.json**，把 scale=0.712769 / ctm e/f 钉住。
+GROUPS = [
+    ("C1", ["--pages", "1-4", "--up", "4", "tmp/a4doc.pdf"], "页序 across、slot 映射"),
+    ("C2", ["--pages", "1-4", "--up", "2", "--trim", "tmp/inv.pdf"], "裁白边：rect 原点偏移"),
+    ("C3", ["--up", "6", "--order", "down", "tmp/slides.pdf"], "自动切横 + 多行 slot"),
+    ("C4", ["--paper", "a5", "--up", "9", "--margin", "10", "--gutter", "5", "tmp/a4doc.pdf"], "非默认纸/边距/间距"),
+    ("A1", ["--up", "4", "--trim", "tmp/inv.pdf"], "G08 锚点（裁白边 71.3%）"),
+]
+C5 = ["--one-to-one", "--up", "4", "--pages", "1-4", "tmp/a4doc.pdf"]
+
+SHEET_F = ["sheetIndex", "widthPt", "heightPt", "cols", "rows", "up", "landscape", "cellWPt", "cellHPt", "minScale"]
+RECT_F = ["x", "y", "w", "h"]
+PL_F = ["slot", "docIndex", "pageIndex", "srcLabel", "srcWidthPt", "srcHeightPt", "srcOriginXpt",
+        "srcOriginYpt", "pageRotate", "effWidthPt", "effHeightPt", "scale", "rotateCw", "fitsInCell"]
+# brief §6 #5 列的 `colWPt` 在 G01.json / sheet_to_json() 里**不存在**（实到是 cellWPt/cellHPt）。
+# 取并集 = 「G01.json 字段全集」：brief 列的字段全比，brief 没列的也全比（report §5 记这条选择）。
+
+
+def cmp_scalar(path, got, want, diffs):
+    if isinstance(want, bool) or isinstance(got, bool):
+        if got != want:
+            diffs.append((path, got, want, None))
+    elif want is None:
+        if got is not None:
+            diffs.append((path, got, want, None))
+    elif isinstance(want, (int, float)):
+        if not isinstance(got, (int, float)):
+            diffs.append((path, got, want, None))
+        elif abs(got - want) > TOL:
+            diffs.append((path, got, want, abs(got - want)))
+    else:
+        if got != want:
+            diffs.append((path, got, want, None))
+
+
+def cmp_rect(path, got, want, diffs):
+    if not isinstance(got, dict):
+        diffs.append((path, got, want, None))
+        return
+    for f in RECT_F:
+        cmp_scalar(f"{path}.{f}", got.get(f), want[f], diffs)
+
+
+def compare(got_doc, want_doc):
+    diffs = []
+    gs, ws = got_doc.get("sheets") or [], want_doc.get("sheets") or []
+    if len(gs) != len(ws):
+        diffs.append(("sheets.count", len(gs), len(ws), None))
+    for i, wsh in enumerate(ws):
+        if i >= len(gs):
+            break
+        gsh = gs[i]
+        for f in SHEET_F:
+            cmp_scalar(f"sheets[{i}].{f}", gsh.get(f), wsh[f], diffs)
+        gc, wc = gsh.get("cells") or [], wsh.get("cells") or []
+        if len(gc) != len(wc):
+            diffs.append((f"sheets[{i}].cells.count", len(gc), len(wc), None))
+        for j, wcell in enumerate(wc):
+            if j < len(gc):
+                cmp_rect(f"sheets[{i}].cells[{j}]", gc[j], wcell, diffs)
+        gp, wp = gsh.get("placements") or [], wsh.get("placements") or []
+        if len(gp) != len(wp):
+            diffs.append((f"sheets[{i}].placements.count", len(gp), len(wp), None))
+        for j, wpl in enumerate(wp):
+            if j >= len(gp):
+                break
+            p = f"sheets[{i}].placements[{j}]"
+            for f in PL_F:
+                cmp_scalar(f"{p}.{f}", gp[j].get(f), wpl[f], diffs)
+            cmp_rect(f"{p}.rect", gp[j].get("rect"), wpl["rect"], diffs)
+            cmp_rect(f"{p}.cell", gp[j].get("cell"), wpl["cell"], diffs)
+            gctm, wctm = gp[j].get("ctm") or [], wpl["ctm"]
+            if len(gctm) != 6 or len(wctm) != 6:
+                diffs.append((f"{p}.ctm.count", len(gctm), len(wctm), None))
+            else:
+                for k in range(6):
+                    cmp_scalar(f"{p}.ctm[{k}]", gctm[k], wctm[k], diffs)
+    return diffs
+
+
+def run(cmd, json_out=None, golden_out=None):
+    argv = list(cmd)
+    if json_out:
+        argv += ["--plan-json", json_out]
+    if golden_out:
+        argv = ["tools/nup.py", "--golden", golden_out] + argv
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+    return p
+
+
+problems, per_group, worst = [], [], (0.0, "")
+if not os.path.exists(NUPCLI):
+    problems.append(f"{NUPCLI} 不存在（先跑 ./gradlew :cli:installDist）→ 五组都无法判定")
+else:
+    for label, args, note in GROUPS:
+        cli_json = f"{par_dir}/{label}.cli.json"
+        py_json = f"{par_dir}/{label}.nup.json"
+        for f in (cli_json, py_json):
+            if os.path.exists(f):
+                os.remove(f)
+        a = run([NUPCLI] + list(args), json_out=cli_json)
+        b = run(list(args), golden_out=py_json)
+        if a.returncode != 0 or b.returncode != 0:
+            problems.append(f"{label}：nupcli exit {a.returncode}（{(a.stderr or a.stdout).strip()[:120]}）/ nup.py exit {b.returncode}（{(b.stderr or b.stdout).strip()[:120]}）")
+            continue
+        try:
+            g = json.load(open(cli_json, encoding="utf-8"))
+            w = json.load(open(py_json, encoding="utf-8"))
+        except Exception as e:
+            problems.append(f"{label}：产物读不了（{e}）")
+            continue
+        diffs = compare(g, w)
+        num = [d for d in diffs if d[3] is not None]
+        mx = max([d[3] for d in num], default=0.0)
+        if mx > worst[0]:
+            worst = (mx, f"{label}:{num[0][0]}" if num else "")
+        if diffs:
+            problems.append(f"{label} {len(diffs)} 处不一致，前几个 {[d[0] for d in diffs][:4]}（got/want 例：{[ (d[0], d[1], d[2]) for d in diffs][:2]}）")
+        per_group.append(f"{label} {len(diffs)} 差异（{note}）")
+
+    # C5（brief §6.1 最后一行）：双方都失败 ⇒ 比 rc + code，不比内容
+    a = run([NUPCLI] + C5, json_out=f"{par_dir}/C5.cli.json")
+    b = run(["tools/nup.py"] + C5 + ["-o", f"{par_dir}/C5.nup.pdf"])
+    a_err, b_err = (a.stderr or "").strip(), (b.stderr or "").strip()
+    same_phrase = "1:1 模式下单页也放不下" in a_err and "1:1 模式下单页也放不下" in b_err
+    if a.returncode != 1 or b.returncode != 1 or not same_phrase:
+        problems.append(f"C5：rc=({a.returncode},{b.returncode}) 期望 (1,1)，文案一致={same_phrase}；cli stderr={a_err[:120]}；nup stderr={b_err[:120]}")
+    else:
+        per_group.append(f"C5 双方 rc=1 且同一句失败文案（cli「{a_err[:60]}」 ↔ nup「{b_err[:60]}」）")
+
+ok = not problems
+detail = (
+    f"{len(per_group)} 组逐字段一致（档 {TOL}，两边都是 r6 产物）：{'；'.join(per_group)}；"
+    f"最大 |Δ| = {worst[0]:g} @ {worst[1] or '—（0 差异）'}；"
+    "字段集 = brief §6 列表 ∪ G01.json 字段全集（sheets 10 项 + cells[] + placements 14 项 + rect/cell/ctm[6]；"
+    "brief 写的 colWPt 在 sheet_to_json() 里不存在，实到 cellWPt/cellHPt → 按后者比，report §5 记这条）"
+    if ok else "红：" + "；".join(problems) + f"；已比出的组：{'；'.join(per_group)}")
+print(json.dumps({"name": "plan_json_parity", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "plan_json_parity" "S2-P1b §5 对拍块"
+
+  # ---- 6) cli_pdf_output（brief §6 #6）：页数 = plan-json 的 sheets 数；每页 MediaBox = widthPt×heightPt（±1e-3）；
+  #           每页内容流非空（≥200 B）。
+  # 「每页内容流」按「这页真正被画出来的字节」算 = 页内容流 + 它引用的 Form XObject 流：PDFBox 把源页内容
+  # 放进 Form XObject（brief §2 B-1 要求保矢量、不重编码），页流本身只剩 q/cm/Do/Q（C2 实测 106 B）。
+  # 只比页流会让合法的 2 页版判红，所以两个数字都写进 detail，不藏。
+  python3 - "$par_dir" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
+
+par_dir = sys.argv[1]
+NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+GROUPS = [
+    ("C1", ["--pages", "1-4", "--up", "4", "tmp/a4doc.pdf"]),
+    ("C2", ["--pages", "1-4", "--up", "2", "--trim", "tmp/inv.pdf"]),
+    ("C3", ["--up", "6", "--order", "down", "tmp/slides.pdf"]),
+    ("C4", ["--paper", "a5", "--up", "9", "--margin", "10", "--gutter", "5", "tmp/a4doc.pdf"]),
+    ("R90", ["--pages", "1-4", "--up", "4", "tmp/rot90.pdf"]),
+]
+try:
+    from pypdf import PdfReader
+    from pypdf.generic import ArrayObject
+except Exception as e:
+    print(json.dumps({"name": "cli_pdf_output", "ok": False,
+                      "detail": f"读不了 pypdf（{e}）：页数/MediaBox/内容流长度都无法判定；本分支不许记 skipped（brief §7 H11）"},
+                     ensure_ascii=False))
+    raise SystemExit
+
+
+def stream_bytes(page):
+    cont = page.get("/Contents")
+    if cont is None:
+        return 0
+    items = cont if isinstance(cont, ArrayObject) else [cont]
+    page_bytes = 0
+    for it in items:
+        o = it.get_object() if hasattr(it, "get_object") else it
+        try:
+            page_bytes += len(o.get_data())
+        except Exception:
+            pass
+    form_bytes = 0
+    res = page.get("/Resources")
+    res = res.get_object() if hasattr(res, "get_object") else res
+    xo = res.get("/XObject") if res is not None else None
+    xo = xo.get_object() if hasattr(xo, "get_object") else xo
+    if xo is not None:
+        for _name, ref in xo.items():
+            o = ref.get_object()
+            # Form XObject 本身就是内容流（PDFBox 把整页源内容写进这条流），没有 /Contents
+            if str(o.get("/Subtype")) == "/Form":
+                try:
+                    form_bytes += len(o.get_data())
+                except Exception:
+                    pass
+    return page_bytes, form_bytes
+
+
+problems, evidence = [], []
+for label, args in GROUPS:
+    pdf = f"{par_dir}/{label}.pdf"
+    js = f"{par_dir}/{label}.json"
+    for f in (pdf, js):
+        if os.path.exists(f):
+            os.remove(f)
+    if not os.path.exists(NUPCLI):
+        problems.append(f"{label}：{NUPCLI} 不存在")
+        continue
+    p = subprocess.run([NUPCLI] + list(args) + ["-o", pdf, "--plan-json", js], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0 or not os.path.exists(pdf):
+        problems.append(f"{label}：nupcli exit {p.returncode}（{(p.stderr or p.stdout).strip()[:150]}）")
+        continue
+    try:
+        doc = json.load(open(js, encoding="utf-8"))
+        rd = PdfReader(pdf)
+    except Exception as e:
+        problems.append(f"{label}：产物读不了（{e}）")
+        continue
+    sheets = doc.get("sheets") or []
+    if len(rd.pages) != len(sheets):
+        problems.append(f"{label}：pdfinfo/pypdf 页数 {len(rd.pages)} ≠ plan-json sheets {len(sheets)}")
+    for i, pg in enumerate(rd.pages):
+        if i >= len(sheets):
+            break
+        sh = sheets[i]
+        w, h = float(pg.mediabox.width), float(pg.mediabox.height)
+        if abs(w - sh["widthPt"]) > 1e-3 or abs(h - sh["heightPt"]) > 1e-3:
+            problems.append(f"{label} 第 {i + 1} 页 MediaBox ({w}, {h}) ≠ plan ({sh['widthPt']}, {sh['heightPt']})（档 1e-3）")
+        pb, fb = stream_bytes(pg)
+        if pb <= 0:
+            problems.append(f"{label} 第 {i + 1} 页没有内容流")
+        if pb + fb < 200:
+            problems.append(f"{label} 第 {i + 1} 页内容流 {pb} B + form {fb} B < 200 B（看起来是空版）")
+        evidence.append(f"{label} p{i + 1}: MediaBox {w}x{h} 页流 {pb} B + form 流 {fb} B")
+print(json.dumps({"name": "cli_pdf_output", "ok": not problems,
+                  "detail": ("红：" + "；".join(problems)) if problems else
+                            f"5 组产物自洽（页数 / MediaBox ±1e-3 / 内容流 ≥200 B 按「页流 + Form XObject 流」计）：{'；'.join(evidence)}"
+                            "。口径说明：PDFBox 的保矢量拼版把源页内容放进 Form XObject，页流只剩 q/cm/Do/Q —— 只比页流会把合法的 2 页版判红，故两个数字都列出来"},
+                 ensure_ascii=False))
+PY
+  guard_segment $? "cli_pdf_output" "S2-P1b §6 CLI 产物块"
+
+  # ---- 7) pages_reverse_consumed（brief §6 #7 / B-3）：--pages 与 --reverse 必须改变 plan-json 的页序
+  python3 - <<'PY' >> "$checks_file"
+import json, os, subprocess
+
+NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+par = "tmp/S2-P1b.parity"
+problems, evidence = [], []
+try:
+    from pypdf import PdfReader
+    n_pages = len(PdfReader("tmp/a4doc.pdf").pages)
+except Exception as e:
+    n_pages = None
+    problems.append(f"读不了 tmp/a4doc.pdf 的页数（{e}）→ 「总页数 6→2」无法断言")
+if n_pages is not None and n_pages != 6:
+    problems.append(f"tmp/a4doc.pdf 页数 = {n_pages}，判据写死 6 页（brief §2 B-3 的 2026-12-06 实测）")
+
+
+def plan_seq(args, tag):
+    js = f"{par}/pages_{tag}.json"
+    if os.path.exists(js):
+        os.remove(js)
+    p = subprocess.run([NUPCLI] + args + ["--up", "4", "--plan-json", js], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        problems.append(f"{tag}：nupcli exit {p.returncode}（{(p.stderr or p.stdout).strip()[:150]}）")
+        return None
+    try:
+        doc = json.load(open(js, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{tag}：{js} 读不了（{e}）")
+        return None
+    return [(pl["docIndex"], pl["pageIndex"]) for sh in doc.get("sheets") or [] for pl in sh.get("placements") or []]
+
+
+if os.path.exists(NUPCLI):
+    rev = plan_seq(["--pages", "2,5", "--reverse", "tmp/a4doc.pdf"], "rev")
+    fwd = plan_seq(["--pages", "2,5", "tmp/a4doc.pdf"], "fwd")
+    # 1-based 页号 2 与 5 → 0-based 1 与 4；[5,2] = [(0,4),(0,1)]
+    if rev is not None and rev != [(0, 4), (0, 1)]:
+        problems.append(f"--pages 2,5 --reverse 的 docIndex/pageIndex 序列 = {rev}，期望 [(0,4),(0,1)]（即页号 [5,2]）")
+    if fwd is not None and fwd != [(0, 1), (0, 4)]:
+        problems.append(f"--pages 2,5（无 --reverse）的序列 = {fwd}，期望 [(0,1),(0,4)]（即页号 [2,5]）")
+    if rev is not None and fwd is not None:
+        if rev == fwd:
+            problems.append("加不加 --reverse 页序相同 ⇒ LayoutSpec.reverse 是死字段（backlog「归 S2-P1b」第 2 条）")
+        if len(rev) != 2 or len(fwd) != 2:
+            problems.append(f"选页后的 placement 数 = {len(fwd)}/{len(rev)}，期望 2（6 页 → 2 页）")
+        evidence.append(f"a4doc {n_pages} 页 → 选 2 页：正序 {fwd}（页号 [2,5]）／--reverse {rev}（页号 [5,2]）")
+else:
+    problems.append(f"{NUPCLI} 不存在 → 页序判据无法判定")
+print(json.dumps({"name": "pages_reverse_consumed", "ok": not problems,
+                  "detail": ("红：" + "；".join(problems)) if problems else
+                            f"{'；'.join(evidence)}；--pages / --reverse 真被 loader 消费（不是死字段）"},
+                 ensure_ascii=False))
+PY
+  guard_segment $? "pages_reverse_consumed" "S2-P1b §7 页序块"
+
+  # ---- 8) rotate_normalize（brief §6 #8）：450→90 / −90→270 / 720→0 / 45→IllegalArgumentException；
+  #           另比 tmp/rot90.pdf 经 loader 后的 pageRotate 与 nup.py --golden 一致。
+  # 四格走 CLI（--plan-json 的 pageRotate + rc），不是私有函数反射：`:pdfbox` 的 normalizeRotate 是
+  # public，但 gate 断言的是「loader 对真 PDF 的行为」——反射测一个函数会漏掉「读的是哪个字段」。
+  python3 - <<'PY' >> "$checks_file"
+import json, os, subprocess
+
+NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+par = "tmp/S2-P1b.parity"
+problems, evidence = [], []
+try:
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NumberObject
+except Exception as e:
+    print(json.dumps({"name": "rotate_normalize", "ok": False,
+                      "detail": f"造不出带 /Rotate 的样本（pypdf 不可用：{e}）→ 四格无法判定；本分支不许记 skipped"},
+                     ensure_ascii=False))
+    raise SystemExit
+
+for raw in (450, -90, 720, 45):
+    path = f"{par}/rot_{raw}.pdf"
+    w = PdfWriter()
+    w.append(PdfReader("tmp/a4test.pdf"), pages=[0])
+    for pg in w.pages:
+        pg[NameObject("/Rotate")] = NumberObject(raw)
+    with open(path, "wb") as fh:
+        w.write(fh)
+    js = f"{par}/rot_{raw}.json"
+    if os.path.exists(js):
+        os.remove(js)
+    p = subprocess.run([NUPCLI, path, "--up", "1", "--plan-json", js], capture_output=True, text=True, timeout=300)
+    if raw == 45:
+        # 归一化后仍不在闭集 → IllegalArgumentException → rc=2（brief §2 B-5），且不许静默产出版面
+        if p.returncode != 2 or os.path.exists(js):
+            problems.append(f"/Rotate 45：rc={p.returncode}（期望 2）产物存在={os.path.exists(js)}；stderr={p.stderr.strip()[:150]}")
+        else:
+            evidence.append(f"/Rotate 45 → IllegalArgumentException（rc 2，stderr「{p.stderr.strip()[:80]}」）")
+        continue
+    if p.returncode != 0 or not os.path.exists(js):
+        problems.append(f"/Rotate {raw}：nupcli exit {p.returncode}（{(p.stderr or p.stdout).strip()[:150]}）")
+        continue
+    got = [pl["pageRotate"] for sh in json.load(open(js, encoding="utf-8"))["sheets"] for pl in sh["placements"]]
+    want = {450: 90, -90: 270, 720: 0}[raw]
+    if got != [want]:
+        problems.append(f"/Rotate {raw} → pageRotate {got}，期望 [{want}]")
+    else:
+        evidence.append(f"/Rotate {raw} → {got}")
+
+# rot90.pdf：loader 的 pageRotate 必须与 nup.py 一致（整份 plan-json 也一起比，顺带证明 I5 只乘一次）
+if os.path.exists(NUPCLI):
+    for f in (f"{par}/rot90cli.json", f"{par}/rot90nup.json"):
+        if os.path.exists(f):
+            os.remove(f)
+    a = subprocess.run([NUPCLI, "tmp/rot90.pdf", "--pages", "1-4", "--up", "4", "--plan-json", f"{par}/rot90cli.json"],
+                       capture_output=True, text=True, timeout=300)
+    b = subprocess.run(["tools/nup.py", "--golden", f"{par}/rot90nup.json", "--pages", "1-4", "--up", "4", "tmp/rot90.pdf"],
+                       capture_output=True, text=True, timeout=300)
+    if a.returncode != 0 or b.returncode != 0:
+        problems.append(f"rot90 对拍跑不起来：cli exit {a.returncode} / nup exit {b.returncode}")
+    else:
+        gc = [pl["pageRotate"] for sh in json.load(open(f"{par}/rot90cli.json", encoding="utf-8"))["sheets"] for pl in sh["placements"]]
+        gw = [pl["pageRotate"] for sh in json.load(open(f"{par}/rot90nup.json", encoding="utf-8"))["sheets"] for pl in sh["placements"]]
+        gr = [pl["rotateCw"] for sh in json.load(open(f"{par}/rot90cli.json", encoding="utf-8"))["sheets"] for pl in sh["placements"]]
+        if gc != gw:
+            problems.append(f"rot90.pdf 经 loader 的 pageRotate {gc} ≠ nup.py 的 {gw}")
+        elif len(set(gc)) != 1 or gc[0] != 90:
+            problems.append(f"rot90.pdf 的 pageRotate 不全是 90：{gc}")
+        else:
+            evidence.append(f"rot90.pdf pageRotate {gc}（= nup.py）；rotateCw {gr} → I5 的手动矩阵只乘一次")
+else:
+    problems.append(f"{NUPCLI} 不存在 → rot90 一致性无法判定")
+print(json.dumps({"name": "rotate_normalize", "ok": not problems,
+                  "detail": ("红：" + "；".join(problems)) if problems else
+                            "normalizeRotate 四格 + rot90 一致：" + "；".join(evidence)
+                            + "。实测说明：PDFBox 的 PDPage.getRotation() 对**非 90 倍数**的 /Rotate 返回 0（javap -c pdfbox-2.0.31），所以 loader 读 COS 原值再归一化 —— 用 getRotation() 的话「45 必须报错」这一格在 PDFBox 侧不存在"},
+                 ensure_ascii=False))
+PY
+  guard_segment $? "rotate_normalize" "S2-P1b §8 /Rotate 块"
+
+  # ---- 9) cli_exit_codes（brief §6 #9 / B-5 / H7 / H8）：**一律比 :cli 自己的 rc**，不跟 nup.py 比。
+  # 第 4 格是 brief §7 H6 要求「判据 9 钉住」的那格：混合尺寸的尾部单页（a4test 先成组、slides 塞不进）
+  # 必须落在 one-to-one-does-not-fit，不许被 solveSheet 洗成 no-layout。
+  python3 - <<'PY' >> "$checks_file"
+import json, os, subprocess
+
+NUPCLI = "cli/build/install/nupcli/bin/nupcli"
+CELLS = [
+    ("unknown-paper", ["--paper", "a3", "tmp/a4doc.pdf"], 2, None),
+    ("margin-200mm", ["--margin", "200", "tmp/a4doc.pdf"], 1, "no-layout"),
+    ("one-to-one-throw", ["--one-to-one", "--up", "4", "tmp/a4doc.pdf"], 1, "one-to-one-does-not-fit"),
+    ("mixed-size-tail", ["--one-to-one", "--up", "1", "--paper", "legal", "--margin", "1",
+                         "--orientation", "portrait", "tmp/a4test.pdf", "tmp/slides.pdf"], 1, "one-to-one-does-not-fit"),
+    ("empty-pages", ["--pages", "9-", "tmp/a4doc.pdf"], 2, None),      # H7：选页为空 = 用法错
+]
+STACK_MARKS = ["\tat ", "Traceback", "Exception in thread", ".kt:"]
+problems, evidence = [], []
+if not os.path.exists(NUPCLI):
+    problems.append(f"{NUPCLI} 不存在（先跑 ./gradlew :cli:installDist）→ 五格都无法判定")
+else:
+    for cid, args, want_rc, needle in CELLS:
+        p = subprocess.run([NUPCLI] + args + ["-o", f"tmp/S2-P1b.parity/rc_{cid}.pdf"], capture_output=True, text=True, timeout=300)
+        err = (p.stderr or "").strip()
+        lines = [l for l in err.splitlines() if l.strip()]
+        bad = []
+        if p.returncode != want_rc:
+            bad.append(f"rc={p.returncode} ≠ {want_rc}")
+        if needle and needle not in err:
+            bad.append(f"stderr 里没有 {needle!r}")
+        if any(m in err for m in STACK_MARKS):
+            bad.append("stderr 含堆栈")
+        if len(lines) > 1:
+            bad.append(f"stderr {len(lines)} 行（要求一行 code+message）")
+        if bad:
+            problems.append(f"{cid}：{'；'.join(bad)}；stderr={err[:200]!r}")
+        else:
+            evidence.append(f"{cid} → rc {p.returncode}，stderr 一行「{lines[0][:90] if lines else '（空）'}」")
+    # 已裁的分歧（H8）：nup.py --margin 200 rc=0 且产负 scale —— 只登记，不比
+    q = subprocess.run(["tools/nup.py", "--margin", "200", "tmp/a4doc.pdf", "-o", "tmp/S2-P1b.parity/margin200.pdf"],
+                       capture_output=True, text=True, timeout=300)
+    evidence.append(f"已裁分歧（decisions 2026-12-120 H8）：nup.py --margin 200 实测 rc={q.returncode}（原型静默产负格子），判据只比 :cli 的 rc")
+print(json.dumps({"name": "cli_exit_codes", "ok": not problems,
+                  "detail": ("红：" + "；".join(problems)) if problems else
+                            f"五格全对（比的是 :cli 自己的 rc；LayoutFailure→1、用法错→2、stderr 一行、无堆栈）：{'；'.join(evidence)}"},
+                 ensure_ascii=False))
+PY
+  guard_segment $? "cli_exit_codes" "S2-P1b §9 退出码块"
+
+  # ---- 10) internal_decl_check（brief §6 #10，修 backlog「S2-P1a 剩余债」第 1 条的绕过口）
+  # 旧写法：`^\s*(internal|private|protected|public)?\s*(fun|val)\s+NAME` —— 单槽 + `\s+`，
+  # 于是 `private inline fun plan(` 与「修饰符独占一行」都不产生 hit；MUST_PUBLIC 也没有 absent 检查。
+  # 本版：先定位 `\b(fun|val)\s+NAME\b`（声明本身），再看**同一行关键字之前** + **前一行**（跳过注释行）
+  # 里的任意修饰符；每个名字要求**恰好 1 个声明命中**（删入口必红，不再只靠编译断裂间接红）。
+  python3 - <<'PY' >> "$checks_file"
+import json, re
+
+FILES = ["core/src/main/kotlin/com/networkprint/core/LayoutEngine.kt",
+         "core/src/main/kotlin/com/networkprint/core/LayoutModel.kt"]
+MUST_INTERNAL = ["solveSheet", "solveSheetForOneToOneGolden", "planGroups", "cellsFor",
+                 "physicalSlot", "gridPositions", "cellBox", "r6"]
+MUST_PUBLIC = ["plan", "layoutOptions", "paperSizes", "placeMatrix", "transformedBBox"]
+MODIFIERS = ["private", "internal", "protected", "public", "abstract", "open", "override",
+             "final", "inline", "operator", "infix", "external", "suspend", "expect", "actual", "const"]
+
+
+def declarations(name):
+    """先只找声明（`fun NAME` / `val NAME`），修饰符另找：同一行关键字之前 + 前一行（注释行不算）。"""
+    pat = re.compile(r"\b(fun|val)\s+" + re.escape(name) + r"\b")
+    hits = []
+    for path in FILES:
+        src = open(path, encoding="utf-8").read()
+        lines = src.splitlines()
+        for m in pat.finditer(src):
+            lineno = src.count("\n", 0, m.start()) + 1
+            line = lines[lineno - 1]
+            col = m.start() - (src.rfind("\n", 0, m.start()) + 1)
+            stripped = line.strip()
+            if stripped.startswith("*") or stripped.startswith("//") or stripped.startswith("/*"):
+                continue          # KDoc / 行注释里的「fun plan」不是声明
+            mods = [w for w in MODIFIERS if re.search(r"\b" + w + r"\b", line[:col])]
+            prev = lines[lineno - 2].strip() if lineno >= 2 else ""
+            if prev and not (prev.startswith("*") or prev.startswith("//") or prev.startswith("/*")):
+                mods += [w for w in MODIFIERS if re.search(r"\b" + w + r"\b", prev)]
+            hits.append({"file": path.split("/")[-1], "line": lineno, "mods": sorted(set(mods)),
+                         "text": stripped[:70]})
+    return hits
+
+
+problems, evidence = [], []
+for name in MUST_INTERNAL:
+    hits = declarations(name)
+    if len(hits) != 1:
+        problems.append(f"{name} 的声明命中 {len(hits)} 个（期望恰好 1）：{hits}（删掉入口 / 加 overload 都必须被看见）")
+        continue
+    mods = hits[0]["mods"]
+    if mods != ["internal"]:
+        problems.append(f"{name} 的修饰符 = {mods}（期望恰好 [internal]）：{hits[0]['file']}:{hits[0]['line']} `{hits[0]['text']}`")
+    else:
+        evidence.append(f"{name}=internal×1")
+for name in MUST_PUBLIC:
+    hits = declarations(name)
+    if len(hits) != 1:
+        problems.append(f"{name} 的声明命中 {len(hits)} 个（期望恰好 1）：{hits}（MUST_PUBLIC 的 absent 检查是 P1a 遗留缺口）")
+        continue
+    mods = hits[0]["mods"]
+    if mods:
+        problems.append(f"{name} 带了修饰符 {mods}（入口必须不带任何修饰符）：{hits[0]['file']}:{hits[0]['line']} `{hits[0]['text']}`")
+    else:
+        evidence.append(f"{name}=无修饰符×1")
+print(json.dumps({"name": "internal_decl_check", "ok": not problems,
+                  "detail": (f"红：{'；'.join(problems)}" if problems else
+                             f"声明检查（本版口径：先定位声明，再查同行/前一行任意修饰符，名字必须恰好 1 个命中）：{' '.join(evidence)}；"
+                             "仍是**文本声明检查**，编译级证明在判据 4（:cli 真调用 + InternalProbe 必须编译失败）")},
+                 ensure_ascii=False))
+PY
+  guard_segment $? "internal_decl_check" "S2-P1b §10 internal 声明块"
+
+  # ---- 11) core_main_purity_io（brief §6 #11，修 backlog「S2-P1a 剩余债」第 3 条：补 Kotlin `print(`）
+  # 措辞按清单说：这一条只断言「按 §6 清单零命中」，不主张穷尽证明 main 零 I/O（同 S2-P1a 的收敛口径）。
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re, subprocess
+
+MAIN_DIR = "core/src/main/kotlin"
+BANNED_IMPORTS = ["java.io.", "java.nio."]
+BANNED_QUALIFIED = [r"java\.io\.", r"java\.nio\."]
+QUALIFIED_LABEL = "java.io./java.nio."
+# ③ 字面量 + ④ stdout/stderr（§6 清单的四类）；P1a 遗留：④ 里没有 Kotlin 的 print(
+BANNED_TOKENS = ["File(", "readText(", "writeText(", "ProcessBuilder", "Runtime.getRuntime",
+                 "System.out", "System.err", "println(", "print("]
+
+
+def paths_of(dir_):
+    found = set()
+    out = subprocess.run(["git", "ls-files", dir_], capture_output=True, text=True).stdout.split()
+    found |= {p for p in out if p.endswith(".kt")}
+    for dp, _d, fs in os.walk(dir_):
+        for f in fs:
+            if f.endswith(".kt"):
+                found.add(os.path.normpath(os.path.join(dp, f)))
+    return sorted(found)
+
+
+paths = paths_of(MAIN_DIR)
+scanned, all_imports, hits, unreadable = [], [], [], []
+for path in paths:
+    try:
+        src = open(path, encoding="utf-8").read()
+    except OSError as e:
+        unreadable.append(f"{path} 读不了：{e}")
+        continue
+    imports = re.findall(r"^\s*import\s+([^\s]+)", src, re.M)
+    short = os.path.basename(path)
+    scanned.append(f"{short} import={sorted(imports)}")
+    all_imports += imports
+    for tok in BANNED_TOKENS:
+        if tok in src:
+            hits.append(f"{short} 出现 {tok}")
+    for bad in BANNED_IMPORTS:
+        hits += [f"{short} import {imp}" for imp in imports if imp.startswith(bad)]
+    for lineno, line in enumerate(src.splitlines(), 1):
+        if line.strip().startswith("import"):
+            continue
+        for pat in BANNED_QUALIFIED:
+            m = re.search(pat, line)
+            if m:
+                hits.append(f"{short}:{lineno} 全限定用法 {m.group(0)}（无 import 也算）")
+problems = hits + unreadable
+detail = (f"按 §6 清单扫 :core 的 main：{len(scanned)} 个 .kt（{scanned}）四类全零命中——① banned import {BANNED_IMPORTS}；"
+          f"② 全限定 {QUALIFIED_LABEL}；③④ 字面量 {BANNED_TOKENS}（本版比 S2-P1a 那条多了 Kotlin 的 print(）。"
+          f"import 总清单 {sorted(set(all_imports))}。措辞按清单说：只断言「按 §6 清单零命中」，不主张穷尽证明 main 零 I/O"
+          if not problems else
+          f"红：{problems}（按 §6 清单扫的 main 源文件：{[os.path.basename(p) for p in paths]}）")
+print(json.dumps({"name": "core_main_purity_io", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "core_main_purity_io" "S2-P1b §11 main 零 I/O 块"
+
+  # ---- 12) gate_contract（brief §6 末行 + §7 H11）：12 条名字集合相等、无重名、detail 非空、零 skipped
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S2P1B = {
+    "s2p1a_gate", "gradle_skeleton", "pdfbox_module", "cli_visibility_compile",
+    "plan_json_parity", "cli_pdf_output", "pages_reverse_consumed", "rotate_normalize",
+    "cli_exit_codes", "internal_decl_check", "core_main_purity_io",
+}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S2P1B) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S2P1B))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S2P1B)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（brief §7 H11：旧分支合法、这里零调用）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S2P1B)} 条，实到 {len(names)} 条。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（§9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S2-P1b §12 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
 # 未知 sprint：不许"没实现就当过"
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

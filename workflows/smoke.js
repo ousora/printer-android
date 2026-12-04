@@ -23,7 +23,7 @@ const SCHEMA = {
   additionalProperties: false
 };
 
-emit("smoke: 派一个本地 scout 做最小真实调用（读 README 第一行）");
+emit("smoke: 派一个本地 scout 做最小真实调用（读 docs/workflow.md 第一行）");
 
 const r = await runs.run("smoke.probe", {
   label: "工作流运行时冒烟探针",
@@ -35,7 +35,7 @@ const r = await runs.run("smoke.probe", {
   outputSchema: SCHEMA,
   task: [
     "仓库：" + REPO,
-    "唯一任务：读 README.md，把它的**第一行原文**放进 first_line，ok=true，然后结束。",
+    "唯一任务：读 docs/workflow.md，把它的**第一行原文**放进 first_line，ok=true，然后结束。",
     "不要读别的文件、不要改任何文件、不要跑构建。报告文件写一行「smoke ok」即可。"
   ].join("\n")
 });

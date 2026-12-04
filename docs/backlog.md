@@ -71,7 +71,7 @@
 | **S1-P0** | A1 A2 A3 A4 | `layout-spec.md` + 12 黄金基准 + `verify.sh` 绿 | 0 | `git init`；装 JDK21+Gradle |
 | **S2-P0b** | 基准 v2（G13–G19） | 19 条基准 + 清单单一来源 | 0 | ✅ done（2026-12-06，hash v3 `8a0fdee9…`）|
 | **S2-P1a** | 接口契约收敛（review B3/B4/B5/C2/C7/N2） | `:core` 失败/校验/自定义纸/策略四件齐，S2-P0 gate 仍 22/22 | 0 | ✅ done（2026-12-06，`verify.sh S2-P1a` 12/12；注入 ①–⑪ 见 `tmp/S2-P1a.inj*/`）|
-| **S2-P1b** | A6 + loader 面 | `nupcli --up 4 --trim` 产物与 `nup.py` 页数/页尺寸/placement 一致 | 0 | S2-P1a done |
+| **S2-P1b** | A6 + loader 面 | `nupcli --up 4 --trim` 产物与 `nup.py` 页数/页尺寸/placement 一致 | 0 | ✅ done（2026-12-06，12/12；对拍 6 组 0 差异，档 1e-6）|
 | **S2-P1c** | A7 | 3 张样张（2 页版 / 4 页版横 / 发票裁白边）纸上正确 | ≤3 | S2-P1b done |
 | **S3-P2** | C1–C6 | 手机侧载 APK 完成一次 4 页版打印 | ≤5 | S2 done；装 Android SDK |
 | **S4-P3** | B1 B4 B5 B6 | 12 张发票 → 3 张 A4 贴票 | ≤5 | S3 done |
@@ -142,6 +142,14 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
   （`solveSheet` 返回的 `sheetIndex` 是内部约定的 0，1-based 由 `plan()` 统一加）。
 - 效力表加**第四类**：「锁字面量行为（合成输入）」——7 条新判据的效力正是这一类，
   现在只活在 `verify.sh` 注释里；不写进文档，下一段就会把 `gutter_literals` 读成"基准已覆盖"。（S2-P1a）
+
+**S2-P1b 剩余债（review.1 的 P2，全部不修，理由：0 blocker 且都属加固）**
+- 判据 6 有 10 行重复执行（`verify.sh:3227-3236` 与 `:3244-3253` 逐字相同，第一对被覆盖）→ 删前者。
+- `launcher_gate` 自身 fail-open：python 只有 `json.load` 有 try，`int()`/`getmtime()` 抛异常 → 空串 → 判据 5–9 照跑（当前不可达，属加固）。
+- mtime 取整留「同一秒」假绿窗口（`:2872/:2881` 的 `int()` + 严格 `<`）→ 改 float 比较。
+- 判据 6 绿 detail 说「两边都恰好 6 分量」，实际 `CM_RE` 固定 6 组、只有 plan 侧那条会咬 → 文案收口。
+- CBOX 组只覆盖 CropBox≠MediaBox，**没覆盖 MediaBox 原点非零**（`PdfBoxImposer.kt:44` 的注释断言无样本）→ 生成样本时把 MediaBox 平移到 `[10,10,605,852]`。
+- 加密 PDF（`InvalidPasswordException`→rc 2，无中文说明）、`--up 3/8/16` 被 `:cli` 拒（照规格办）、gs 无 `%%BoundingBox:` 时 rc 2 的归类：归 S3/P1c 再论。
 
 **S2-P1a 剩余债（P2/P3，本段不修，P1b 开工时处置）**
 - `internal_decl_check` 仍有声明匹配绕过口：`private inline fun plan(` / 修饰符独占一行都不产生 hit；`MUST_PUBLIC` 缺 absent 检查（删入口不红，只靠编译断裂间接红）。修法：先找 `\b(fun|val)\s+name\b` 再查该行/前一行任意修饰符，且要求恰好 1 个声明命中。

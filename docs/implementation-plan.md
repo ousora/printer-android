@@ -107,8 +107,9 @@
 PdfBox-Android 就是 PDFBox 2.0.x 的 Android 移植，API 同源，所以同一模块的 JVM 产物可直接被 Android 消费。
 收益不变：**拼版写入器在 P1 阶段就用桌面 PDFBox 在 Linux 上跑通、和 `nup.py` 逐字段比对**，
 到 Android 上只剩"资源加载初始化 + 真机性能"两类问题。
-约束（写进代码规范）：共享源码里**只允许**用 `PDDocument`/`PDPage`/`PDPageContentStream`/
-`LayerUtility.importPageAsForm`/`AffineTransform` 这些两端一致的类；
+约束（写进代码规范）：共享面里**只允许**用 `PDDocument`/`PDPage`/`PDPageContentStream`/
+`LayerUtility.importPageAsForm`/`AffineTransform` 这些两端一致的类（今天只有 `java.awt`/`javax.imageio` 零命中被判据 3 机械锁住，
+"只允许白名单类"本身是约定，不是判据）；
 Android 专有的（`PDFBoxResourceLoader.init`、JPEG 嵌入、临时目录）留在 `:app`。
 
 ### 2.1 核心接口（P0 冻结，P1 实现；**S2-P1a 起以代码为准**）
@@ -174,6 +175,15 @@ fun Paper.resolve(): Pair<Double, Double>
 
 /** FR-508：方向无关比较（min 边 ≤216mm 且 max 边 ≤355.6mm）；:cli/:app 送打前调用，引擎几何不消费。 */
 fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean
+
+// :pdfbox（S2-P1b）
+class SourceBundle : AutoCloseable            // 不外泄 PDFBox 类型
+fun PdfBoxLoader.load(files: List<Path>, pages: String?, reverse: Boolean, trim: Boolean, insetPt: Double): SourceBundle
+fun PdfBoxImposer.impose(src: SourceBundle, plan: Plan, out: OutputStream)
+fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {0,90,180,270} → IllegalArgumentException
+
+// :cli（S2-P1b）：main() 只调 plan() + impose()；退出码 0 / 1(LayoutFailure) / 2(用法错)；
+// --plan-json 是诊断输出（H2），:core 不加公开 API
 ```
 
 ### 2.2 必须守住的 7 条不变式（全部来自原型实测踩坑）
@@ -225,10 +235,22 @@ fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean
 | 交付物 | 验收 |
 |---|---|
 | **P1a** `:core` 契约收敛 | ✅ done：`verify.sh S2-P1a` 12/12（= `EXPECTED_S2P1A` 11 + `gate_contract`，契约段与基准红解耦），S2-P0 仍 22/22（= 21 + 1） |
-| **P1b** `:pdfbox` 模块 + `:cli` 对拍 | `impose(src, plan, out)` 在桌面 PDFBox 产合法 PDF；`nupcli --up 4 --trim --order across in.pdf out.pdf` 与 `nup.py` 同参数产物：页数/页尺寸/placement 一致（1e-6 档）。**0 纸** |
+| **P1b** `:pdfbox` 模块 + `:cli` 对拍 | ✅ done（2026-12-06）：`verify.sh S2-P1b` 12/12（= `EXPECTED_S2P1B` 11 + `gate_contract`）；对拍 **6 组**（C1–C4 + A1 + R90）+ C5 失败码格，**0 差异、最大 \|Δ\|=0**（1e-6 档，CTM 逐分量也比）；**0 纸** |
 | **P1c** 3 张样张 | ≤3 纸：2 页版 / 4 页版横 / 发票裁白边，纸上方向、页序、大小、无空白格（先渲图 @150dpi 再打） |
 | 基准（已 done） | 19 条，清单 `tests/golden/manifest.txt`；数值按 layout-spec §2.1 分档，不比像素 |
 | 打印前闸门沿用 | 空白页拒绝送打 |
+
+**P1b 交付的机械口径（别按字面重写）**：
+
+- 「每页内容流 ≥200 B」在 PDFBox 保矢量拼版下 = **页内容流 + 它引用的 Form XObject 流**（C2 的页流只有 106 B：`q/cm/Do/Q`）；
+  只算页流会把合法的 2 页版判红（`verify.sh` 的判据 6）。
+- 判据 6 的页数/MediaBox/流长度走 **pypdf**（与 `nup.py` 同源），`pdfinfo` 不是必需依赖。
+- **`LayerUtility.importPageAsForm` 会把 `/Rotate` 烘进 form 的 `/Matrix` 并对 BBox 做各向异性缩放**（`rot90.pdf` 实测
+  `/Matrix=[0,-1.41513,0.70665,0,0,842]`）⇒ 共享面必须 `removeItem(COSName.MATRIX)` + `bBox = 源页 MediaBox`（`PdfBoxImposer.kt:43-48`）。
+  这是 **I5 的第二个陷阱位**：删掉它，判据 5–9 全不变，只有渲图能看见「转两次」。**这条不删**。
+- 已知与原型分歧（不进对拍表）：`--margin 200` → `nup.py` rc=0 且产负 scale vs `:core` 抛 `no-layout`（H8）；
+  混合尺寸尾部单页 → `nup.py` 报「无法为 1 页找到可用版面(up=1)」vs `:cli` 报 `one-to-one-does-not-fit`（H6）。
+  对拍口径：**只比成功路径 + Kotlin 侧失败码**。
 
 **风险**：PdfBox 桌面版与 Android 版行为差异（字体子集、色彩空间）——用**保矢量、不重编码字体**的路径规避，若出问题只在 `:app` 侧降级（FR-216 光栅化）。
 

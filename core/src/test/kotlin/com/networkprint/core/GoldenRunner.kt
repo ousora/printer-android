@@ -660,9 +660,14 @@ object GoldenRunner {
                 "id" to id, "threw" to false, "exception" to null, "code" to null, "message" to null,
             )
         } catch (e: LayoutFailure) {
+            // `cause` 是契约的一部分（brief §6 判据 2：推导校验的 no-layout 不许被吞）：内层 LayoutFailure
+            // 的 code 必须能被 gate 读到，否则「保留了 cause」只是一句注释。
+            val cause = e.cause as? LayoutFailure
             linkedMapOf<String, Any?>(
                 "id" to id, "threw" to true, "exception" to "LayoutFailure", "code" to e.code,
                 "message" to e.message,
+                "causeClass" to if (e.cause == null) null else e.cause!!::class.simpleName,
+                "causeCode" to cause?.code,
             )
         } catch (e: IllegalArgumentException) {
             // brief §7 第 2 条：调用方 bug 走 IllegalArgumentException，没有 code，不许被降级成 warning
@@ -715,13 +720,18 @@ object GoldenRunner {
     private fun contractExpectations(): Map<String, Any?> {
         val oneA4 = synthPages(595.276, 841.890, 1)
 
-        // 判据 2 `api_failure_codes`：§7.2 闭集的四个可达性（输入尺寸全部合法，红只能来自 code）
+        // 判据 2 `api_failure_codes`：§7.2 闭集的五个可达性（输入尺寸全部合法，红只能来自 code）
         val apiFailureCodes = listOf(
             probe("unknown-paper") { LayoutEngine.plan(oneA4, LayoutSpec(paper = Paper.Named("a3"))) },
             probe("empty-pages") { LayoutEngine.plan(emptyList(), LayoutSpec()) },
             probe("margin-200mm") { LayoutEngine.plan(oneA4, LayoutSpec(marginMm = 200.0)) },
             probe("one-to-one-throw") {
                 LayoutEngine.plan(oneA4, LayoutSpec(up = 4, oneToOne = true), OneToOnePolicy.THROW)
+            },
+            // 第 5 格（review r2 第 3 条）：margin=200mm 时 1:1 的失败来自**推导校验**（格尺寸 ≤ 0），
+            // 不是「页塞不下」⇒ code 必须是 no-layout，不许被 THROW 分支洗成 one-to-one-does-not-fit。
+            probe("margin-200mm-one-to-one-throw") {
+                LayoutEngine.plan(oneA4, LayoutSpec(up = 4, oneToOne = true, marginMm = 200.0), OneToOnePolicy.THROW)
             },
         )
 

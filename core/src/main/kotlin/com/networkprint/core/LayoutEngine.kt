@@ -300,6 +300,7 @@ object LayoutEngine {
      * `warnings == null` 是原型的 CLI 路径（1:1 下单页也塞不下时抛错，§7.1）；
      * `warnings != null` 是 golden 路径（不抛，让该页独占一组，warning 由 [solveSheetForOneToOneGolden] 记，
      * 避免同一页报两次）。S2-P0 只走 golden 那条，但两条语义都照搬，不在这里改行为。
+     * THROW 那条的 **失败码**由 [oneToOneFailure] 决定（brief §6 判据 2：只锁 code 与 cause，分组行为不变）。
      */
     internal fun planGroups(
         pages: List<SourcePage>, up: Int, paper: Pair<Double, Double>, margin: Double, gutter: Double,
@@ -313,10 +314,12 @@ object LayoutEngine {
         var buf = listOf<SourcePage>()
         for (pg in pages) {
             val trial = buf + pg
+            var inner: LayoutFailure? = null
             val fits = try {
                 solveSheet(trial, up, paper, margin, gutter, order, allowRotate, true, orientation, allowUpscale)
                     .placements.size == trial.size
             } catch (e: LayoutFailure) {
+                inner = e
                 false
             }
             if (fits) {
@@ -324,12 +327,8 @@ object LayoutEngine {
             } else {
                 if (buf.isEmpty()) {
                     if (warnings == null) {
-                        throw LayoutFailure(
-                            "one-to-one-does-not-fit",
-                            String.format(
-                                Locale.ROOT, "1:1 模式下单页也放不下：%s %.0fx%.0fmm",
-                                pg.srcLabel, pg.effWidthPt / MM, pg.effHeightPt / MM,
-                            ),
+                        throw oneToOneFailure(
+                            pg, trial, up, paper, margin, gutter, order, allowRotate, orientation, allowUpscale, inner,
                         )
                     }
                     groups += listOf(pg)
@@ -342,6 +341,42 @@ object LayoutEngine {
         }
         if (buf.isNotEmpty()) groups += buf
         return groups
+    }
+
+    /**
+     * `THROW` 分支的失败码（brief §6 判据 2 第 5 格 / review r2 第 3 条）：`one-to-one-does-not-fit` 只许用于
+     * **「1:1 真塞不下」**——同一组页去掉 1:1 约束后**有**可用版面。去掉约束也没有版面（候选全灭、
+     * 推导校验 `cellW/cellH ≤ 0`、边距占满）就是结构性失败，必须保留内层 code（`no-layout`）并把内层异常
+     * 放进 `cause`：`:cli`（S2-P1b）按 code 分诊，吞码 = 读错。
+     *
+     * 判别方式 = 同参重解一次、只把 `oneToOne` 关掉（与 [solveSheetForOneToOneGolden] 的退回同一套路），
+     * 不给 [LayoutFailure] 加新字段、不扩 code 闭集（A-2 的闭集是契约）。
+     */
+    private fun oneToOneFailure(
+        page: SourcePage, group: List<SourcePage>, up: Int, paper: Pair<Double, Double>,
+        margin: Double, gutter: Double, order: PageOrder, allowRotate: Boolean,
+        orientation: PaperOrientation, allowUpscale: Boolean, inner: LayoutFailure?,
+    ): LayoutFailure {
+        val structural = try {
+            solveSheet(group, up, paper, margin, gutter, order, allowRotate, false, orientation, allowUpscale)
+            false
+        } catch (e: LayoutFailure) {
+            true
+        }
+        val code = if (structural) (inner?.code ?: "no-layout") else "one-to-one-does-not-fit"
+        val message = if (structural) {
+            String.format(
+                Locale.ROOT,
+                "1:1 模式下的结构性失败（不是「页塞不下」）：%s；内层 code = %s",
+                inner?.message ?: "无可用版面", inner?.code ?: "无",
+            )
+        } else {
+            String.format(
+                Locale.ROOT, "1:1 模式下单页也放不下：%s %.0fx%.0fmm",
+                page.srcLabel, page.effWidthPt / MM, page.effHeightPt / MM,
+            )
+        }
+        return LayoutFailure(code, message, cause = inner)
     }
 
     /**

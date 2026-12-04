@@ -2087,11 +2087,16 @@ def by_id(key):
     return {r.get("id"): r for r in v if isinstance(r, dict)}
 
 
-# ---- #2 api_failure_codes：§7.2 闭集的四个可达性（输入尺寸全合法 ⇒ 红只能来自 code/异常类）
+# ---- #2 api_failure_codes：§7.2 闭集的五个可达性（输入尺寸全合法 ⇒ 红只能来自 code/异常类/cause）
+# 第 5 格是 review r2 第 3 条：marginMm=200 + 1:1 + THROW 的失败来自**推导校验**（格尺寸 ≤ 0），
+# 不是「1:1 真塞不下」⇒ code 必须仍是 no-layout，且内层异常必须留在 cause 里。
 want_codes = [("unknown-paper", "LayoutFailure", "unknown-paper"),
               ("empty-pages", "LayoutFailure", "no-layout"),
               ("margin-200mm", "LayoutFailure", "no-layout"),
-              ("one-to-one-throw", "LayoutFailure", "one-to-one-does-not-fit")]
+              ("one-to-one-throw", "LayoutFailure", "one-to-one-does-not-fit"),
+              ("margin-200mm-one-to-one-throw", "LayoutFailure", "no-layout")]
+# THROW 的两格必须带 cause（内层 LayoutFailure 的 code 可见）：「保留了 cause」不能只是注释。
+THROW_CELLS = {"one-to-one-throw", "margin-200mm-one-to-one-throw"}
 rows = by_id("apiFailureCodes")
 bad = []
 got_desc = []
@@ -2110,9 +2115,15 @@ else:
             bad.append(f"{cid}：异常类 {r.get('exception')!r} ≠ {exc}")
         if r.get("code") != code:
             bad.append(f"{cid}：code {r.get('code')!r} ≠ {code}")
-        got_desc.append(f"{cid}→{r.get('code')}")
+        if cid in THROW_CELLS:
+            if r.get("causeClass") != "LayoutFailure":
+                bad.append(f"{cid}：cause 里没有内层 LayoutFailure（causeClass={r.get('causeClass')!r}）——吞码时连内层异常一起丢了")
+            if code == "no-layout" and r.get("causeCode") != "no-layout":
+                bad.append(f"{cid}：结构性 no-layout 的 cause.code 必须是 no-layout（实到 {r.get('causeCode')!r}）")
+        got_desc.append(f"{cid}→{r.get('code')}(cause={r.get('causeCode') or '无'})")
 out("api_failure_codes", not bad,
-    (f"四个 code 各自可达：{' '.join(got_desc)}（闭集只有 no-layout / unknown-paper / one-to-one-does-not-fit；{evidence}）"
+    (f"五个 code 各自可达：{' '.join(got_desc)}（闭集只有 no-layout / unknown-paper / one-to-one-does-not-fit；"
+     f"THROW 只许在「1:1 真塞不下」时用 one-to-one-does-not-fit，推导校验的 no-layout 不许被吞；{evidence}）"
      if not bad else "红：" + "；".join(bad)))
 
 # ---- #3 one_to_one_policy_split：同一份输入的两条策略必须分叉（WARN = §7.1/§9.5，THROW = §7.1 的 CLI 语义）
@@ -2376,7 +2387,7 @@ MUST_PUBLIC = ["plan", "layoutOptions", "paperSizes", "placeMatrix", "transforme
 
 def decls(name):
     # 只认声明行（`fun name(` / `val name =`），不认调用点
-    pat = re.compile(r"^\s*(?P<mod>internal|private|public)?\s*(fun|val)\s+" + re.escape(name) + r"\s*[<(=]", re.M)
+    pat = re.compile(r"^\s*(?P<mod>internal|private|protected|public)?\s*(fun|val)\s+" + re.escape(name) + r"\s*[<(=]", re.M)
     hits = []
     for path in FILES:
         for m in pat.finditer(open(path, encoding="utf-8").read()):
@@ -2394,20 +2405,23 @@ for name in MUST_INTERNAL:
 too_internal = []
 for name in MUST_PUBLIC:
     for f, mod in decls(name):
-        if mod == "internal":
-            too_internal.append(f"{f}:{name}")
+        # brief §6 #10（review r2 第 1 条）：入口要的是「不带任何修饰符」——
+        # 旧写法只挡 internal，`private fun plan(` / `protected fun plan(` 不红（判据可绕过）。
+        if mod:
+            too_internal.append(f"{f}:{name}(带 {mod})")
 ok = not (absent or missing_internal or too_internal)
 if ok:
     detail = (f"声明检查（**只是文本声明**：编译级证明在 S2-P1b，:cli 真调用时）：{len(MUST_INTERNAL)} 个名字全带 internal、"
-              f"{len(MUST_PUBLIC)} 个入口都不带（r6 只降不改名，brief §7 第 4 条）；今天 :cli 无源码，这一条不证明可见性")
+              f"{len(MUST_PUBLIC)} 个入口都不带任何修饰符（private/protected/internal/public 都算红；r6 只降不改名，brief §7 第 4 条）；"
+              "今天 :cli 无源码，这一条不证明可见性")
 else:
-    detail = (f"声明检查红：缺声明 {absent}；没带 internal {missing_internal}；入口被降级 internal {too_internal}"
+    detail = (f"声明检查红：缺声明 {absent}；没带 internal {missing_internal}；入口带了修饰符 {too_internal}"
               "（注意：这一条只是文本声明检查，编译级证明在 S2-P1b）")
 print(json.dumps({"name": "internal_decl_check", "ok": ok, "detail": detail}, ensure_ascii=False))
 PY
   guard_segment $? "internal_decl_check" "S2-P1a §10 internal 声明块"
 
-  # ---- 11) core_main_purity_io（brief §6 #11，fix r1 §B-1）：main 零 I/O。
+  # ---- 11) core_main_purity_io（brief §6 #11，fix r1 §B-1；fix r3 补 review r2 第 2 条的绕过口）：main 零 I/O。
   # 为什么不能拿 S2-P0 的 core_purity 顶：它的 import 白名单是 `^import (java\.|…)`，`java.io.File` 正好在名单里，
   # banned 列表里没有任何一个字面量能匹文件 I/O（fix r1 §B-1 实测）。brief §7 第 7 条：core_purity 不改，新锁在本分支。
   python3 - <<'PY' >> "$checks_file"
@@ -2415,7 +2429,13 @@ import json, os, re, subprocess
 
 MAIN_DIR = "core/src/main/kotlin"
 BANNED_IMPORTS = ["java.io.", "java.nio."]
-BANNED_TOKENS = ["File(", "readText(", "writeText(", "ProcessBuilder", "Runtime.getRuntime"]
+# ② 全限定用法（review r2 第 2 条）：`java.io.FileInputStream("p")` / `java.nio.file.Files.write(...)`
+# 不带任何 import，也能飞过旧的「只看 import」扫描。
+BANNED_QUALIFIED = [r"java\.io\.", r"java\.nio\."]
+QUALIFIED_LABEL = "java.io./java.nio."          # detail 里给人看的写法（上面两个是真正的正则）
+# ③ 字面量 + ④ stdout/stderr（brief §6 #11 的四类清单）
+BANNED_TOKENS = ["File(", "readText(", "writeText(", "ProcessBuilder", "Runtime.getRuntime",
+                 "System.out", "System.err", "println("]
 
 
 def tracked(dir_):
@@ -2450,11 +2470,20 @@ for path in paths:
             hits.append(f"{short} 出现 {tok}")
     for bad in BANNED_IMPORTS:
         hits += [f"{short} import {imp}" for imp in imports if imp.startswith(bad)]
+    # 全量扫每一行（import 行已在 ① 里进过，不报两次）
+    for lineno, line in enumerate(src.splitlines(), 1):
+        if line.strip().startswith("import"):
+            continue
+        for pat in BANNED_QUALIFIED:
+            m = re.search(pat, line)
+            if m:
+                hits.append(f"{short}:{lineno} 全限定用法 {m.group(0)}（无 import 也算）")
 problems = hits + unreadable
-detail = (f"main 零 I/O：扫 {len(scanned)} 个 .kt（{scanned}）；banned import {BANNED_IMPORTS} 与 banned 字面量 {BANNED_TOKENS} 都没出现；"
-          f"import 总清单 {sorted(set(all_imports))}（这一条是 S2-P1a 的锁，S2-P0 的 core_purity 一字未改）"
+detail = (f"按 §6 清单扫 main：{len(scanned)} 个 .kt（{scanned}）四类全零命中——① banned import {BANNED_IMPORTS}；"
+          f"② 全限定 {QUALIFIED_LABEL}；③④ 字面量 {BANNED_TOKENS}。import 总清单 {sorted(set(all_imports))}。"
+          f"措辞按清单说：这一条只断言「按 §6 清单零命中」，不主张穷尽证明 main 零 I/O（S2-P1a 的锁，S2-P0 的 core_purity 一字未改）"
           if not problems else
-          f"红：{problems}（扫的 main 源文件：{[os.path.basename(p) for p in paths]}；档：字面量存在性，不是数值）")
+          f"红：{problems}（按 §6 清单扫的 main 源文件：{[os.path.basename(p) for p in paths]}；档：字面量存在性，不是数值）")
 print(json.dumps({"name": "core_main_purity_io", "ok": not problems, "detail": detail}, ensure_ascii=False))
 PY
   guard_segment $? "core_main_purity_io" "S2-P1a §11 main 零 I/O 块"

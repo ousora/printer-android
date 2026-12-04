@@ -3077,7 +3077,7 @@ launcher_gate_detail = sys.argv[2]
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
 if launcher_gate_detail:
     print(json.dumps({"name": "cli_pdf_output", "ok": False,
-                      "detail": f"红：{launcher_gate_detail}（F1 闸门：判据 2 没确认本轮产物 ⇒ 五组产物检查不执行）"},
+                      "detail": f"红：{launcher_gate_detail}（F1 闸门：判据 2 没确认本轮产物 ⇒ 六组产物检查不执行）"},
                      ensure_ascii=False))
     raise SystemExit
 GROUPS = [
@@ -3088,13 +3088,45 @@ GROUPS = [
     ("R90", ["--pages", "1-4", "--up", "4", "tmp/rot90.pdf"], ["tmp/rot90.pdf"]),
 ]
 try:
-    from pypdf import PdfReader
-    from pypdf.generic import ArrayObject
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, FloatObject, NameObject
 except Exception as e:
     print(json.dumps({"name": "cli_pdf_output", "ok": False,
-                      "detail": f"读不了 pypdf（{e}）：页数/MediaBox/内容流长度都无法判定；本分支不许记 skipped（brief §7 H11）"},
+                      "detail": f"读不了 pypdf（{e}）：页数/MediaBox/内容流长度/Form 的 /Matrix 与 /BBox 都无法判定；本分支不许记 skipped（brief §7 H11）"},
                      ensure_ascii=False))
     raise SystemExit
+
+
+def make_cropbox_sample(out_path, base="tmp/a4doc.pdf"):
+    """现写一个 `CropBox ≠ MediaBox` 的样本（tmp/、不入库）：PDFBox 的 `importPageAsForm` 默认把 form 的
+    /BBox 设成 **CropBox**（实测：CropBox=[40,40,555,802] 的源页会得到 /BBox=[40,40,555,802]），而
+    `normalizeForm` 显式设成源页 MediaBox。四个现有样本都没有 /CropBox ⇒ 两条代码路径产出同一个 PDF、
+    判据分不开（注入格 j invisible）。这一个样本把「显式设 /BBox」钉住，顺带补上 review.0 记的
+    「CropBox ≠ MediaBox 这一格既无样本也无判据」缺口。→ 返回 None（成功）或错误原文。"""
+    try:
+        writer = PdfWriter()
+        writer.append(PdfReader(base))
+        for pg in writer.pages:
+            pg[NameObject("/CropBox")] = ArrayObject([FloatObject(40), FloatObject(40),
+                                                     FloatObject(555), FloatObject(802)])
+        with open(out_path, "wb") as fh:
+            writer.write(fh)
+        page = PdfReader(out_path).pages[0]
+        media, crop = [float(x) for x in page.mediabox], [float(x) for x in page.cropbox]
+        if media == crop:
+            return f"{out_path} 的 CropBox 与 MediaBox 相同（{media}）：『显式设 /BBox』与『不设』分不开"
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+cropbox_src = f"{par_dir}/src_cropbox.pdf"
+cropbox_err = make_cropbox_sample(cropbox_src)
+if cropbox_err is None:
+    GROUPS.append(("CBOX", ["--pages", "1-2", "--up", "2", cropbox_src], [cropbox_src]))
+    cropbox_problem = None
+else:
+    cropbox_problem = f"CBOX：CropBox ≠ MediaBox 的样本现生成失败（{cropbox_err}）⇒ 「源页有 /CropBox 时 form /BBox 仍必须是 MediaBox」这一格没人守（记红，不记 skipped）"
 
 
 def stream_bytes(page):
@@ -3181,7 +3213,7 @@ def cm_tuples(raw):
     return out
 
 
-problems, evidence = [], []
+problems, evidence = ([cropbox_problem] if cropbox_problem else []), []
 trim_note_groups = set()
 for label, args, src_paths in GROUPS:
     pdf = f"{par_dir}/{label}.pdf"
@@ -3267,10 +3299,12 @@ for label, args, src_paths in GROUPS:
                 continue
             doc_i, page_i, src_w, src_h, src_ox, src_oy = src_refs[j]
             try:
-                mb = nums(src_docs[doc_i].pages[page_i].mediabox)
+                src_page = src_docs[doc_i].pages[page_i]
+                mb = nums(src_page.mediabox)
             except Exception as e:
                 problems.append(f"{label} 第 {i + 1} 页的 Form {name} 定位不到来源页 {src_paths[doc_i]} p{page_i + 1}（{e}）")
                 continue
+            crop = nums(src_page.get("/CropBox")) if "/CropBox" in src_page else None
             bb = nums(form.get("/BBox"))
             if bb is None or len(bb) != 4:
                 problems.append(f"{label} 第 {i + 1} 页的 Form {name} 没有合法 /BBox（值={form.get('/BBox')}）：normalizeForm 必须把 BBox 设成源页 MediaBox（不设就是 PDFBox 自己算的那一份）")
@@ -3287,7 +3321,8 @@ for label, args, src_paths in GROUPS:
             else:
                 if "--trim" in args:
                     trim_note_groups.add(label)
-                evidence.append(f"{label} p{i + 1} {name}: 无 /Matrix｜/BBox={bb} = 源 MediaBox（{bw}×{bh} ≥ src {src_w}×{src_h} @({src_ox},{src_oy})）｜流 {len(form.get_data())} B")
+                crop_txt = f"｜源 /CropBox={crop}（≠ MediaBox，PDFBox 默认会用它）" if crop is not None and crop != mb else ""
+                evidence.append(f"{label} p{i + 1} {name}: 无 /Matrix｜/BBox={bb} = 源 MediaBox{crop_txt}（{bw}×{bh} ≥ src {src_w}×{src_h} @({src_ox},{src_oy})）｜流 {len(form.get_data())} B")
         evidence.append(f"{label} p{i + 1}: MediaBox {w}x{h} 页流 {pb} B + form 流 {fb} B cm×{len(cms)} form×{len(all_forms)}")
 print(json.dumps({"name": "cli_pdf_output", "ok": not problems,
                   "detail": ("红：" + "；".join(problems)) if problems else

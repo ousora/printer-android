@@ -31,17 +31,13 @@ import java.util.concurrent.TimeUnit
  *    A1 因此锁定）；不直连 IPP、不做自定义 media；
  *  · brief §3：不引第三方打印库。
  *
- * [dumpTo] 是给判据 3 的那一份副本：框架调 `onWrite` 时，除了写它给的 fd，再把**同一份字节**tee 到
- * 这个文件（`WriteResultCallback` 的构造函数在 SDK 里是 package-private ⇒ app 不能自己 fake 一个
- * callback 来调 `onWrite`，判据 3 因此必须由一个真 print job 驱动这条腿 —— 顺带这也更硬）。
+ * [dumpTo] 不再用于判据 3（判据 3 直调 `onWrite`，见下面 [AppPrint] 的类注释），但真打腿上留了一个可选的
+ * tee 目标：把框架实际拿走的同一份字节再落一份到盘上，供事后核（默认 null = 不 tee）。
  */
 internal class ByteCopyPrintAdapter(
     private val source: File,
     private val dumpTo: File? = null,
 ) : PrintDocumentAdapter() {
-
-    /** `onWrite` 落定（成功或失败）的闩：判据 3 等的是这个，不是「对话框出现了」。 */
-    val writeSettled = CountDownLatch(1)
 
     /** onWrite 的失败原文 / 它报的页范围（进 logcat 与报告）。 */
     var writeError: String? = null
@@ -92,12 +88,11 @@ internal class ByteCopyPrintAdapter(
         pages: Array<PageRange>,
         destination: ParcelFileDescriptor,
         cancellationSignal: CancellationSignal,
-        callback: WriteResultCallback,
+        callback: WriteResultCallback?,
     ) {
         if (!source.isFile) {
             writeError = "要打印的那份文件不在盘上了：${source.path}"
-            callback.onWriteFailed(writeError)
-            writeSettled.countDown()
+            callback?.onWriteFailed(writeError)
             return
         }
         val ranges = if (pages.isEmpty()) arrayOf(PageRange.ALL_PAGES) else pages
@@ -109,23 +104,25 @@ internal class ByteCopyPrintAdapter(
                 FileOutputStream(tee).use { out -> source.inputStream().use { it.copyTo(out) } }
             }
             writtenRanges = ranges.joinToString(",") { "${it.start}-${it.end}" }
-            callback.onWriteFinished(ranges)
+            callback?.onWriteFinished(ranges)
         } catch (e: Exception) {
             writeError = "把 PDF 写给打印服务时失败：${e::class.java.simpleName}：${e.message}"
-            callback.onWriteFailed(writeError)
-        } finally {
-            writeSettled.countDown()
+            callback?.onWriteFailed(writeError)
         }
     }
 }
 
 /**
- * E-2 的打印腿（派发半边）：`PrintManager.print(jobName, adapter, attrs)`。
+ * E-2 的打印腿（派发半边）。
  *
- * 两条腿共用同一个 [ByteCopyPrintAdapter]：
- *  · [dumpViaPrintJob] = 判据 3 的 `--ez printdump true`（真 job 的 `onWrite` 落一份副本，然后 `PrintJob.cancel()`
- *    ⇒ 这条腿出字节不出纸）；
- *  · [dispatchPrint] = 真打（弹系统打印界面，**由用户点打印**，brief §7 H3：worker 只负责「到这一步了」）。
+ * 两条腿共用同一个 [ByteCopyPrintAdapter]，但只有真打那条经 `PrintManager`：
+ *  · [dumpOnWrite] = 判据 3 的 `--ez printdump true`：直接调 `onWrite`（自己开目标 fd、callback 传 `null`）
+ *    ⇒ **不造 print job、不弹系统打印界面、不会误出纸**（宿主 2026-12-04 裁定：判据 3 不许再走 `PrintManager.print`，
+ *    因为 `PrintJob.cancel()` 是异步的而界面是真人能点的 ⇒ 今晚已经误出过一张）；
+ *  · [dispatchPrint] = 真打（弹系统打印界面，**由用户点打印**，brief §7 H3）。
+ *
+ * `WriteResultCallback` 的构造函数在 SDK 里是 package-private（javap android-37.1 实证）⇒ 不能自己子类化一个桩；
+ * 所以 `onWrite` 的 callback 参数在 Kotlin 里声明为可空，自检腿传 `null`（框架腿永远传真 callback）。
  */
 object AppPrint {
 
@@ -138,29 +135,25 @@ object AppPrint {
      */
     fun jobName(source: File): String = "S3P2b-${source.nameWithoutExtension}-${stampFormat.format(Date())}"
 
-    fun dumpJobName(): String = "S3P2b-onwrite-${stampFormat.format(Date())}"
-
     /**
-     * 判据 3：让**框架**调一遍 [ByteCopyPrintAdapter.onWrite]（靠一个真 print job），把它写的同一份字节
-     * tee 到 [target]，然后取消这个 job（不出纸）。返回（tee 副本字节数，框架报的页范围）。
+     * 判据 3：直接调 [ByteCopyPrintAdapter.onWrite]，目标 = 自己开的 [target]，callback = `null`（见类注释）。
+     * 返回（写出的字节数，onWrite 报的页范围）。**不走 PrintManager ⇒ 不弹界面、不出纸。**
      *
-     * @throws IOException 送打失败 / 框架 30 s 没调 onWrite / `onWriteFailed` 被调用 / 副本没落地
+     * @throws IOException 源文件不在 / `onWrite` 自己报了失败 / 目标没落地
      */
-    fun dumpViaPrintJob(context: Context, source: File, target: File): Pair<Long, String> {
+    fun dumpOnWrite(source: File, target: File): Pair<Long, String> {
         if (!source.isFile) throw IOException("要打印的那份文件不在盘上了：${source.path}")
         target.parentFile?.mkdirs()
         if (target.exists() && !target.delete()) throw IOException("删不掉旧的 ${target.path}")
-        val adapter = ByteCopyPrintAdapter(source, target)
-        val jobName = dumpJobName()
-        val dispatch = dispatchOnMain(context, adapter, jobName)
-        dispatch.problem?.let { throw IOException("送进系统打印服务这步失败：$it") }
-        val job = dispatch.job ?: throw IOException("系统打印服务没回 job 对象：job=$jobName")
-        val settled = adapter.writeSettled.await(30, TimeUnit.SECONDS)
-        runCatching { job.cancel() } // 测 onWrite 的 job 不许去打纸
-        if (!settled) throw IOException("框架 30 s 没有把 onWrite 跑完：job=$jobName（${adapter.writeError ?: "无回执"}）")
+        val adapter = ByteCopyPrintAdapter(source)
+        val fd = ParcelFileDescriptor.open(
+            target,
+            ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE,
+        )
+        adapter.onWrite(arrayOf(PageRange.ALL_PAGES), fd, CancellationSignal(), null)
         adapter.writeError?.let { throw IOException("onWrite 失败：$it") }
-        if (!target.isFile) throw IOException("onWrite 没有把副本写到 ${target.path}")
-        return target.length() to "job=$jobName ranges=${adapter.writtenRanges}"
+        if (!target.isFile) throw IOException("onWrite 没有把字节写到 ${target.path}")
+        return target.length() to "ranges=${adapter.writtenRanges}（直调 onWrite，无 print job）"
     }
 
     /**

@@ -14,6 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -151,8 +153,11 @@ private fun NetworkPrintScreen(state: UiState) {
             ?: "已送进系统打印服务（job=$job）：请在弹出的打印界面里点「打印」"
     }
 
+    // 整页可纵向滚动：参数面板（9 个纸名 + 档位）+ 预览图 + 打印按钮加起来超过GT80 屏高；
+    // 不滚的话「打印」按钮在屏幕外（实测 uiautomator dump 里只有 27 段文本、没有「打印（系统打印服务）」那一行）
+    // ⇒ brief §1「手点三次：选 PDF → 选 4 页版 → 打印」起不来。
     Column(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("NetworkPrint —— N-up 拼版（S3-P2b：预览 + 系统打印）", style = MaterialTheme.typography.titleMedium)

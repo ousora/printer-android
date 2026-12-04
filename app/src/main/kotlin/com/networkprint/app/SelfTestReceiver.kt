@@ -20,8 +20,8 @@ import kotlin.concurrent.thread
  *
  * S3-P2b 加的四条 extra（判据 2/3/4 的入口，仍走 [EngineRun] 那条管线，不另开一条）：
  *  · `--ez preview true` → 渲本轮 `out.pdf` 的第 1 页到 `S3a/preview.png`（判据 2）；
- *  · `--ez printdump true` → 一个真 print job 驱动 `ByteCopyPrintAdapter.onWrite` 落 `S3a/print.pdf`，然后
- *    `PrintJob.cancel()`（判据 3；这条腿出字节不出纸）；
+ *  · `--ez printdump true` → 直调 `ByteCopyPrintAdapter.onWrite` 落 `S3a/print.pdf`（判据 3；不造 print job、
+ *    不弹系统打印界面、不出纸）；
  *  · `--ez print true` [+ `--es jobname <名>`] → 真送打（判据 4；界面上的「打印」仍由**用户**点，H3）；
  *  · `--es directpdf <设备上的路径>` → 跳过引擎，直接对这份**已经拼好**的 PDF 做上面三条腿。
  *    这条是宿主裁定 D3-A：裁白边产物由 Linux 侧 `nupcli --trim` 产出后 `adb push` 上来，
@@ -93,7 +93,7 @@ class SelfTestReceiver : BroadcastReceiver() {
         }
         if (flag(intent, EXTRA_PRINTDUMP)) {
             val dump = File(outDir, "print.pdf")
-            val (bytes, note) = AppPrint.dumpViaPrintJob(context, pdf, dump)
+            val (bytes, note) = AppPrint.dumpOnWrite(pdf, dump)
             Log.i(TAG, "selftest printdump ${dump.path} ${bytes}B $note src=${pdf.path}")
         }
         if (flag(intent, EXTRA_PRINT)) {

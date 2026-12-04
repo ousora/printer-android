@@ -4975,9 +4975,10 @@ fi
 # 计数口径（照 S2-P1c / S3-P2a 的先例；decisions 里「差 1」的坑踩过两次）：EXPECTED_S3P2B 列 **5 名**
 # （不含 gate_contract 自己），发射总数 **6**；等式写进判据 6 的 detail。
 # **本分支零调用 add_skipped**（brief §6 抬头：设备不可用 = 红）。
-# 本分支自己不打纸：判据 2 = 自检广播的预览腿（`--ez preview true`）；判据 3 = 真 print job 驱动
-# `PrintDocumentAdapter.onWrite` 落盘后 `PrintJob.cancel()`（出字节不出纸；`WriteResultCallback` 的构造函数在
-# SDK 里是 package-private ⇒ app 不能自己 fake 一个 callback，只能让框架调它，见 tmp/reports/S3-P2b.impl.md §5）。
+# 本分支自己不打纸：判据 2 = 自检广播的预览腿（`--ez preview true`）；判据 3 = 自检里**直调**
+# `PrintDocumentAdapter.onWrite`（自己开目标 fd、callback 传 `null`；`WriteResultCallback` 的构造函数在 SDK 里是
+# package-private ⇒ 不能子类化桩）**不造 print job、不弹系统打印界面、不出纸**——宿主 2026-12-04 裁定：旧写法
+# （真 job + `cancel()`）会烧纸，详见 tmp/reports/S3-P2b.impl.md §2 更正。
 # 真打在 gate 之外由 worker 做（brief §0 的 ≤5 张、每张先渲图核对、点按由用户 = H3），两份记录是判据 4/5 的唯一输入：
 #   tmp/S3-P2b/samples.tsv    样张清单单一来源：label<TAB>pdf<TAB>plan-json<TAB>plan_sha<TAB>张数<TAB>说明
 #   tmp/S3-P2b/print-jobs.tsv 真打记录：        label<TAB>job<TAB>plan_sha<TAB>张数<TAB>说明
@@ -5349,12 +5350,11 @@ PY
     fi
   fi
 
-  # ---- 3) print_adapter_writes（brief §6 #3）：`--ez printdump true` 跑真 PrintDocumentAdapter.onWrite → S3a/print.pdf
-  #      为什么这条腿要真 job：PrintDocumentAdapter.WriteResultCallback 的构造函数在 SDK 里是 package-private
-  #      （javap android-37.1/android.jar 实证）⇒ app 不能自己 fake 一个 callback 去调 onWrite；只能让框架调它，
-  #      调完立刻 PrintJob.cancel() ⇒ 这条腿出字节不出纸（不消耗 brief §0 的额度）。
-  #      实测另有一条：application context 调 PrintManager.print 抛 IllegalStateException("Can print only from an activity")
-  #      ⇒ 广播腿借 app 自己记的 Activity（AppActivities.kt），所以这里先 am start 把界面拉起来。
+  # ---- 3) print_adapter_writes（brief §6 #3）：`--ez printdump true` 直调 PrintDocumentAdapter.onWrite → S3a/print.pdf
+  #      宿主 2026-12-04 裁定：这条腿**不许走 PrintManager.print**——PrintJob.cancel() 是异步的、界面是真人能点的，
+  #      今晚已经因此误出过一张纸。自检里自己开目标 fd、自己传 callback（SDK 里 WriteResultCallback 的构造函数是
+  #      package-private ⇒ 不能子类化桩，只能把 onWrite 的 callback 参数声明为可空并传 null）。
+  #      这条腿要证明的是「我们交给框架的字节是什么」；框架在场由判据 4（真 job + dumpsys print）与纸面负责。
   if [ "$adb_ok" != "yes" ] || [ "$apk_bound" != "yes" ]; then
     add_check "print_adapter_writes" "false" "闸门没过 ⇒ 不跑 printdump 腿，直接记红（$bind_note）。本分支不许 skipped（brief §6 抬头）。"
   else
@@ -5366,9 +5366,6 @@ PY
     if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" "$dev_out/print.pdf" > "$dir/rm-printdump-verify.txt" 2>&1; then
       p3="$p3 rm -f 的 rc=0 但设备上那三份还在（ls 原文 [$(tr '\n' ' ' < "$dir/rm-printdump-verify.txt")]）⇒ 不是本轮独占；";
     fi
-    start_line=$(timeout 60 adb -s "$device" shell am start -n "$pkg/.MainActivity" 2>&1 | tr '\n' ' ' | tr -s ' ')
-    if ! printf '%s' "$start_line" | grep -q "Starting:"; then p3="$p3 am start 没回 Starting:（原文 [$start_line]）⇒ 打印腿没有可用的 Activity（实测只能从 Activity 打印）；"; fi
-    sleep 2
     timeout 60 adb -s "$device" shell logcat -c > "$dir/logcat-clear-printdump.txt" 2>&1
     clear3_rc=$?
     if [ $clear3_rc -ne 0 ]; then p3="$p3 adb logcat -c 失败（exit $clear3_rc）⇒ 设备自报绑不到本轮；"; fi
@@ -5397,7 +5394,7 @@ PY
     if [ -z "$selftest3_line" ]; then p3="$p3 本轮 logcat 里没有 selftest rc=0 那一行（原文尾 [$(tail -c 200 "$dir/logcat.printdump.txt" | tr '\n' ' ')]）；"; fi
     if [ -z "$dump_line" ]; then p3="$p3 本轮 logcat 里没有 selftest printdump 那一行 ⇒ print.pdf 没绑上这次广播；"; fi
     if [ -n "$p3" ]; then
-      add_check "print_adapter_writes" "false" "红（设备腿没成立，不进字节/结构核对）：$p3 广播原文 [$(tr '\n' ' ' < "$dir/broadcast.printdump.txt" | tail -c 160)]；本轮设备日志 [${dump_line:-无}]；am start 原文 [$start_line]；闸门：$bind_note"
+      add_check "print_adapter_writes" "false" "红（设备腿没成立，不进字节/结构核对）：$p3 广播原文 [$(tr '\n' ' ' < "$dir/broadcast.printdump.txt" | tail -c 160)]；本轮设备日志 [${dump_line:-无}]；闸门：$bind_note"
     else
       python3 - "$dir/printdump-round/print.pdf" "$dir/printdump-round/out.pdf" "$dir/printdump-round/plan.json" "$round_tsv" "$input_pdf" "$selftest3_line" "$dump_line" "$bind_note" <<'PY' >> "$checks_file"
 import hashlib, json, os, re, sys
@@ -5534,21 +5531,18 @@ print(json.dumps({"name": "print_adapter_writes", "ok": not problems, "detail": 
 PY
       guard_segment $? "print_adapter_writes" "S3-P2b §3 onWrite 字节与结构块"
     fi
-    # 收尾 hygiene（不是判据）：printdump 腿弹出来的系统打印界面会留在前台，而 Honor 会把后台进程冻住
-    # ——上一轮（2026-12-04 20:09）就是因为它把子 gate S3-P2a 的自检广播顶出了 60 s 轮询窗口（判据 5/6 假红）。
-    # 停它不删 job：实测 force-stop 后 dumpsys print 里 label=S3P2b-onwrite-… / state=1 仍在（判据 4 读得到）。
-    timeout 60 adb -s "$device" shell am force-stop com.hihonor.printassistant > "$dir/force-stop-printui.txt" 2>&1
   fi
 
   # ---- 4) print_job_dispatched（brief §6 #4）：现读 `adb shell dumpsys print`，每条真打记录里的 job 名必须真在里面
   #      真打本身在 gate 之外（要用户点按，brief §7 H3），本判据只核「job 真存在 + 状态原文」，不拿「用户说打了」当证据。
   timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
   dumpsys_rc=$?
-  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" <<'PY' >> "$checks_file"
-import json, os, sys
+  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
 
-log_path, list_path, dump_path, dump_rc_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+log_path, list_path, dump_path, dump_rc_raw, adb_ok, device = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
 MIN_DETAIL_LINES = 3      # 每个 job 至少递出 label / print_job_id / state 三行原文
+PRINT_UI = "com.hihonor.printassistant"
 
 
 def read_tsv(path, min_cols):
@@ -5576,6 +5570,32 @@ if dump_rc != 0 or not dump_lines:
     problems.append(f"adb shell dumpsys print 没拿到输出（exit {dump_rc}，{len(dump_lines)} 行）：本分支不许 skipped ⇒ 记红")
 if not records:
     problems.append(f"读不到 {log_path}（或它是空的）：判据 4 要的是「用户点按后 dumpsys print 里真出现的 job」，没有真打记录就没有对账对象")
+
+# 哪个服务在提供打印机（宿主 2026-12-04 裁定：detail 里必须写实际服务名，不然以后分不清是谁在打）
+svc = sorted({l.strip() for l in dump_lines if l.strip().startswith("package_name=")})
+
+
+def service_list_block(header):
+    """拓出 dumpsys 里 `actives_services=[…]` / `disabled_services=[…]` 里的 package_name。"""
+    out, inside = [], False
+    for l in dump_lines:
+        s = l.strip()
+        if s == header:
+            inside = True
+            continue
+        if inside:
+            if s.startswith("]"):
+                inside = False
+            elif s.startswith("package_name="):
+                out.append(s.split("=", 1)[1])
+    return out
+
+
+active_block = service_list_block("actives_services=[")
+disabled_block = service_list_block("disabled_services=[")
+printer_lines = [l.strip() for l in dump_lines if l.strip().startswith(("name=", "description="))]
+
+our_queued = []
 for rec in records:
     label, job = rec[0], rec[1]
     plan_sha = rec[2] if len(rec) > 2 else ""
@@ -5587,28 +5607,47 @@ for rec in records:
         problems.append(f"{label}：dumpsys print 里没有 label={job} 这个 job（不许拿「用户说打了」当证据，brief §6 #4）")
         continue
     block = []
-    for key in ("label", "print_job_id", "state"):
-        got = [l.strip() for l in dump_lines[hits[0]:hits[0] + 14] if l.strip().startswith(key + "=")]
+    for key in ("label", "print_job_id", "state", "creation_time"):
+        got = [l.strip() for l in dump_lines[hits[0]:hits[0] + 40] if l.strip().startswith(key + "=")]
         if got:
             block.append(got[0])
-        else:
+        elif key in ("label", "print_job_id", "state"):
             problems.append(f"{label}：job 块里没有 {key}= 那一行（dumpsys 原文不够长：{len(dump_lines)} 行）")
+    svc_lines = [l.strip() for l in dump_lines[hits[0]:hits[0] + 40] if l.strip().startswith("package_name=")]
+    id_lines = [l.strip() for l in dump_lines[hits[0]:hits[0] + 40] if l.strip().startswith("local_id=")]
     if len(block) < MIN_DETAIL_LINES:
         problems.append(f"{label}：job 状态原文只读到 {len(block)} 行（<{MIN_DETAIL_LINES}）")
     else:
-        evidence.append(f"{label} → " + " ｜ ".join(block))
+        evidence.append(f"{label} → " + " ｜ ".join(block) + f"｜服务/打印机：{' '.join(svc_lines + id_lines) or '（job 块里没写）'}")
+    if any("state=1" in b for b in block):
+        our_queued.append(label)
     sample = samples.get(label)
     if sample is None:
         problems.append(f"{label}：{list_path} 里没有这条样张 ⇒ 真打记录对不上样张清单（判据 5 的三方对账也起不来）")
     elif plan_sha and sample[3] and plan_sha != sample[3]:
         problems.append(f"{label}：真打记录的 plan-json sha256 {plan_sha[:12]}… ≠ 样张清单里的 {sample[3][:12]}… ⇒ 送打的那份不是清单里那份版面")
 
+# 收尾兜底（宿主 2026-12-04 裁定：只能在「本轮没有 ours job 还在 created/queued」时停残留界面）
+ui_note = ""
+if adb_ok == "yes":
+    if our_queued:
+        ui_note = f"残留打印界面没停：本轮还有 {len(our_queued)} 条 job 处于 queued（state=1）：{our_queued} ⇒ 不许 force-stop（会把用户正要点的界面干掉）"
+    else:
+        try:
+            subprocess.run(["adb", "-s", device, "shell", "am", "force-stop", PRINT_UI], capture_output=True, timeout=60)
+            ui_note = f"残留打印界面已 force-stop（{PRINT_UI}）：本轮 dumpsys 里没有 ours job 处于 queued；停它不删 job（实测 dumpsys 里的 job 块仍在）"
+        except Exception as e:
+            ui_note = f"残留打印界面没停（{e}）"
+else:
+    ui_note = "设备不在线 ⇒ 没执行任何 force-stop"
+
 detail = (
     f"真打记录 {len(records)} 条，全部在 `adb shell dumpsys print` 里找到了 job 块（原文已拓出）：" + "；".join(evidence) +
-    f"。dumpsys 共 {len(dump_lines)} 行（落盘 {dump_path}）。口径：这条守的是「job 真存在于系统打印服务里 + 名字对得上本轮记录」，"
-    "不证明纸本身（状态 state=1/2/… 是 spooler 的状态机，不是出纸）"
+    f"。提供打印机的服务：actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；打印机行 [{' '.join(printer_lines) or '无'}]。"
+    f"dumpsys 共 {len(dump_lines)} 行（落盘 {dump_path}）。{ui_note}。"
+    "口径：这条守的是「job 真存在于系统打印服务里 + 名字对得上本轮记录」，不证明纸本身（state 是 spooler 的状态机）"
     if not problems else
-    "红：" + " ｜ ".join(problems[:10]) + f"（真打记录 {len(records)} 条；dumpsys {len(dump_lines)} 行）"
+    "红：" + " ｜ ".join(problems[:10]) + f"（真打记录 {len(records)} 条；dumpsys {len(dump_lines)} 行；{ui_note}）"
 )
 print(json.dumps({"name": "print_job_dispatched", "ok": not problems, "detail": detail}, ensure_ascii=False))
 PY

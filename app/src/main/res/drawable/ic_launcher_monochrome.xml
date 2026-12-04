@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 33+ 主题图标（themed icon）图层：与前景同几何，但四块**同一墨色**（brief §1：
+     单色图层天然成立）。系统会按用户主题重新着色，fillColor 用黑色即可。
+     与 tools/icon/ic_launcher_monochrome.svg 同一组数字。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#000000"
+        android:pathData="M36,31 H46 A5,5 0 0 1 51,36 V46 A5,5 0 0 1 46,51 H36 A5,5 0 0 1 31,46 V36 A5,5 0 0 1 36,31 Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M62,31 H72 A5,5 0 0 1 77,36 V46 A5,5 0 0 1 72,51 H62 A5,5 0 0 1 57,46 V36 A5,5 0 0 1 62,31 Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M36,57 H46 A5,5 0 0 1 51,62 V72 A5,5 0 0 1 46,77 H36 A5,5 0 0 1 31,72 V62 A5,5 0 0 1 36,57 Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M62,57 H72 A5,5 0 0 1 77,62 V72 A5,5 0 0 1 72,77 H62 A5,5 0 0 1 57,72 V62 A5,5 0 0 1 62,57 Z" />
+</vector>

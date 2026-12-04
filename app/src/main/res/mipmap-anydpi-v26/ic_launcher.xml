@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标（API 26+）：纸面 = 背景色图层，图形 = 矢量前景（4 块 2×2，左下强调色，
+     全部落在 72dp 安全区内）；monochrome = API 33+ 主题图标图层（四块同墨色）。
+     旧版回退 PNG 在 mipmap-{mdpi..xxxhdpi}/（AGP 不会替 anydpi-v26 生成，brief §2）。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+</adaptive-icon>

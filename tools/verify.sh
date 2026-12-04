@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -8140,8 +8140,251 @@ PY
   exit $?
 fi
 
+# ================================================================ S6-P5a 分支（docs/briefs/S6-P5a.md §4 + 主会话裁定）
+# 3 名 + gate_contract = 4 发射、零 skipped（brief §4 抬头：设备/纸都不在判据里 ⇒ 没有任何可 skip 的腿）。
+#   1 ui_icon_set          纯静态：文件清单 + PNG IHDR 逐档尺寸 + monochrome + 资源引用真实存在 + manifest 两行
+#   2 ui_apk_icon          真构建 :app:assembleDebug（timeout 包单条）→ unzip -l 数 5 档 mipmap →
+#                          aapt2 dump badging 的 application-icon-* 指向 ic_launcher 且非空
+#   3 ui_critical_strings  回归：三条 UI 文案逐字仍在 + debug-input / SelfTestReceiver 引用仍在
+#                          （防改 UI 时手抖把 D8/自检入口删掉）
+# 注入格（brief §4.1）：删 monochrome 行 / xxxhdpi PNG 换 144px ⇒ 期望红集合都只有 {ui_icon_set}
+# （构建腿对这两种注入都不红：缺 monochrome 的 adaptive-icon 仍合法、尺寸错只伤静态判据）。
+if [ "$sprint" = "S6-P5a" ]; then
+  GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-900}
+  dir=tmp/S6-P5a
+  mkdir -p "$dir"
+  apk=app/build/outputs/apk/debug/app-debug.apk
+  gradle_log=$dir/assemble.log
+  badging_log=$dir/badging.txt
+
+  # ---- 1) ui_icon_set（brief §4 #1：①文件全在 ②IHDR 逐档 48/72/96/144/192 ③monochrome ④引用真实 ⑤manifest 两行）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re, struct
+
+problems, evidence = [], []
+RES = "app/src/main/res"
+
+# ① 文件清单（brief §2 交付物表的全部行 + 生成脚本层）
+TIERS = [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]
+required = [
+    f"{RES}/mipmap-anydpi-v26/ic_launcher.xml",
+    f"{RES}/mipmap-anydpi-v26/ic_launcher_round.xml",
+    f"{RES}/drawable/ic_launcher_foreground.xml",
+    f"{RES}/drawable/ic_launcher_monochrome.xml",
+    f"{RES}/values/colors.xml",
+    f"{RES}/values-night/colors.xml",
+    "tools/icon/ic_launcher_foreground.svg",
+    "tools/icon/ic_launcher_monochrome.svg",
+    "tools/gen-icon.sh",
+]
+for suffix, _px in TIERS:
+    required += [f"{RES}/mipmap-{suffix}/ic_launcher.png", f"{RES}/mipmap-{suffix}/ic_launcher_round.png"]
+missing = [p for p in required if not os.path.isfile(p)]
+if missing:
+    problems.append("缺文件：" + "、".join(missing))
+
+# ② PNG 逐档读 IHDR（struct.unpack，不猜；_round 同样）
+sizes = {}
+for suffix, want in TIERS:
+    for name in ("ic_launcher.png", "ic_launcher_round.png"):
+        p = f"{RES}/mipmap-{suffix}/{name}"
+        try:
+            head = open(p, "rb").read(24)
+            assert head[:8] == b"\x89PNG\r\n\x1a\n", f"{p} 不是 PNG"
+            w, h = struct.unpack(">II", head[16:24])
+            sizes[f"{suffix}/{name}"] = (w, h)
+            if (w, h) != (want, want):
+                problems.append(f"{p}: IHDR {w}×{h} ≠ {want}×{want}")
+        except Exception as e:
+            problems.append(f"{p}: 读 IHDR 失败（{e}）")
+if not problems or all("IHDR" not in x and "缺文件" not in x for x in problems):
+    evidence.append("IHDR 实到：" + "，".join(f"{k}={v[0]}px" for k, v in sizes.items()))
+
+# ③+④ 两份 anydpi-v26 XML：都含 monochrome；foreground/background/monochrome 指向的资源真实存在
+def read(p):
+    try:
+        return open(p, encoding="utf-8").read()
+    except OSError as e:
+        problems.append(f"{p}: 读不了（{e}）")
+        return ""
+
+for xml_name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+    p = f"{RES}/mipmap-anydpi-v26/{xml_name}"
+    txt = read(p)
+    if not txt:
+        continue
+    # 判「<monochrome 元素行在不在」而不是裸词 "monochrome"：注释里提一嘴不算图层（注入格 a 实测裸词会假绿）
+    if "<monochrome" not in txt:
+        problems.append(f"{p}: 没有 <monochrome> 图层元素（API 33+ 主题图标会失效）")
+    for ref in re.findall(r'android:drawable="@drawable/([^"]+)"', txt):
+        if not os.path.isfile(f"{RES}/drawable/{ref}.xml"):
+            problems.append(f"{p}: 引用 @drawable/{ref} 但 {RES}/drawable/{ref}.xml 不存在")
+    for ref in re.findall(r'android:drawable="@color/([^"]+)"', txt):
+        found = any(re.search(rf'<color name="{re.escape(ref)}"', read(f"{RES}/{d}/colors.xml"))
+                    for d in ("values", "values-night") if os.path.isfile(f"{RES}/{d}/colors.xml"))
+        if not found:
+            problems.append(f"{p}: 引用 @color/{ref} 但 values(-night)/colors.xml 里没有这个名字")
+
+# ⑤ manifest 两行（逐字）
+man = read("app/src/main/AndroidManifest.xml")
+for line in ('android:icon="@mipmap/ic_launcher"', 'android:roundIcon="@mipmap/ic_launcher_round"'):
+    if line not in man:
+        problems.append(f"AndroidManifest.xml 缺逐字行 {line}")
+
+detail = (
+    "；".join(evidence) +
+    f"。口径：交付物 {len(required)} 个文件全在；5 档 ×2 共 {len(sizes)} 张 PNG 的 IHDR 逐档 == 48/72/96/144/192；"
+    "两份 anydpi-v26 XML 都含 monochrome 且 foreground/background/monochrome 引用的资源文件真实存在；"
+    "manifest 含 icon/roundIcon 两行（brief §4 #1）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_icon_set", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_icon_set" "S6-P5a §1 图标资产块"
+
+  # ---- 2) ui_apk_icon（brief §4 #2：真构建 rc=0 → APK 里数到 5 档 mipmap → badging 的 application-icon-* 非空且指向 ic_launcher）
+  if ! command -v java > /dev/null 2>&1 || [ ! -x ./gradlew ] || ! command -v timeout > /dev/null 2>&1; then
+    add_check "ui_apk_icon" "false" "缺 java / ./gradlew / timeout：构建腿无从判定（本分支不记 skipped）"
+  else
+    timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain :app:assembleDebug > "$gradle_log" 2>&1
+    gradle_rc=$?
+    aapt2=""
+    if [ -f local.properties ]; then
+      sdk=$(grep '^sdk.dir=' local.properties | cut -d= -f2)
+      aapt2=$(ls "$sdk"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+    fi
+    python3 - "$gradle_rc" "$apk" "$gradle_log" "$aapt2" "$badging_log" <<'PY' >> "$checks_file"
+import json, os, re, subprocess, sys, zipfile
+
+gradle_rc, apk, gradle_log, aapt2, badging_log = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+problems, evidence = [], []
+if gradle_rc != "0":
+    tail = ""
+    try:
+        tail = open(gradle_log, encoding="utf-8", errors="replace").read()[-200:].replace("\n", " ")
+    except OSError:
+        pass
+    problems.append(f"./gradlew :app:assembleDebug 退出码 {gradle_rc}（日志尾：{tail}）")
+
+if gradle_rc == "0":
+    if not os.path.isfile(apk):
+        problems.append(f"构建 rc=0 但没有 {apk}")
+    else:
+        names = zipfile.ZipFile(apk).namelist()
+        mip = sorted(n for n in names if re.search(r"res/mipmap-\w+-v4/ic_launcher(_round)?\.png", n))
+        tiers = sorted({re.search(r"mipmap-(\w+)-v4", n).group(1) for n in mip})
+        if len(mip) != 10 or len(tiers) != 5:
+            problems.append(f"APK 里 mipmap PNG 条目 {len(mip)} 个/档位 {tiers}（要 5 档 × 普通+圆 = 10 个）")
+        else:
+            evidence.append(f"APK 内 mipmap PNG 10 个（档位 {'/'.join(tiers)}，含 anydpi-v26 两份 XML）")
+        if not any("mipmap-anydpi-v26/ic_launcher.xml" in n for n in names):
+            problems.append("APK 里没有 res/mipmap-anydpi-v26/ic_launcher.xml")
+
+    if not aapt2 or not os.path.isfile(aapt2):
+        problems.append("找不到 aapt2（local.properties 的 sdk.dir 下没有 build-tools/*/aapt2）")
+    else:
+        r = subprocess.run([aapt2, "dump", "badging", apk], capture_output=True, text=True, timeout=120)
+        open(badging_log, "w", encoding="utf-8").write(r.stdout)
+        if r.returncode != 0:
+            problems.append(f"aapt2 dump badging 退出码 {r.returncode}")
+        else:
+            icons = dict(re.findall(r"application-icon-(\d+):'([^']*)'", r.stdout))
+            want = ("160", "240", "320", "480", "640")
+            for d in want:
+                v = icons.get(d, "")
+                if not v:
+                    problems.append(f"badging 的 application-icon-{d} 缺失或为空")
+                elif "ic_launcher" not in v:
+                    problems.append(f"application-icon-{d} = {v}（不指向 ic_launcher）")
+            if not problems or all("badging" not in x and "application-icon" not in x for x in problems):
+                evidence.append("badging：application-icon-160/240/320/480/640 = " +
+                                "、".join(icons.get(d, "空") for d in want) + f"（原文 {badging_log}）")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：本轮真构建（不带 -q/--rerun-tasks，rc=0 为准）→ APK 条目里数到 5 档 ×2 的 mipmap PNG → "
+    "aapt2 dump badging 的 application-icon-160/240/320/480/640 逐档非空且指向 ic_launcher（brief §4 #2；"
+    "本机实测这些档位全部解析到 res/mipmap-anydpi-v26/ic_launcher.xml，非空即过）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_apk_icon", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "ui_apk_icon" "S6-P5a §2 APK 图标块"
+  fi
+
+  # ---- 3) ui_critical_strings（brief §4 #3：三条文案逐字 + debug-input / SelfTestReceiver 引用仍在）
+  python3 - <<'PY' >> "$checks_file"
+import json, os
+
+root = "app/src/main"
+blobs = {}
+for dirpath, _dirs, files in os.walk(root):
+    for f in files:
+        p = os.path.join(dirpath, f)
+        try:
+            blobs[p] = open(p, encoding="utf-8", errors="replace").read()
+        except OSError:
+            pass
+
+want = ["打印（系统打印服务）", "选文件", "发票（up=4 · A4 · →↓）", "debug-input", "SelfTestReceiver"]
+problems, evidence = [], []
+for s in want:
+    hits = [p for p, t in blobs.items() if s in t]
+    if not hits:
+        problems.append(f"{root} 内找不到逐字串 {s!r}")
+    else:
+        evidence.append(f"{s!r} 在 {len(hits)} 个文件（例 {hits[0]}）")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：回归判据（不是新功能）——三条 UI 文案逐字仍在 + debug-input / SelfTestReceiver 的引用仍在，"
+    "防 P5b/P5c 改 UI 时手抖把 D8/自检入口删掉（brief §4 #3）"
+    if not problems else "红：" + " ｜ ".join(problems)
+)
+print(json.dumps({"name": "ui_critical_strings", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_critical_strings" "S6-P5a §3 关键串回归块"
+
+  # ---- 4) gate_contract（brief §4 #4）：EXPECTED_S6P5A 恰 3 名且 == 发射集合；skipped 算红
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S6P5A = {"ui_icon_set", "ui_apk_icon", "ui_critical_strings"}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S6P5A) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S6P5A))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S6P5A)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"发射总数 = {len(EXPECTED_S6P5A)} + 1 = {len(names) + 1} 条（brief §4 抬头：3 名 + gate_contract = 4 发射）；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S6P5A)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S6P5A) + 1}，实到 {len(names) + 1}）。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（workflow.md §9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S6-P5a §4 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

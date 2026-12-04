@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景（brief S6-P5a §1 概念 A）：2×2 四块 20×20 圆角(5)方块、间距 6，
+     整体 46×46 居中于 108dp 画布（原点偏移 (108−46)/2 = 31），左下块 = 强调色 #2F6B62。
+     块位 (31,31)(57,31)(31,57)(57,57)；图形全部在 72dp 安全区（18..90）内。
+     与 tools/icon/ic_launcher_foreground.svg 同一组数字（SVG 是唯一矢量源，本文件由其重描）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左上 -->
+    <path android:fillColor="#1F2422"
+        android:pathData="M36,31 H46 A5,5 0 0 1 51,36 V46 A5,5 0 0 1 46,51 H36 A5,5 0 0 1 31,46 V36 A5,5 0 0 1 36,31 Z" />
+    <!-- 右上 -->
+    <path android:fillColor="#1F2422"
+        android:pathData="M62,31 H72 A5,5 0 0 1 77,36 V46 A5,5 0 0 1 72,51 H62 A5,5 0 0 1 57,46 V36 A5,5 0 0 1 62,31 Z" />
+    <!-- 左下（强调色） -->
+    <path android:fillColor="#2F6B62"
+        android:pathData="M36,57 H46 A5,5 0 0 1 51,62 V72 A5,5 0 0 1 46,77 H36 A5,5 0 0 1 31,72 V62 A5,5 0 0 1 36,57 Z" />
+    <!-- 右下 -->
+    <path android:fillColor="#1F2422"
+        android:pathData="M62,57 H72 A5,5 0 0 1 77,62 V72 A5,5 0 0 1 72,77 H62 A5,5 0 0 1 57,72 V62 A5,5 0 0 1 62,57 Z" />
+</vector>

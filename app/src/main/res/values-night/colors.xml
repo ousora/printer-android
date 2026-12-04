@@ -1,0 +1,4 @@
+<resources>
+    <!-- 应用图标纸面底色（深色模式；= ui-plan §3.1 background token 的深色值）。 -->
+    <color name="ic_launcher_background">#131413</color>
+</resources>

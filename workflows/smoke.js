@@ -47,7 +47,10 @@ const checks = {
   structured_output_present: !!r && !!r.structuredOutput,
   first_line_nonempty: typeof so.first_line === "string" && so.first_line.length > 0,
   child_ok_true: so.ok === true,
-  output_file_at_abs_path: !!(r && r.outputPath && String(r.outputPath).indexOf(REPO + "/tmp/reports/_smoke.md") === 0)
+  // 2026-12-06 实测：runs.run 的返回里**没有 outputPath**，落盘路径在 **outputReference**
+  // （stage.js 用的就是它）。第一版 smoke 断言了 r.outputPath → 唯一失败项，而文件其实
+  // 已按绝对路径写对 —— 断言写错也会把"正常"判成"坏了"，所以这里同时回传 keys 供对账。
+  output_file_at_abs_path: String(r && r.outputReference || "").indexOf(REPO + "/tmp/reports/_smoke.md") === 0
 };
 const bad = Object.keys(checks).filter(function (k) { return !checks[k]; });
 
@@ -57,6 +60,7 @@ return {
   checks: checks,
   first_line: so.first_line || null,
   run_id: (r && (r.runId || r.id)) || null,
-  output_path: (r && r.outputPath) || null,
+  output_reference: (r && r.outputReference) || null,
+  run_keys: r ? Object.keys(r) : [],
   note: bad.length ? "工作流运行时契约有问题，先别派真活" : "运行时链路（emit/runs.run/outputSchema/落盘路径）全部通"
 };

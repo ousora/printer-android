@@ -1,0 +1,178 @@
+{
+  "allowUpscale": false,
+  "argv": [
+    "tmp/a4doc.pdf",
+    "--up",
+    "3",
+    "--order",
+    "down",
+    "--pages",
+    "1-3"
+  ],
+  "case": "G15",
+  "gutterMm": 0.0,
+  "marginMm": 4.0,
+  "oneToOne": false,
+  "order": "down",
+  "orientation": "auto",
+  "paper": "a4",
+  "ptPerMm": 2.834646,
+  "reverse": false,
+  "rotate": "none",
+  "schema": 1,
+  "sheets": [
+    {
+      "cellHPt": 572.598835,
+      "cellWPt": 273.070945,
+      "cells": [
+        {
+          "h": 572.598835,
+          "slot": 0,
+          "w": 273.070945,
+          "x": 11.338583,
+          "y": 11.338583
+        },
+        {
+          "h": 572.598835,
+          "slot": 1,
+          "w": 273.070945,
+          "x": 284.409528,
+          "y": 11.338583
+        },
+        {
+          "h": 572.598835,
+          "slot": 2,
+          "w": 273.070945,
+          "x": 557.480472,
+          "y": 11.338583
+        }
+      ],
+      "cols": 3,
+      "heightPt": 595.276,
+      "landscape": true,
+      "minScale": 0.458943,
+      "placements": [
+        {
+          "cell": {
+            "h": 572.598835,
+            "slot": 0,
+            "w": 273.070945,
+            "x": 11.338583,
+            "y": 11.338583
+          },
+          "ctm": [
+            0.458943,
+            0.0,
+            -0.0,
+            0.458943,
+            11.338583,
+            104.423096
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 0,
+          "pageRotate": 0,
+          "rect": {
+            "h": 386.429808,
+            "w": 273.070945,
+            "x": 11.338583,
+            "y": 104.423096
+          },
+          "rotateCw": 0,
+          "scale": 0.458943,
+          "slot": 0,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p1",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        },
+        {
+          "cell": {
+            "h": 572.598835,
+            "slot": 1,
+            "w": 273.070945,
+            "x": 284.409528,
+            "y": 11.338583
+          },
+          "ctm": [
+            0.458943,
+            0.0,
+            -0.0,
+            0.458943,
+            284.409528,
+            104.423096
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 1,
+          "pageRotate": 0,
+          "rect": {
+            "h": 386.429808,
+            "w": 273.070945,
+            "x": 284.409528,
+            "y": 104.423096
+          },
+          "rotateCw": 0,
+          "scale": 0.458943,
+          "slot": 1,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p2",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        },
+        {
+          "cell": {
+            "h": 572.598835,
+            "slot": 2,
+            "w": 273.070945,
+            "x": 557.480472,
+            "y": 11.338583
+          },
+          "ctm": [
+            0.458943,
+            0.0,
+            -0.0,
+            0.458943,
+            557.480472,
+            104.423096
+          ],
+          "docIndex": 0,
+          "effHeightPt": 842.0,
+          "effWidthPt": 595.0,
+          "fitsInCell": true,
+          "pageIndex": 2,
+          "pageRotate": 0,
+          "rect": {
+            "h": 386.429808,
+            "w": 273.070945,
+            "x": 557.480472,
+            "y": 104.423096
+          },
+          "rotateCw": 0,
+          "scale": 0.458943,
+          "slot": 2,
+          "srcHeightPt": 842.0,
+          "srcLabel": "a4doc.pdf p3",
+          "srcOriginXpt": 0.0,
+          "srcOriginYpt": 0.0,
+          "srcWidthPt": 595.0
+        }
+      ],
+      "rows": 1,
+      "sheetIndex": 1,
+      "up": 3,
+      "widthPt": 841.89
+    }
+  ],
+  "tool": "tools/nup.py",
+  "trim": false,
+  "trimInsetMm": 1.0,
+  "up": 3,
+  "warnings": []
+}

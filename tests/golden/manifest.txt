@@ -1,0 +1,19 @@
+G01	tmp/a4doc.pdf --pages 1-4 --up 2
+G02	tmp/a4doc.pdf --pages 1-4 --up 4 --order down
+G03	tmp/a4doc.pdf --pages 1-5 --up 4
+G04	tmp/slides.pdf --up 4
+G05	tmp/slides.pdf --up 6
+G06	tmp/a4doc.pdf tmp/slides.pdf --up 4
+G07	tmp/rot90.pdf --up 4 --orientation auto
+G08	tmp/inv.pdf --up 4 --trim
+G09	tmp/inv.pdf --up 2 --trim
+G10	tmp/a4test.pdf --up 1 --trim
+G11	tmp/a4test.pdf --up 2 --one-to-one
+G12	tmp/inv.pdf tmp/a4test.pdf --up 6
+G13	tmp/a4test.pdf --up 1 --trim --allow-upscale
+G14	tmp/slides.pdf --up 9
+G15	tmp/a4doc.pdf --pages 1-3 --up 3 --order down
+G16	tmp/a4doc.pdf --pages 1-4 --up 4 --margin 0
+G17	tmp/a4doc.pdf --pages 1-4 --up 2 --reverse
+G18	tmp/inv.pdf --up 4 --orientation landscape --rotate auto --trim
+G19	tmp/inv.pdf tmp/a4test.pdf tmp/slides.pdf --up 6

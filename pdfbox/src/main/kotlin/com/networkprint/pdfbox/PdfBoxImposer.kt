@@ -1,5 +1,6 @@
 package com.networkprint.pdfbox
 
+import com.networkprint.core.Ctm
 import com.networkprint.core.Plan
 import java.io.OutputStream
 import org.apache.pdfbox.cos.COSName
@@ -9,6 +10,7 @@ import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject
 import org.apache.pdfbox.util.Matrix
 
 /**
@@ -46,22 +48,43 @@ object PdfBoxImposer {
         return form
     }
 
+    /**
+     * 图片腿的矩阵（S4-P3 B5）：图像 XObject 的内容空间是**单位正方形**，不是源页坐标，
+     * 所以要在引擎的 ctm 前接一个 `scale(widthPt, heightPt)`。
+     * 行向量约定（layout-spec §0.3）下 `p · S · Ctm`，`S = [W,0,0,H,0,0]` ⇒
+     * `[a·W, b·W, c·H, d·H, e, f]`：`e/f` 不动 = **I2** 的原点偏移已经在这份 ctm 里（图片的 origin 恒 0，
+     * 但缩放/旋转/居中与 PDF 腿走同一个 `centeredInCell`，不另算一份）。
+     * 不这么接会得到 1pt 见方的一格，或把 rect 撑到 W×H pt。
+     */
+    internal fun imageMatrix(ctm: Ctm, widthPt: Double, heightPt: Double): Matrix = Matrix(
+        (ctm.a * widthPt).toFloat(), (ctm.b * widthPt).toFloat(),
+        (ctm.c * heightPt).toFloat(), (ctm.d * heightPt).toFloat(),
+        ctm.e.toFloat(), ctm.f.toFloat(),
+    )
+
     fun impose(src: SourceBundle, plan: Plan, out: OutputStream) {
         val doc = PDDocument()
         try {
             val layer = LayerUtility(doc)
             val cache = HashMap<Pair<Int, Int>, PDFormXObject>()
+            val imageCache = HashMap<Int, PDImageXObject>()
             for (sheet in plan.sheets) {
                 val page = PDPage(PDRectangle(sheet.widthPt.toFloat(), sheet.heightPt.toFloat()))
                 doc.addPage(page)
                 PDPageContentStream(doc, page).use { cs ->
                     for (pl in sheet.placements) {
-                        val form = formFor(layer, src, cache, pl.page.docIndex, pl.page.pageIndex)
-                        val m = pl.ctm
+                        // 分流看 docIndex：图片源没有 PDDocument，也没有 Form XObject（B5 的「直嵌」）
+                        val image = src.image(pl.page.docIndex)
                         cs.saveGraphicsState()
-                        // 行向量约定 [x y 1]·[a b; c d] + (e,f)：与 Ctm / placeMatrix 同一套（layout-spec §0.3）
-                        cs.transform(Matrix(m.a.toFloat(), m.b.toFloat(), m.c.toFloat(), m.d.toFloat(), m.e.toFloat(), m.f.toFloat()))
-                        cs.drawForm(form)
+                        if (image != null) {
+                            val xobject = imageCache.getOrPut(image.docIndex) { image.toXObject(doc) }
+                            cs.drawImage(xobject, imageMatrix(pl.ctm, image.widthPt, image.heightPt))
+                        } else {
+                            val form = formFor(layer, src, cache, pl.page.docIndex, pl.page.pageIndex)
+                            val m = pl.ctm
+                            cs.transform(Matrix(m.a.toFloat(), m.b.toFloat(), m.c.toFloat(), m.d.toFloat(), m.e.toFloat(), m.f.toFloat()))
+                            cs.drawForm(form)
+                        }
                         cs.restoreGraphicsState()
                     }
                 }

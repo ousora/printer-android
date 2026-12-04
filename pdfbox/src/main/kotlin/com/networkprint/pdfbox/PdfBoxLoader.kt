@@ -19,14 +19,26 @@ import org.apache.pdfbox.pdmodel.PDPage
 class SourceBundle internal constructor(
     val sources: List<SourcePage>,
     val warnings: List<Warning>,
-    private val documents: List<PDDocument>,
+    private val documents: Map<Int, PDDocument>,
+    private val images: Map<Int, ImageSource> = emptyMap(),
 ) : AutoCloseable {
-    /** 按 [SourcePage.docIndex] 取回源文档（只有 [PdfBoxImposer] 用得上）。 */
-    internal fun document(docIndex: Int): PDDocument = documents[docIndex]
+    /**
+     * 按 [SourcePage.docIndex] 取回源文档（只有 [PdfBoxImposer] 用得上）。
+     *
+     * 键控而不是列表下标（S4-P3 B1）：混排时图片占一个 `docIndex` 但**不占一个 PDDocument**，
+     * 「第 n 个文档 == 第 n 个源」在混排输入上就不成立了（实测：拿图片的 docIndex 去取会错拿到下一份 PDF）。
+     */
+    internal fun document(docIndex: Int): PDDocument = documents.getValue(docIndex)
+
+    /**
+     * 按 [SourcePage.docIndex] 取回图片输入（S4-P3 B1）：`null` = 这一路是 PDF。
+     * 两个取法互斥：一个 docIndex 要么在 [document] 里、要么在 [image] 里（[PdfBoxLoader.load] 按扩展名分流）。
+     */
+    internal fun image(docIndex: Int): ImageSource? = images[docIndex]
 
     /** public：`:cli`/`:app` 必须能释放 PDDocument，但不必看见 PDFBox 类型本身（方法签名里没有 PDFBox）。 */
     override fun close() {
-        for (doc in documents) runCatching { doc.close() }
+        for (doc in documents.values) runCatching { doc.close() }
     }
 }
 
@@ -86,15 +98,46 @@ object PdfBoxLoader {
         trimInsetPt: Double,
     ): SourceBundle {
         require(files.isNotEmpty()) { "至少一个输入文件" }
-        val documents = ArrayList<PDDocument>()
+        val documents = HashMap<Int, PDDocument>()
         val sources = ArrayList<SourcePage>()
         val warnings = ArrayList<Warning>()
+        val images = HashMap<Int, ImageSource>()
         try {
             for ((docIndex, path) in files.withIndex()) {
                 val file = File(path)
                 if (!file.isFile) throw IllegalArgumentException("输入文件不存在：$path")
+                // S4-P3 B1：按扩展名分流。docIndex 在两条腿上是同一个序号 ⇒ 「选择顺序」不因为混排而变。
+                val kind = imageKindOf(path)
+                if (kind != null) {
+                    require(kind != ImageKind.PNG) { PNG_NO_LEG + path }
+                    val (widthPx, heightPx) = jpegDims(file)
+                    images[docIndex] = ImageSource(docIndex, file, widthPx, heightPx)
+                    sources += SourcePage(
+                        docIndex = docIndex,
+                        pageIndex = 0,
+                        srcLabel = "${file.name} p1",
+                        widthPt = widthPx.toDouble(),
+                        heightPt = heightPx.toDouble(),
+                        originXpt = 0.0,
+                        originYpt = 0.0,
+                        rotate = 0,
+                    )
+                    if (trim) {
+                        // 图片没有「内容盒」这回事（裁白边的尺是 gs 的 %%BoundingBox）⇒ 整张都是墨迹。
+                        // 照 §1 第 3 条的退化口径发同一条 code，不静默：用户勾了 --trim 就该看见它没生效。
+                        warnings += Warning(
+                            code = "trim-inactive",
+                            severity = "warning",
+                            docIndex = docIndex,
+                            pageIndex = 0,
+                            srcLabel = "${file.name} p1",
+                            message = "图片输入没有内容盒（裁白边要的是 Ghostscript 的 %%BoundingBox），这页按整张图算：${file.name}",
+                        )
+                    }
+                    continue
+                }
                 val doc = PDDocument.load(file)
-                documents += doc
+                documents[docIndex] = doc
                 val n = doc.numberOfPages
                 // 与 nup.py:149 同式：多文件时 --pages 不适用（页序语义会变成「每个文件都选同一批」）
                 val indices = if (files.size == 1) parsePages(pagesSpec, n) else (0 until n).toList()
@@ -138,11 +181,11 @@ object PdfBoxLoader {
                 }
             }
         } catch (e: Exception) {
-            documents.forEach { runCatching { it.close() } }
+            documents.values.forEach { runCatching { it.close() } }
             throw e
         }
         if (reverse) sources.reverse()      // nup.py:171-172：整表反转（不是按组反转）
-        return SourceBundle(sources, warnings, documents)
+        return SourceBundle(sources, warnings, documents, images)
     }
 
     /**

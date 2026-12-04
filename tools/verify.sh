@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -5948,8 +5948,643 @@ PY
   emit_result "$sprint" "$checks_file"
   exit $?
 fi
+# ================================================================ S4-P3 分支（docs/briefs/S4-P3.md §6）
+# 5 名判据 + gate_contract = 6 条发射（EXPECTED_S4P3 不含 gate_contract 自己）。
+# **本分支零调用 add_skipped**（brief §6 抬头：设备不在 = 红）。判据逐字来自 brief §6 的五行。
+# 口径（开工前问过宿主的裁定，原文见 tmp/reports/S4-P3.impl.md §0/§5，回填在 implementation-plan §3）：
+#   · 判据 5 的 `order=fwd` ↔ `:cli` 的 `across`：词表映射写在本分支（不给 `--order` 加 fwd 别名——
+#     `across|down` 是 `:core` 的闭集契约，为一条判据扩公共面是本末倒置）；
+#   · 判据 5 读的「四字段」= `nupcli --resolved-json` 写出的那份文件（解析后的实际值）——**不是** plan.json：
+#     plan.json 的字节被 S2-P1c 判据 paper_log 绑死（它把本轮 plan-json 的 sha256 与真打记录
+#     tmp/S2-P1c/print-jobs.tsv 里的 plan_sha 逐字对账）⇒ 往诊断输出里加顶层键会把三条真打记录全部打成红
+#     （实测：回退到 HEAD 的 PlanJson.kt 后三条样张的 sha 与台账逐字相等：e8c2132a4e1e / 3d2f7606941d / 28285c5bc410）；
+#     宿主 2026-12-04 因此裁定「新开一个文件」而不是往 plan.json 加字段（也不许改上游台账哈希）；
+#   · 判据 2 的等效字号用 `:core` 既有默认 `bodyPt=24`（FR-225 面板同一把尺）；detail 里并报样本真实正文 9pt；
+#   · 判据 2 用**显式参数**而不是 `--preset invoice`：注入格 d（模板写成 up=2）只该打红 invoice_preset
+#     ——brief §6.1 的期望红集合是**单名**，用 --preset 会把两条一起打红；
+#   · 判据 3 的 1:1 = `--one-to-one`（layout-spec §7.1：1:1 是开关，不是 `up=1` 的同义词），
+#     brief 字面的那条「A4 源页 `--up 1` 必须 rc=0」原样保留作第二条对照；
+#   · 判据 4 的「不重编码」取最硬的读法：**内层流与源 JPEG 逐字节相等**（±5% 是 brief 的档，实测 ratio=1.0000）。
+# 上游七个分支一行没改（brief §3）：判据 1 只**读** `tools/verify.sh S3-P2b` 的输出。
+if [ "$sprint" = "S4-P3" ]; then
+  ENGINE_TIMEOUT=${ENGINE_TIMEOUT:-2400}   # 判据 1 的子 gate = 一整轮 S3-P2b（里面还有一整轮 S3-P2a→S2-P1c→S2-P1b）
+  dir=tmp/S4-P3
+  mkdir -p "$dir" "$dir/render"
+  nupcli_bin=cli/build/install/nupcli/bin/nupcli
+  samples_dir=$dir/samples
+  samples_log=tmp/S4-P3.samples.out
+  s3p2b_log1=tmp/S4-P3.s3p2b.gate.out
+  s3p2b_log2=tmp/S4-P3.s3p2b.gate2.out
+  BODY_PT_CONVENTION=24.0     # :core Plan.equivalentFontSize(bodyPt=24.0) 的分母 = FR-225 面板口径
+  BODY_PT_SAMPLE=9.0          # tools/samples/build.sh 生成的发票正文字号（判据 2 的 detail 里并报，不替换上面那条）
+
+  # ---- 0) 样本先行（prep，不是判据）：判据 2/3/4 的输入只有 tools/samples/build.sh 这一个来源
+  timeout 600 tools/samples/build.sh > "$samples_log" 2>&1
+  samples_rc=$?
+
+  # ---- 0a) 本轮 launcher：判据 2/4/5 用的 nupcli 由本分支自己现跑 :cli:installDist 产出
+  # （照 S2-P1b 判据 2 的先例：--rerun-tasks + 日志里必须有真执行行）。不这么做就会撞在「源码比 launcher 新」
+  # 这条闸门上——实测发生过：子 gate 里的 gradle 只重跑 :core:test / :cli:compileKotlin，不重写 launcher。
+  GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-900}
+  gradle_log=tmp/S4-P3.gradle.log
+  timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :cli:installDist > "$gradle_log" 2>&1
+  gradle_rc=$?
+  install_line=$(grep -E '^> Task :cli:installDist( |$)' "$gradle_log" 2> /dev/null \
+    | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
+
+  # launcher 新鲜度闸门（S2-P1b 的 F1 同一条口径的轻量版）：判据 2/4/5 跑在旧 launcher 上不算证据。
+  newest_kt_line=$(find core/src/main cli/src/main pdfbox/src/main -name '*.kt' -printf '%T@ %p\n' 2> /dev/null | sort -n | tail -1)
+  newest_kt_epoch=$(printf '%s' "$newest_kt_line" | awk '{printf "%d", $1}')
+  newest_kt_file=$(printf '%s' "$newest_kt_line" | cut -d' ' -f2-)
+  launcher_epoch=$(stat -c %Y "$nupcli_bin" 2> /dev/null || echo 0)
+  launcher_note=""
+  if [ "$gradle_rc" -ne 0 ]; then
+    launcher_note="./gradlew --rerun-tasks :cli:installDist 退出码 $gradle_rc（日志 $gradle_log）⇒ 本轮没有可用的 nupcli"
+  elif [ -z "$install_line" ]; then
+    launcher_note=":cli:installDist 退出 0 但日志里没有真执行行（UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 都不算）：task 行 [$(grep -E '^> Task ' "$gradle_log" 2> /dev/null | tr '\n' ' ')]"
+  elif [ ! -x "$nupcli_bin" ]; then
+    launcher_note="$nupcli_bin 不存在或不可执行 ⇒ 判据 2/4/5 没有可跑的 nupcli（installDist 那一条：$install_line）"
+  elif [ "${launcher_epoch:-0}" -lt "${newest_kt_epoch:-0}" ]; then
+    launcher_note="launcher 比源码旧：$nupcli_bin mtime=$(date -d "@${launcher_epoch:-0}" '+%F %T') < 最新 .kt ${newest_kt_file:-?} mtime=$(date -d "@${newest_kt_epoch:-0}" '+%F %T') ⇒ 判据跑在旧 launcher 上，不算证据（installDist 行：$install_line）"
+  fi
+
+  # ---- 1) s3p2b_gate（brief §6 #1）：子进程 tools/verify.sh S3-P2b 6 条发射，允许「5 绿 1 红」且红只能是 paper_log
+  # 子 gate 里有设备腿（S3-P2a 的广播/pull），实测有间歇红 ⇒ 允许**一次重试**，但两次原始输出都留在 tmp/，
+  # detail 里两次的红集合都点名（不许只留绿的那次）。判据本身仍是「paper_log 之外的红 = 本条红」。
+  eval_s3p2b() { # stdout 一行：COMPLIANT … / RED … / BROKEN …
+    python3 - "$1" <<'PY'
+import json, sys
+
+EXPECTED_SUB = {"s3p2a_gate", "preview_matches_pdf", "print_adapter_writes", "print_job_dispatched",
+                "paper_log", "gate_contract"}
+ALLOWED_RED = {"paper_log"}
+try:
+    lines = [l for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+    doc = json.loads(lines[-1])
+except Exception as e:
+    print(f"BROKEN 末行不是 JSON（{e}）")
+    raise SystemExit
+checks = doc.get("checks") or []
+names = [c.get("name") for c in checks]
+red = sorted({str(c.get("name")) for c in checks if not c.get("ok")})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+dupes = sorted({n for n in names if names.count(n) > 1})
+problems = []
+if len(names) != 6:
+    problems.append(f"发射 {len(names)} 条 ≠ 6")
+missing = sorted(EXPECTED_SUB - set(str(n) for n in names))
+extra = sorted(set(str(n) for n in names) - EXPECTED_SUB)
+if missing:
+    problems.append("缺名 " + ",".join(missing))
+if extra:
+    problems.append("多名 " + ",".join(extra))
+if dupes:
+    problems.append("重复名 " + ",".join(dupes))
+if skipped:
+    problems.append("子 gate 里出现 skipped " + ",".join(skipped) + "（S3-P2b 分支零调用 add_skipped）")
+bad = sorted(set(red) - ALLOWED_RED)
+if bad:
+    problems.append("paper_log 之外的红 " + ",".join(bad))
+if problems:
+    print("RED：" + "；".join(problems) + f"（红集合 {red}、passed={doc.get('passed')}）")
+else:
+    print(f"COMPLIANT：{len(names) - len(red)} 绿 / {len(red)} 红（红集合 {red}）")
+PY
+  }
+  timeout "$ENGINE_TIMEOUT" tools/verify.sh S3-P2b > "$s3p2b_log1" 2> "$s3p2b_log1.err"
+  s3p2b_rc1=$?
+  verdict1=$(eval_s3p2b "$s3p2b_log1")
+  s3p2b_rc2=""; verdict2=""
+  case "$verdict1" in
+    COMPLIANT*) : ;;
+    *)
+      timeout "$ENGINE_TIMEOUT" tools/verify.sh S3-P2b > "$s3p2b_log2" 2> "$s3p2b_log2.err"
+      s3p2b_rc2=$?
+      verdict2=$(eval_s3p2b "$s3p2b_log2")
+      ;;
+  esac
+  python3 - "$verdict1" "$s3p2b_rc1" "$s3p2b_log1" "$verdict2" "$s3p2b_rc2" "$s3p2b_log2" <<'PY' >> "$checks_file"
+import json, sys
+
+v1, rc1, log1, v2, rc2, log2 = sys.argv[1:7]
+runs = [(v1, rc1, log1)] + ([(v2, rc2, log2)] if v2 else [])
+ok = any(str(v).startswith("COMPLIANT") for v, _, _ in runs)
+parts = [f"第 {i} 次（exit {rc}，日志 {log}）：{v}" for i, (v, rc, log) in enumerate(runs, 1)]
+retry_note = ("只跑了一次（第一次就合规 ⇒ 不重试）" if len(runs) == 1
+              else "跑了两次的证据都在（设备腿间歇红是 S3-P2b 的已知现象，recon §8）：两次原文都落盘、两次判定都在下面")
+detail = (
+    f"子进程 tools/verify.sh S3-P2b：{' ｜ '.join(parts)}。{retry_note}。"
+    "口径：允许的红只有 paper_log（S3 实打 6 > 额度 5，docs/paper-budget.md 行 24–28），"
+    "paper_log 之外任何红 / 名字集合不等于 5 名 + gate_contract / 出现 skipped ⇒ 本条红。"
+    "跨 sprint 耦合（recon §7 第 6 条）：这条的前提是「S3-P2b 的 paper_log 因超额而红」；"
+    "若哪天台账被改成绿，本条允许项变成「6 绿」而不是反过来红——写在这里，不当默认成立。"
+    if ok else
+    "红：" + " ｜ ".join(parts) + "（两次都不合规；允许的红集合 ⊆ {paper_log}）"
+)
+print(json.dumps({"name": "s3p2b_gate", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "s3p2b_gate" "S4-P3 §1 子 gate 继承块"
+
+  # ---- 2) mixed_inputs_plan（brief §6 #2）：12 张发票（8 PDF + 4 图片）→ 3 版 / 12 格 / 顺序 == 输入顺序 / 等效字号
+  python3 - "$samples_dir" "$nupcli_bin" "$dir/mixed.pdf" "$dir/mixed.plan.json" "$dir/render/mixed" \
+            "$launcher_note" "$samples_rc" "$BODY_PT_CONVENTION" "$BODY_PT_SAMPLE" <<'PY' >> "$checks_file"
+import glob, json, math, os, re, subprocess, sys
+
+samples_dir, nupcli, out_pdf, out_plan, render_stem = sys.argv[1:6]
+launcher_note, samples_rc = sys.argv[6], int(sys.argv[7])
+BODY_CONV, BODY_SAMPLE = float(sys.argv[8]), float(sys.argv[9])
+DPI, STD_MIN, PX_TOL = 150, 8.0, 1          # 与 S2-P1c 判据 3 同一把尺（brief 没给数值 ⇒ 沿用并登记）
+EQUIV_MIN = 6.0                              # brief §6 #2
+problems, evidence = [], []
+
+
+def run(cmd, timeout=180):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def pgm(path):
+    """pdftoppm -gray 的 P5 → (w, h, 像素字节)。纯 python（本机没有 numpy/PIL，S2-P1c 判据 3 同一份读法）。"""
+    data = open(path, "rb").read()
+    if data[:2] != b"P5":
+        raise ValueError(f"{path} 不是 P5 PGM（头 {data[:4]!r}）")
+    i, vals = 2, []
+    while len(vals) < 3:
+        while i < len(data) and (data[i:i + 1] in b" \t\n\r" or data[i:i + 1] == b"#"):
+            i = data.index(b"\n", i) + 1 if data[i:i + 1] == b"#" else i + 1
+        m = re.match(rb"\d+", data[i:])
+        if not m:
+            raise ValueError(f"{path} 的 PGM 头不完整")
+        vals.append(int(m.group()))
+        i += m.end()
+    w, h = vals[0], vals[1]
+    return w, h, data[i + 1:i + 1 + w * h]
+
+
+if launcher_note:
+    problems.append(launcher_note)
+if samples_rc != 0:
+    problems.append(f"tools/samples/build.sh 退出码 {samples_rc}（日志 tmp/S4-P3.samples.out）⇒ 样本没生成")
+
+pdfs = sorted(glob.glob(os.path.join(samples_dir, "inv-*.pdf")))
+jpgs = sorted(glob.glob(os.path.join(samples_dir, "inv-*.jpg")))
+inputs = sorted(pdfs + jpgs)
+if len(pdfs) != 8 or len(jpgs) != 4:
+    problems.append(f"样本数不对：PDF {len(pdfs)}（应 8）+ 图片 {len(jpgs)}（应 4）")
+expected_labels = [os.path.basename(p) + " p1" for p in inputs]
+
+# 每张样本自己也要先合格（brief §5：每张带 %%BoundingBox 与可识别的日期文字）
+for path in pdfs:
+    idx = int(re.search(r"inv-(\d+)", path).group(1))
+    info = run(["pdfinfo", path]).stdout
+    pages = re.search(r"^Pages:\s+(\d+)", info, re.M)
+    if not pages or pages.group(1) != "1":
+        problems.append(f"{os.path.basename(path)}：pdfinfo Pages={pages.group(1) if pages else '读不到'}（要 1）")
+    bbox = run(["gs", "-q", "-dBATCH", "-dNOPAUSE", "-o", "/dev/null", "-sDEVICE=bbox", path], timeout=120)
+    n_bbox = len([l for l in (bbox.stdout + bbox.stderr).splitlines() if l.startswith("%%BoundingBox:")])
+    if n_bbox < 1:
+        problems.append(f"{os.path.basename(path)}：gs -sDEVICE=bbox 没给出 %%BoundingBox（裁白边那把尺读不到它）")
+    text = run(["pdftotext", path, "-"]).stdout
+    if f"date 2026-11-{idx:02d}" not in text:
+        problems.append(f"{os.path.basename(path)}：pdftotext 里没有该票日期 date 2026-11-{idx:02d}")
+    evidence.append(f"{os.path.basename(path)}（bbox {n_bbox} 条、日期 date 2026-11-{idx:02d} 读到）")
+for path in jpgs:
+    raw = open(path, "rb").read()
+    if len(raw) < 1000 or raw[:2] != b"\xff\xd8":
+        problems.append(f"{os.path.basename(path)}：不是合格的 JPEG（{len(raw)} B）")
+
+if not problems and len(inputs) == 12:
+    for f in (out_pdf, out_plan):
+        if os.path.exists(f):
+            os.remove(f)
+    # 显式参数（不用 --preset：见本分支抬头的口径第 4 条）
+    p = run([nupcli, "--up", "4", "--paper", "a4", "--trim", "-o", out_pdf, "--plan-json", out_plan] + inputs,
+            timeout=300)
+    if p.returncode != 0:
+        problems.append(f"nupcli 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[:200]}")
+    else:
+        try:
+            doc = json.load(open(out_plan, encoding="utf-8"))
+        except Exception as e:
+            problems.append(f"{out_plan} 读不了（{e}）")
+            doc = None
+        if doc is not None:
+            sheets = doc.get("sheets") or []
+            placements = [pl for s in sheets for pl in (s.get("placements") or [])]
+            if len(sheets) != 3:
+                problems.append(f"sheets = {len(sheets)}，要 3（12 页 × up 4 ⇒ 3 版，H5）")
+            if len(placements) != 12:
+                problems.append(f"placements = {len(placements)}，要 12")
+            got_labels = [pl.get("srcLabel") for s in sheets for pl in (s.get("placements") or [])]
+            if got_labels != expected_labels:
+                problems.append("srcLabel 顺序 ≠ 输入顺序（H1）：实到 " + " ".join(got_labels) + " ↔ 期望 " + " ".join(expected_labels))
+            else:
+                evidence.append("12 条 srcLabel 逐条 == 输入顺序（首 " + str(got_labels[0]) + "、尾 " + str(got_labels[-1]) + "）")
+            bad_scale = [pl for pl in placements if not (pl.get("scale") is not None and pl["scale"] <= 1.0 + 1e-9)]
+            if bad_scale:
+                problems.append(f"{len(bad_scale)} 条 placement 的 scale > 1.0（I3 封顶 100%，未开 --allow-upscale）")
+            notfit = [pl for pl in placements if pl.get("fitsInCell") is not True]
+            if notfit:
+                problems.append(f"{len(notfit)} 条 placement fitsInCell=false（H5：塞不下要报红而不是挤进去）")
+            for s in sheets:
+                w, h = s.get("widthPt"), s.get("heightPt")
+                if not ((abs(w - 595.276) <= 1e-3 and abs(h - 841.890) <= 1e-3) or (abs(w - 841.890) <= 1e-3 and abs(h - 595.276) <= 1e-3)):
+                    problems.append(f"sheets[{s.get('sheetIndex')}] 页尺寸 {w}×{h}pt 不是 A4（I1：输出页尺寸严格等于目标纸张）")
+                if s.get("up") != 4 or (s.get("cols") or 0) * (s.get("rows") or 0) != 4:
+                    problems.append(f"sheets[{s.get('sheetIndex')}] up={s.get('up')} cols×rows={s.get('cols')}×{s.get('rows')}，要 2×2")
+            scales = [pl["scale"] for pl in placements if isinstance(pl.get("scale"), (int, float))]
+            min_scale = min(scales) if scales else None
+            if min_scale is None:
+                problems.append("没有任何 scale 可读 ⇒ 等效字号无法判定")
+            else:
+                equiv_conv = BODY_CONV * min_scale
+                equiv_sample = BODY_SAMPLE * min_scale
+                if equiv_conv < EQUIV_MIN:
+                    problems.append(f"等效字号（bodyPt={BODY_CONV} 口径，:core 默认 / FR-225）= {equiv_conv:.2f}pt < {EQUIV_MIN}")
+                evidence.append(f"minScale={min_scale:.6f} ⇒ 等效字号 {equiv_conv:.2f}pt（24pt 口径，判据用的这把尺）"
+                                f" / {equiv_sample:.2f}pt（样本正文 {BODY_SAMPLE:g}pt 的真实等效，两条都 ≥ {EQUIV_MIN}"
+                                f"{'，样本那条也过' if equiv_sample >= EQUIV_MIN else '，注意样本那条不足'}）")
+            # 产物页数 + 逐格渲图方差（送打前的那道闸门，这里先替纸面跑一遍）
+            info_out = run(["pdfinfo", out_pdf]).stdout
+            m_pages = re.search(r"^Pages:\s+(\d+)", info_out, re.M)
+            n_pdf_pages = int(m_pages.group(1)) if m_pages else -1
+            subprocess.run(["pdftoppm", "-gray", "-r", str(DPI), out_pdf, render_stem], timeout=300, check=True)
+            pgms = sorted(glob.glob(render_stem + "*.pgm"))
+            if len(pgms) != len(sheets):
+                problems.append(f"渲图 {len(pgms)} 张 ≠ plan 的 {len(sheets)} 版")
+            stds = []
+            for si, s in enumerate(sheets):
+                if si >= len(pgms):
+                    break
+                w, h, raw = pgm(pgms[si])
+                exp_w, exp_h = math.ceil(s["widthPt"] * DPI / 72.0), math.ceil(s["heightPt"] * DPI / 72.0)
+                if abs(w - exp_w) > PX_TOL or abs(h - exp_h) > PX_TOL:
+                    problems.append(f"版 {si + 1}：渲图 {w}×{h}px ≠ {s['widthPt']}×{s['heightPt']}pt @{DPI}dpi 的 {exp_w}×{exp_h}px")
+                sc = DPI / 72.0
+                from collections import Counter
+                for c in s.get("cells") or []:
+                    x0, x1 = int(round(c["x"] * sc)), int(round((c["x"] + c["w"]) * sc))
+                    top = s["heightPt"] - (c["y"] + c["h"])
+                    y0, y1 = int(round(top * sc)), int(round((top + c["h"]) * sc))
+                    cnt = Counter()
+                    for yy in range(max(0, y0), min(h, y1)):
+                        cnt.update(raw[yy * w + max(0, x0): yy * w + min(w, x1)])
+                    n = sum(cnt.values())
+                    if n == 0:
+                        problems.append(f"版 {si + 1} 格 {c['slot']}：格框在渲图里零像素")
+                        continue
+                    mean = sum(v * k for v, k in cnt.items()) / n
+                    var = sum(k * (v - mean) ** 2 for v, k in cnt.items()) / n
+                    std = math.sqrt(var)
+                    ink = sum(k for v, k in cnt.items() if v < 200) / n
+                    if std <= STD_MIN:
+                        problems.append(f"版 {si + 1} 格 {c['slot']}：像素标准差 {std:.2f} ≤ {STD_MIN}（空白格必红）")
+                    stds.append(std)
+                    evidence.append(f"版{si + 1}格{c['slot']} std={std:.1f}/墨 {ink * 100:.1f}%")
+            if n_pdf_pages != len(sheets):
+                problems.append(f"产物 PDF 页数 {n_pdf_pages} ≠ plan 的 {len(sheets)} 版")
+            if stds:
+                evidence.append(f"{len(stds)} 格像素标准差 {min(stds):.1f}…{max(stds):.1f}（阈值 > {STD_MIN}）")
+
+detail = (
+    f"12 个输入（8 PDF + 4 JPG，按文件名升序送进 nupcli）→ 3 版 × 2×2 格（A4 横向 841.89×595.276pt，I7 自动切横）"
+    f" / 12 格全部 fitsInCell / scale ≤ 1.0（I3）；" + "；".join(evidence) +
+    f"。口径：等效字号的分母用 `:core` 既有默认 bodyPt={BODY_CONV:g}（FR-225 面板那把尺），"
+    f"判据 2 用显式 --up 4 --paper a4 --trim 而不是 --preset（注入格 d 只该打红 invoice_preset）；"
+    "std/DPI/容差沿用 S2-P1c 判据 3 的数字（brief 没给阈值 ⇒ 沿用上一 sprint 的口径并在此登记）"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence[:6])}"
+)
+print(json.dumps({"name": "mixed_inputs_plan", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "mixed_inputs_plan" "S4-P3 §2 混合输入腿"
+
+  # ---- 3) one_to_one_warning（brief §6 #3 / B4 / H2）：塞不下必须失败，不许静默缩放
+  python3 - "$nupcli_bin" "$samples_dir" "$dir" "$launcher_note" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
+
+nupcli, samples_dir, dir_, launcher_note = sys.argv[1:5]
+problems, evidence = [], []
+
+
+def run(args, out_pdf, out_plan):
+    for f in (out_pdf, out_plan):
+        if os.path.exists(f):
+            os.remove(f)
+    p = subprocess.run([nupcli] + args + ["-o", out_pdf, "--plan-json", out_plan],
+                       capture_output=True, text=True, timeout=180)
+    return p
+
+
+if launcher_note:
+    problems.append(launcher_note)
+
+# 格 1：A3 源页 → A4，1:1 必须塞不下（layout-spec §7.1 的 1:1 开关 = --one-to-one）
+a3 = os.path.join(samples_dir, "a3-inv.pdf")
+if not os.path.isfile(a3):
+    problems.append(f"{a3} 不存在（判据 3 的 A3 输入源页没生成）")
+else:
+    p = run(["--paper", "a4", "--up", "1", "--one-to-one", a3], f"{dir_}/a3-out.pdf", f"{dir_}/a3-out.plan.json")
+    err = (p.stderr or "").strip()
+    first = err.splitlines()[0] if err else ""
+    if p.returncode != 1:
+        problems.append(f"A3 源页 1:1：exit {p.returncode}（要 1）。H2「不许自动降到 0.99 凑过」——静默缩放必红。stderr=[{err[:160]}]")
+    if not first.startswith("one-to-one-does-not-fit:"):
+        problems.append(f"A3 源页 1:1：stderr 首行不是 code one-to-one-does-not-fit，实到 [{first[:120]}]")
+    if "1:1" not in err or "放不下" not in err:
+        problems.append(f"A3 源页 1:1：stderr 里没有人话（要含「1:1」与「放不下」），实到 [{err[:160]}]")
+    if os.path.exists(f"{dir_}/a3-out.pdf") or os.path.exists(f"{dir_}/a3-out.plan.json"):
+        problems.append("A3 源页 1:1 失败却留下了产物（out.pdf / plan.json）⇒ 失败路径没挡住产出")
+    else:
+        evidence.append("失败时没有产物（-o/--plan-json 都没写出文件）")
+    evidence.append(f"A3 腿原文：exit {p.returncode}「{first[:120]}」")
+
+# 格 2（brief 字面的对照）：A4 源页 --up 1 必须 rc=0（非 1:1 ⇒ 允许缩放，I3 封顶）
+a4 = os.path.join(samples_dir, "inv-01.pdf")
+if not os.path.isfile(a4):
+    problems.append(f"{a4} 不存在（A4 对照组没有输入）")
+else:
+    p = run(["--paper", "a4", "--up", "1", a4], f"{dir_}/a4u1-out.pdf", f"{dir_}/a4u1-out.plan.json")
+    if p.returncode != 0:
+        problems.append(f"A4 源页 --up 1：exit {p.returncode}（要 0）：{(p.stderr or p.stdout).strip()[:160]}")
+    else:
+        try:
+            plan = json.load(open(f"{dir_}/a4u1-out.plan.json", encoding="utf-8"))
+            sc = [pl["scale"] for s in plan.get("sheets") or [] for pl in s.get("placements") or []]
+            if len(sc) != 1 or not (0.0 < sc[0] <= 1.0):
+                problems.append(f"A4 源页 --up 1 的 scale 实到 {sc}（要一条、且 ≤ 1.0）")
+            else:
+                evidence.append(f"A4 腿 exit 0、scale={sc[0]:.6f}（非 1:1：允许缩放、仍 ≤ 1.0）")
+        except Exception as e:
+            problems.append(f"A4 腿的 plan.json 读不了（{e}）")
+
+# 格 3（同参数对照）：裁白边后塞得下的 A4 源页，--up 1 --one-to-one 必须 rc=0 且 scale 恰 1.0
+fit = os.path.join(samples_dir, "inv-10.pdf")      # 版式 L4 = 170×130mm，裁边后小于 A4 纵版格子 202×289mm
+if not os.path.isfile(fit):
+    problems.append(f"{fit} 不存在（1:1 塞得下的对照组没有输入）")
+else:
+    p = run(["--paper", "a4", "--up", "1", "--one-to-one", "--trim", fit],
+            f"{dir_}/a4fit-out.pdf", f"{dir_}/a4fit-out.plan.json")
+    if p.returncode != 0:
+        problems.append(f"裁边后的 A4 源页 1:1：exit {p.returncode}（要 0）⇒ 对照组也红就等于「1:1 永远红」，判据 3 失去意义：{(p.stderr or p.stdout).strip()[:160]}")
+    else:
+        try:
+            plan = json.load(open(f"{dir_}/a4fit-out.plan.json", encoding="utf-8"))
+            sc = [pl["scale"] for s in plan.get("sheets") or [] for pl in s.get("placements") or []]
+            if len(sc) != 1 or abs(sc[0] - 1.0) > 1e-9:
+                problems.append(f"裁边后的 A4 源页 1:1 的 scale 实到 {sc}（1:1 必须恰 1.0）")
+            else:
+                evidence.append("1:1 塞得下的那条 scale=1.000000 恰 1.0（不是「接近 1」）")
+        except Exception as e:
+            problems.append(f"对照组 plan.json 读不了（{e}）")
+
+detail = (
+    "三格全过：" + "；".join(evidence) +
+    "。口径：1:1 模式在现有语义里是 --one-to-one 开关（layout-spec §7.1），brief 字面只写 --up 1 ⇒ "
+    "判据把 A3 那格写成 --up 1 --one-to-one（要塞不下必须显式进 1:1），并保留 --up 1 那条对照 + 加一条同参数对照 "
+    "（裁边后塞得下的 A4 源页）证明红不是因为「1:1 永远红」"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+)
+print(json.dumps({"name": "one_to_one_warning", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "one_to_one_warning" "S4-P3 §3 1:1 告警腿"
+
+  # ---- 4) jpeg_dct_passthrough（brief §6 #4 / B5 / H3）：JPEG 原始字节直嵌，不重编码
+  python3 - "$nupcli_bin" "$samples_dir" "$dir/img-jpeg.pdf" "$dir/img-jpeg.plan.json" "$launcher_note" <<'PY' >> "$checks_file"
+import glob, json, os, re, struct, subprocess, sys
+
+nupcli, samples_dir, out_pdf, out_plan, launcher_note = sys.argv[1:6]
+RECT_TOL = 0.01          # cm 是 float32 打印出来的 ⇒ 落位矩形与 plan.rect 的允许偏差（pt）
+problems, evidence = [], []
+
+if launcher_note:
+    problems.append(launcher_note)
+
+
+def jpeg_dims(b):
+    i = 2
+    while i < len(b) - 1:
+        if b[i] != 0xFF:
+            i += 1
+            continue
+        m = b[i + 1]
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            h, w = struct.unpack(">HH", b[i + 5:i + 9])
+            return w, h
+        i += 2 + struct.unpack(">H", b[i + 2:i + 4])[0]
+    return None
+
+
+try:
+    from pypdf import PdfReader
+except Exception as e:
+    PdfReader = None
+    problems.append(f"pypdf 读不了（{e}）⇒ 产物里的图像 XObject 无法检查")
+
+sources = {}
+for path in sorted(glob.glob(os.path.join(samples_dir, "inv-*.jpg"))):
+    raw = open(path, "rb").read()
+    sources[os.path.basename(path)] = (raw, jpeg_dims(raw))
+if len(sources) != 4:
+    problems.append(f"图片样本 {len(sources)} 张（要 4）")
+
+if not problems:
+    for f in (out_pdf, out_plan):
+        if os.path.exists(f):
+            os.remove(f)
+    p = subprocess.run([nupcli, "--up", "4", "--paper", "a4", "-o", out_pdf, "--plan-json", out_plan]
+                       + [os.path.join(samples_dir, n) for n in sorted(sources)],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        problems.append(f"图片任务的 nupcli 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[:200]}")
+    elif not os.path.isfile(out_pdf):
+        problems.append(f"nupcli 退出 0 但 {out_pdf} 不在")
+    elif PdfReader is not None:
+        try:
+            plan = json.load(open(out_plan, encoding="utf-8"))
+        except Exception as e:
+            plan = None
+            problems.append(f"{out_plan} 读不了（{e}）")
+        reader = PdfReader(out_pdf)
+        if plan is not None and not problems:
+            sheets = plan.get("sheets") or []
+            if len(reader.pages) != len(sheets):
+                problems.append(f"产物 {len(reader.pages)} 页 ≠ plan 的 {len(sheets)} 版")
+            total_images = 0
+            for si, sheet in enumerate(sheets):
+                page = reader.pages[si]
+                data = page.get_contents().get_data().decode("latin-1", "ignore")
+                ops = re.findall(r"q\s+([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) cm\s+/([A-Za-z0-9]+) Do\s+Q", data)
+                placements = sheet.get("placements") or []
+                if len(ops) != len(placements):
+                    problems.append(f"版 {si + 1}：内容流里的 cm/Do 对数 {len(ops)} ≠ placements {len(placements)}")
+                xobjs = page["/Resources"].get("/XObject") or {}
+                for (a, b, c, d, e, f, res), pl in zip(ops, placements):
+                    label = str(pl.get("srcLabel", "")).split(" ")[0]
+                    if label not in sources:
+                        continue          # 这一格的输入不是 JPEG（本判据只管图片任务，不判 PDF 腿）
+                    a, b, c, d, e, f = [float(x) for x in (a, b, c, d, e, f)]
+                    obj = xobjs["/" + res].get_object()
+                    subtype = obj.get("/Subtype")
+                    filt = obj.get("/Filter")
+                    raw = obj._data
+                    src_raw, src_dims = sources[label]
+                    dims = jpeg_dims(raw)
+                    if subtype != "/Image":
+                        problems.append(f"{label}：画进版面的对象 /Subtype={subtype}（图片直嵌要的是 /Image，不是包一层 Form）")
+                    if filt != "/DCTDecode":
+                        problems.append(f"{label}：/Filter={filt}（要 /DCTDecode）")
+                    if raw != src_raw:
+                        ratio = len(raw) / len(src_raw) if src_raw else 0.0
+                        problems.append(f"{label}：内层流与源 JPEG 不是逐字节相等（{len(raw)} B vs {len(src_raw)} B，ratio {ratio:.4f}）⇒ 重编码了")
+                    if dims is None or dims != src_dims:
+                        problems.append(f"{label}：流里解出的像素尺寸 {dims} ≠ 源 {src_dims}")
+                    wh = (obj.get("/Width"), obj.get("/Height"))
+                    if wh != src_dims:
+                        problems.append(f"{label}：/Width /Height = {wh[0]}/{wh[1]} ≠ 源 {src_dims[0]}/{src_dims[1]}")
+                    corners = [(a * x + c * y + e, b * x + d * y + f) for x, y in ((0, 0), (1, 0), (0, 1), (1, 1))]
+                    xs = [q[0] for q in corners]
+                    ys = [q[1] for q in corners]
+                    got = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+                    r = pl.get("rect") or {}
+                    dev = max(abs(got[0] - r.get("x", 0)), abs(got[1] - r.get("y", 0)),
+                             abs(got[2] - r.get("w", 0)), abs(got[3] - r.get("h", 0)))
+                    if dev > RECT_TOL:
+                        problems.append(f"{label}：cm 推落位 {got[2]:.2f}×{got[3]:.2f}pt @({got[0]:.2f},{got[1]:.2f}) 与 plan.rect 偏差 {dev:.4f}pt > {RECT_TOL}（图像 XObject 的内容空间是单位正方形，必须在 ctm 前接 scale(W,H)）")
+                    total_images += 1
+                    evidence.append(f"{label} {src_dims[0]}×{src_dims[1]}px /DCTDecode {len(raw)} B == 源 {len(src_raw)} B（ratio {len(raw) / len(src_raw):.4f}）偏差 {dev:.5f}pt")
+            if total_images != len(sources):
+                problems.append(f"产物里检查到的图像 XObject {total_images} 个 ≠ 输入图片 {len(sources)} 张")
+            pdf_bytes = os.path.getsize(out_pdf)
+            src_bytes = sum(len(v[0]) for v in sources.values())
+            if pdf_bytes < src_bytes:
+                problems.append(f"产物 {pdf_bytes} B < 源字节合计 {src_bytes} B（直嵌不可能比源更小）")
+            evidence.append(f"产物 {pdf_bytes} B / 源字节合计 {src_bytes} B（四张 JPEG 全部原样在场）")
+
+if not problems and not evidence:
+    problems.append("图片腿没有任何证据（nupcli 没跑成 / 产物没读到）")
+detail = (
+    f"{len([e for e in evidence if '/DCTDecode' in e])} 张 JPEG 直嵌逐格通过：" + "；".join(evidence) +
+    "。口径：「不重编码」按最硬的读法判 = **内层流与源文件逐字节相等**（brief 给的 ±5% 同时报出来）；"
+    "另外断言 /Subtype=/Image（没有被包成 Form）、/Width /Height 与 SOF 解出的像素尺寸一致、"
+    f"cm 推出的落位与 plan.rect 偏差 ≤ {RECT_TOL}pt（cm 是 float32 写进内容流的）"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+)
+print(json.dumps({"name": "jpeg_dct_passthrough", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "jpeg_dct_passthrough" "S4-P3 §4 JPEG 直嵌腿"
+
+  # ---- 5) invoice_preset（brief §6 #5 / B6 / H4）：模板 = 参数预设；显式参数永远赢，且覆盖关系要看得见
+  python3 - "$nupcli_bin" "$samples_dir" "$dir/preset.resolved.json" "$dir/preset-explicit.resolved.json" "$launcher_note" <<'PY' >> "$checks_file"
+import json, os, subprocess, sys
+
+nupcli, samples_dir, res_preset, res_explicit, launcher_note = sys.argv[1:6]
+# brief §6 #5 的四字段（order 写的是 fwd）→ :cli/:core 的词表（across|down）。映射只在这里，不给 CLI 加别名。
+ORDER_MAP = {"fwd": "across"}
+EXPECTED = {"up": 4, "paper": "a4", "trim": True, "order": "fwd"}
+EXPLICIT_ARGS = ["--up", "2", "--paper", "a5", "--order", "down", "--no-trim"]
+EXPECTED_EXPLICIT = {"up": 2, "paper": "a5", "trim": False, "order": "down"}
+problems, evidence = [], []
+
+if launcher_note:
+    problems.append(launcher_note)
+
+src = os.path.join(samples_dir, "inv-01.pdf")
+if not os.path.isfile(src):
+    problems.append(f"{src} 不存在（模板腿没有输入）")
+
+
+def run(args, resolved_out):
+    if os.path.exists(resolved_out):
+        os.remove(resolved_out)
+    p = subprocess.run([nupcli] + args + ["--resolved-json", resolved_out, src], capture_output=True, text=True, timeout=180)
+    try:
+        params = json.load(open(resolved_out, encoding="utf-8"))
+    except Exception as e:
+        params = None
+        problems.append(f"{resolved_out} 读不了（{e}）")
+    return p, params
+
+
+if not problems:
+    p, params = run(["--preset", "invoice"], res_preset)
+    if p.returncode != 0:
+        problems.append(f"--preset invoice 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[:200]}")
+    want = dict(EXPECTED)
+    want["order"] = ORDER_MAP.get(want["order"], want["order"])       # fwd ↔ across：映射写在 detail 里
+    if params is not None and params != want:
+        problems.append(f"--preset invoice 的 resolved-json 实到 {params}，要 {want}（brief 写 order=fwd，:cli 词表 = across）")
+    elif params is not None:
+        evidence.append(f"resolved-json == {params}（brief 的 order=fwd ↔ :cli 的 across，映射在本条）")
+    if "preset invoice" not in (p.stderr or ""):
+        problems.append(f"stderr 里没有模板套用那一行，实到 [{(p.stderr or '').strip()[:160]}]")
+
+    p2, params2 = run(["--preset", "invoice"] + EXPLICIT_ARGS, res_explicit)
+    if p2.returncode != 0:
+        problems.append(f"冲突格（--preset invoice + 显式 {EXPLICIT_ARGS}）退出码 {p2.returncode}：{(p2.stderr or p2.stdout).strip()[:200]}")
+    if params2 is not None and params2 != EXPECTED_EXPLICIT:
+        problems.append(f"冲突格的 resolved-json 实到 {params2}，要 {EXPECTED_EXPLICIT}（H4：显式优先，四个字段都得能被显式盖掉）")
+    elif params2 is not None:
+        evidence.append(f"冲突格 resolved-json == {params2}（显式 --up 2 --paper a5 --order down --no-trim 全赢）")
+    err2 = (p2.stderr or "").strip()
+    if "显式参数优先" not in err2:
+        problems.append(f"冲突格的 stderr 没有「显式参数优先」那一行，实到 [{err2[:200]}]")
+    else:
+        evidence.append(f"冲突格 stderr 原文「{err2.splitlines()[0][:160] if err2 else ''}」")
+
+detail = (
+    "模板与冲突两格都过：" + "；".join(evidence) +
+    "。口径：`--preset` 只是参数预设（H4，不含几何），四字段读的是 `nupcli --resolved-json` 写出的那份文件（解析后的实际值）——"
+    "不是 plan.json（那份字节被 S2-P1c 判据 paper_log 与真打记录绑死，加顶层键会把三条真打记录全部打成红）；"
+    "`order=fwd` 与 `:cli` 的 `across` 是本分支的词表映射（映射表 " + json.dumps(ORDER_MAP, ensure_ascii=False) +
+    "），不给 `--order` 加别名（闭集是 :core 的契约）"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+)
+print(json.dumps({"name": "invoice_preset", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "invoice_preset" "S4-P3 §5 模板腿"
+
+  # ---- 6) gate_contract（brief §6 #6）：EXPECTED_S4P3 恰 5 名且与发射集合相等；skipped 在本分支算红
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S4P3 = {
+    "s3p2b_gate", "mixed_inputs_plan", "one_to_one_warning", "jpeg_dct_passthrough", "invoice_preset",
+}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S4P3) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S4P3))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S4P3)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"发射总数 = {len(EXPECTED_S4P3)} + 1（gate_contract 自己）= {len(names) + 1} 条（brief §6 抬头的「5 名 + gate_contract = 6 条发射」）；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped，"
+              "brief §6 抬头：设备/工具不在 = 红）。口径：这六条守的是「12 页 → 3 版 + 顺序 + 字号 + 1:1 不静默缩放 + JPEG 逐字节直嵌 + 模板解析」，"
+              "纸面对不对由用户目视（brief §8 #6）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S4P3)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S4P3) + 1}，实到 {len(names) + 1}）。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（workflow.md §9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S4-P3 §6 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

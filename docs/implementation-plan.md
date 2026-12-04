@@ -30,7 +30,7 @@
 | Gradle | **wrapper 锁 8.14.2（S1-P0 r2 实钉，见 gradle/wrapper/gradle-wrapper.properties；系统里另装着 gradle 9.9.3，但 verify.sh 优先 ./gradlew，不参与 gate）**（Arch `gradle` 9.9.0 可作引导） | 版本以 wrapper 为准，不用系统 gradle 构建，避免 AGP/Gradle 兼容性漂移 |
 | AGP | **8.13.2**（+ 独立 `org.jetbrains.kotlin.android` 2.4.21） | **S3-P2a 裁定**：AGP 9.1.0 的 module metadata 要求 Gradle 9（`createdBy.gradle.version=9.3.1`），而 wrapper 锁 8.14.2；能配 8.14.2 的最高线是 8.13.2。升 wrapper 到 9 是**独立决定（未做）**——它会连带改 `gradle_skeleton` 的判据口径，不许为了"版本好看"顺手升 |
 | Kotlin | **2.4.x**（Arch 仓库 2.4.21） | Compose 编译器与 Kotlin 同版本（自 2.0 起） |
-| Compose BOM | **2026.11.01**（Compose 1.13） | 需 Kotlin ≥2.2 与 `compileSdk 37.1` |
+| Compose BOM | **2026.06.01**（Compose 1.11.4 / material3 1.4.0）+ `activity-compose 1.12.4` | **S3-P2a 回退**：2026.11.01 的 AAR metadata 要求 AGP ≥9.1，与「AGP 8.13.2 + wrapper 8.14.2」裁定互斥（`checkDebugAarMetadata` 11 条红）；2026.06.01 实测 rc=0 |
 | compileSdk / targetSdk | **37.1 / 36** | 自用侧载，不受 Play 的 targetSdk 截止日约束，但跟新 SDK 能少踩坑 |
 | minSdk | **24**（Android 7.0，约覆盖 99% 设备） | PdfBox-Android 要 19+；Compose 要 21+；`ipp-client` 的 DEX 反引号问题在 3.4 已修，故不必抬到 30 |
 | 机型策略 | **通用 App，不写机型特化代码** | 实测机是**荣耀 GT80 / Android 15 / MagicOS**，但代码只用通用 API。荣耀带来的三条**测试清单**项（非设计分支）见 §4 风险 R6 |
@@ -41,7 +41,7 @@
 
 | 用途 | 选择 | 许可证 | 体积 | 理由 |
 |---|---|---|---|---|
-| **拼版（读源页 → 写成 Form XObject 嵌入新页）** | **PdfBox-Android `com.tom-roush:pdfbox-android:2.0.27.0`** | Apache-2.0 | AAR ~3.2 MB（+BouncyCastle，可 exclude 减体积） | 唯一"能改 PDF 结构 + 保矢量 + 许可证干净"的可选。API 与桌面 PDFBox **2.0.x 完全同源**（这是 §2 共享源码技巧成立的前提） |
+| **拼版（读源页 → 写成 Form XObject 嵌入新页）** | **PdfBox-Android `com.tom-roush:pdfbox-android:2.0.27.0`** | Apache-2.0 | AAR ~3.2 MB（+BouncyCastle，可 exclude 减体积） | 唯一"能改 PDF 结构 + 保矢量 + 许可证干净"的可选。**注意（S3-P2a 实测）：它不是同名空间移植**——978 个类全在 `com.tom_roush.*`，`org/apache/**` 0 个；所以 `:pdfbox` 的源码**不能**直接给 `:app` 用（§2 的"共享源码"前提已否证，见下） |
 | 桌面侧同一份代码 | `org.apache.pdfbox:pdfbox:2.0.31` | Apache-2.0 | — | 用于 `:cli` 在 Linux 上端到端验证，无需模拟器/手机。**2.0.x 是唯一在 Android 上可用的线**（3.x 的 `Loader` 重构 + `java.awt` 依赖断掉 Android），所以桌面跟 2.0.31 的最新补丁、Android 侧 `pdfbox-android` 跟它自己的 2.0.x 版本线（S3 再定具体版本） |
 | **预览渲染** | **框架自带 `android.graphics.pdf.PdfRenderer`**（API 21+） | 系统 | 0 | 只读渲染成 Bitmap 足够画预览网格；零依赖、零许可证风险。限制：不支持加密 PDF（我们生成的不加密） |
 | 图片 → PDF | JPEG **原始字节直接封成 DCTDecode 图像 XObject**（自写 ~40 行）；非 JPEG 走 `BitmapFactory` + `LosslessFactory` | — | — | 不重编码手机拍的 JPEG，省内存且不掉质量 |
@@ -102,7 +102,11 @@
 ```
 
 **`:pdfbox` 的形态（S2-P1b 裁定，2026-12-06）**：它是**真 Gradle 模块**（Kotlin/JVM），不是 `kotlin.srcDir` 拼源集——
-`:cli` 与 `:app` 都 `implementation(project(":pdfbox"))`。理由是判据要能独立跑：`pdfbox_module` 检查依赖来自
+`:cli` 用 `implementation(project(":pdfbox"))`。
+
+**S3-P2a 实测否证（2026-12-06）**：`:app` **不能**依赖 `:pdfbox`——桌面 `pdfbox 2.0.31` 的 `importPageAsForm` 无条件走 `java.awt.geom.AffineTransform`（设备上没有该类），
+而 `pdfbox-android` 是 `com.tom_roush.*` 命名空间（源码不兼容）。因此 `:app` 自带一份 **`app/pdf/` 的 loader/imposer 镜像实现**（语义对齐 `:pdfbox`），
+**几何仍严格单源**（只调 `:core` 的 `plan()`/`resolveSourceRect()`/`checkPrinterMax()`）——靠判据 `app_no_geometry` + `ondevice_plan_matches` + `ondevice_pdf_valid` 三条锁住。理由是判据要能独立跑：`pdfbox_module` 检查依赖来自
 `libs.versions.toml`、`java.awt` 零命中；拼源集的做法连"这个模块能不能编译"都没法单独问。
 PdfBox-Android 就是 PDFBox 2.0.x 的 Android 移植，API 同源，所以同一模块的 JVM 产物可直接被 Android 消费。
 收益不变：**拼版写入器在 P1 阶段就用桌面 PDFBox 在 Linux 上跑通、和 `nup.py` 逐字段比对**，

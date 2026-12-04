@@ -21,6 +21,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * E-2 的打印腿（适配器半边）：把「引擎产出的那份 PDF」**按字节**交给系统打印服务。
@@ -96,18 +98,64 @@ internal class ByteCopyPrintAdapter(
             return
         }
         val ranges = if (pages.isEmpty()) arrayOf(PageRange.ALL_PAGES) else pages
+        val total = pageCount()
+        val wanted = wantedPages(ranges, total)
         try {
             // 框架 owns 这个 fd（它在 onWrite 返回后关掉）；这里只写不关 ⇒ 用 FileDescriptor 构造（不会把 fd 一起关）
-            FileOutputStream(destination.fileDescriptor).use { out -> source.inputStream().use { it.copyTo(out) } }
+            FileOutputStream(destination.fileDescriptor).use { out ->
+                if (wanted == null) {
+                    source.inputStream().use { it.copyTo(out) } // 全份照拍（H1：不改字节）
+                } else {
+                    writeSelectedPages(source, out, wanted) // 宿主裁定 D6：按 pages 真切页
+                }
+            }
             dumpTo?.let { tee ->
                 tee.parentFile?.mkdirs()
-                FileOutputStream(tee).use { out -> source.inputStream().use { it.copyTo(out) } }
+                FileOutputStream(tee).use { out ->
+                    if (wanted == null) source.inputStream().use { it.copyTo(out) } else writeSelectedPages(source, out, wanted)
+                }
             }
             writtenRanges = ranges.joinToString(",") { "${it.start}-${it.end}" }
             callback?.onWriteFinished(ranges)
         } catch (e: Exception) {
             writeError = "把 PDF 写给打印服务时失败：${e::class.java.simpleName}：${e.message}"
             callback?.onWriteFailed(writeError)
+        }
+    }
+
+    /**
+     * 把 [ranges] 展开成 0-based 页号列表（宿主裁定 D6）。
+     * 返回 `null` = 「要的就是整份」⇒ 调用方走纯字节复制（H1 不改一个字节）；返回非空 = 只交这些页。
+     */
+    private fun wantedPages(ranges: Array<PageRange>, total: Int): List<Int>? {
+        if (total <= 0) return null
+        val wanted = linkedSetOf<Int>()
+        for (r in ranges) {
+            val from = if (r == PageRange.ALL_PAGES) 0 else r.start
+            val to = if (r == PageRange.ALL_PAGES) total - 1 else r.end
+            for (i in max(0, from)..min(total - 1, to)) wanted.add(i)
+        }
+        return if (wanted.size == total) null else wanted.toList()
+    }
+
+    /**
+     * 只重写出 [wanted] 里那些页（设备侧那份 PDF 库 = pdfbox-android 的 `com.tom_roush.*`，与 `:pdfbox` 是两份源码）。
+     * 为什么必须重拼而不是截字节流：PDF 页对象不是一段连续字节，截一段只会写出打不出东西的残品（用户实机
+     * 拓到的那张「2 页 job 只落一张」就是这么来的）。只动「选哪些页」，不动页内容 / MediaBox / Form（判据 3 与
+     * 子 gate S3-P2a 判据 6 的结构三条件照旧要过）。全份路径不走这条路 ⇒ H1「同一份字节」在真打默认路径上不变。
+     */
+    private fun writeSelectedPages(source: File, out: java.io.OutputStream, wanted: List<Int>) {
+        val src = com.tom_roush.pdfbox.pdmodel.PDDocument.load(source)
+        try {
+            val dst = com.tom_roush.pdfbox.pdmodel.PDDocument()
+            try {
+                for (index in wanted) dst.addPage(src.getPage(index))
+                dst.save(out)
+            } finally {
+                dst.close()
+            }
+        } finally {
+            src.close()
         }
     }
 }
@@ -130,8 +178,8 @@ object AppPrint {
 
     /**
      * job 名的形状（判据 4 靠它从 `dumpsys print` 里认出本次 job）：`S3P2b-<输入名>-<时间戳>`
-     * = brief §6 #4 要的「名称含时间戳/输入名」。判据 3 的那条腿用 `S3P2b-onwrite-<时间戳>`，
-     * 名字里带 `onwrite` ⇒ 台账/判据 4 一眼能分清「测 onWrite 的 job」与「真出纸的 job」。
+     * = brief §6 #4 要的「名称含时间戳/输入名」。判据 3 那条腿不造 job（宿主裁定 D7/§2 更正），所以名字里
+     * 再也不会出现 `S3P2b-onwrite-`（今晚台账里那两条是旧写法留下的）。
      */
     fun jobName(source: File): String = "S3P2b-${source.nameWithoutExtension}-${stampFormat.format(Date())}"
 
@@ -141,7 +189,7 @@ object AppPrint {
      *
      * @throws IOException 源文件不在 / `onWrite` 自己报了失败 / 目标没落地
      */
-    fun dumpOnWrite(source: File, target: File): Pair<Long, String> {
+    fun dumpOnWrite(source: File, target: File, ranges: Array<PageRange> = arrayOf(PageRange.ALL_PAGES)): Pair<Long, String> {
         if (!source.isFile) throw IOException("要打印的那份文件不在盘上了：${source.path}")
         target.parentFile?.mkdirs()
         if (target.exists() && !target.delete()) throw IOException("删不掉旧的 ${target.path}")
@@ -150,7 +198,7 @@ object AppPrint {
             target,
             ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE,
         )
-        adapter.onWrite(arrayOf(PageRange.ALL_PAGES), fd, CancellationSignal(), null)
+        adapter.onWrite(ranges, fd, CancellationSignal(), null)
         adapter.writeError?.let { throw IOException("onWrite 失败：$it") }
         if (!target.isFile) throw IOException("onWrite 没有把字节写到 ${target.path}")
         return target.length() to "ranges=${adapter.writtenRanges}（直调 onWrite，无 print job）"
@@ -201,5 +249,10 @@ object AppPrint {
 
     /** brief §2 E-2 / §7 H2：A4 纵向 + 其余默认，**不指定**自定义 media（S5 才碰直连 IPP）。 */
     private fun attributes(): PrintAttributes =
-        PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
+        PrintAttributes.Builder()
+            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+            // 宿主裁定 D5（2026-12-04）：显式单面。不设 duplex 时走的是服务默认（实测 Honor 默认单面），
+            // 但「一版一张纸」是我们要写死的属性而不是默认行为 ⇒ 明写 DUPLEX_MODE_NONE。
+            .setDuplexMode(PrintAttributes.DUPLEX_MODE_NONE)
+            .build()
 }

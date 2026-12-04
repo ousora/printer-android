@@ -18,7 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
@@ -269,7 +272,8 @@ private fun NetworkPrintScreen(state: UiState) {
                     state.previewNote?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     state.previewBitmap?.let {
                         Text("预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）")
-                        Image(bitmap = it, contentDescription = "拼版预览", modifier = Modifier.fillMaxWidth())
+                        // 宿主裁定 D8：预览限高。不限高的话 A4 预览在 GT80 上占 3/4 屏，把打印按钮顶到屏幕外
+                        Image(bitmap = it, contentDescription = "拼版预览", modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp))
                     }
                 }
                 is RunResult.Fail -> Text("失败：${result.text}", color = MaterialTheme.colorScheme.error)
@@ -280,6 +284,9 @@ private fun NetworkPrintScreen(state: UiState) {
                 Button(onClick = { state.printRequested = true }) { Text("打印（系统打印服务）") }
                 state.printNote?.let { Text(it) }
             }
+
+            // 宿主裁定 D8：底部留白 ⇒ 滚到底时按钮与提示不会被系统导航条/屏底磨掉
+            Spacer(modifier = Modifier.fillMaxWidth().height(28.dp))
         }
 
         state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }

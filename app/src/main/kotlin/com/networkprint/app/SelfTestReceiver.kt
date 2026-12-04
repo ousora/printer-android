@@ -3,6 +3,7 @@ package com.networkprint.app
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.print.PageRange
 import android.util.Log
 import com.networkprint.core.PageOrder
 import java.io.File
@@ -92,9 +93,19 @@ class SelfTestReceiver : BroadcastReceiver() {
             Log.i(TAG, "selftest preview ${png.path} ${pxW}x${pxH} src=${pdf.path}")
         }
         if (flag(intent, EXTRA_PRINTDUMP)) {
-            val dump = File(outDir, "print.pdf")
-            val (bytes, note) = AppPrint.dumpOnWrite(pdf, dump)
-            Log.i(TAG, "selftest printdump ${dump.path} ${bytes}B $note src=${pdf.path}")
+            // 宿主裁定 D6：允许自检传页范围（1-based，与 pdfinfo / pdftoppm / pdftotext 同口径）⇒
+            // 没传 = 整份照拍（落 `print.pdf`，字节 sha256 必须与 out.pdf 同值）；
+            // 传了 = 只交那些页（落 `print.cut.pdf`，页数必须等于范围里的页数）。
+            val rangesText = extra(intent, EXTRA_RANGES)
+            val ranges = pageRanges(rangesText)
+            if (ranges == null) {
+                Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT}：--es ranges 读不出页范围（要的是「2-2」这种 a-b，1-based）：${rangesText}")
+                return EngineRun.RC_INPUT
+            }
+            val cut = !rangesText.isNullOrBlank()
+            val dump = File(outDir, if (cut) "print.cut.pdf" else "print.pdf")
+            val (bytes, note) = AppPrint.dumpOnWrite(pdf, dump, ranges.toTypedArray())
+            Log.i(TAG, "selftest printdump ${dump.path} ${bytes}B $note src=${pdf.path} ranges=${rangesText ?: "ALL"}")
         }
         if (flag(intent, EXTRA_PRINT)) {
             val job = extra(intent, EXTRA_JOB) ?: AppPrint.jobName(pdf)
@@ -152,6 +163,29 @@ class SelfTestReceiver : BroadcastReceiver() {
 
     private fun flag(intent: Intent, key: String): Boolean = extra(intent, key)?.toBoolean() == true
 
+    /**
+     * 宿主裁定 D6：把 `--es ranges "2-2"`（**1-based**，与 `pdfinfo` / `pdftoppm` / `pdftotext` 同口径）转成框架的
+     * 0-based [PageRange]。不传 = 全份（[PageRange.ALL_PAGES]）；写歪了 = `null`（调用方记 rc，不静默当成「全份」）。
+     */
+    private fun pageRanges(text: String?): List<PageRange>? {
+        if (text.isNullOrBlank()) return listOf(PageRange.ALL_PAGES)
+        val out = mutableListOf<PageRange>()
+        for (part in text.split(",")) {
+            val piece = part.trim()
+            if (piece.isEmpty()) continue
+            if (piece.equals("all", ignoreCase = true)) {
+                out += PageRange.ALL_PAGES
+                continue
+            }
+            val m = Regex("^(\\d+)(?:-(\\d+))?$").matchEntire(piece) ?: return null
+            val from = m.groupValues[1].toInt()
+            val to = (if (m.groupValues[2].isBlank()) m.groupValues[1] else m.groupValues[2]).toInt()
+            if (from < 1 || to < from) return null
+            out += PageRange(from - 1, to - 1)
+        }
+        return if (out.isEmpty()) listOf(PageRange.ALL_PAGES) else out
+    }
+
     companion object {
         /** logcat 过滤口径：`adb logcat -d -s NetworkPrint:*`（brief §5）。 */
         const val TAG = "NetworkPrint"
@@ -168,6 +202,8 @@ class SelfTestReceiver : BroadcastReceiver() {
         const val EXTRA_PRINT = "print"
         const val EXTRA_JOB = "jobname"
         const val EXTRA_DIRECT_PDF = "directpdf"
+        /** 宿主裁定 D6：`--es ranges "2-2"`（1-based） ⇒ `onWrite` 只交那些页。 */
+        const val EXTRA_RANGES = "ranges"
         /** release 构建里收到这个广播时的 rc（不是版面失败，是「这条路不存在」）。 */
         const val RC_DISABLED = 78
     }

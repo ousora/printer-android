@@ -5002,6 +5002,25 @@ if [ "$sprint" = "S3-P2b" ]; then
   dev_in=/sdcard/Android/data/$pkg/files/in/a4doc.pdf
   dev_out=/sdcard/Android/data/$pkg/files/S3a
   round_tsv=$dir/round.tsv                    # 判据 2/3 各写一行：本轮产物与 sha256
+
+  # 读设备自报日志的方式（本分支自己的发现，2026-12-04）：这台荣耀的主日志缓冲几秒就被 sensors-hal 刷爆，
+  # 「广播完再 `adb logcat -d`」经常读不到我们那两行（今晚判据 2/3 的间歇红就是这么来的，手工立刻重跑就绿）。
+  # 改成：广播前先把读者挂上（`adb logcat -s NetworkPrint` 写文件），跑完再停 ⇒ 读到的是本轮发的行。
+  # 这不是放宽判据：要读的行一个字没少，读不到仍然红。
+  log_pid=""
+  start_log_capture() {
+    : > "$1"
+    timeout "${2:-180}" adb -s "$device" logcat -s NetworkPrint > "$1" 2>&1 &
+    log_pid=$!
+    sleep 2
+  }
+  stop_log_capture() {
+    if [ -n "$log_pid" ]; then
+      kill "$log_pid" 2>/dev/null || true
+      wait "$log_pid" 2>/dev/null || true
+    fi
+    log_pid=""
+  }
   sample_list=$dir/samples.tsv
   print_log=$dir/print-jobs.tsv
   cells_tsv=$dir/cells.tsv                    # 判据 2 的逐格数字（报告 §2 读这一份，不另写一份）
@@ -5123,9 +5142,8 @@ PY
     if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" "$dev_out/preview.png" > "$dir/rm-preview-verify.txt" 2>&1; then
       p2="$p2 rm -f 的 rc=0 但设备上三份产物还在（ls 原文 [$(tr '\n' ' ' < "$dir/rm-preview-verify.txt")]）⇒ 不是本轮独占；";
     fi
-    timeout 60 adb -s "$device" shell logcat -c > "$dir/logcat-clear.txt" 2>&1
-    clear_rc=$?
-    if [ $clear_rc -ne 0 ]; then p2="$p2 adb logcat -c 失败（exit $clear_rc）⇒ 设备自报的 selftest rc 绑不到本轮；"; fi
+    start_log_capture "$dir/logcat.preview.txt" 300
+    if [ ! -f "$dir/logcat.preview.txt" ]; then p2="$p2 日志捕获没启动（$dir/logcat.preview.txt 不存在）⇒ 设备自报的 selftest rc 绑不到本轮；"; fi
     timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 \
       -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" \
       --es input "$dev_in" --ei up "$task_up" --es order "$task_order" --es paper "$task_paper" \
@@ -5145,7 +5163,7 @@ PY
       fi
     done
     if [ "$pulled" != "yes" ]; then p2="$p2 广播后 60 s 内 plan.json/out.pdf/preview.png 没同时拉到非空文件（最后一次 pull exit $pull_rc：$(tr '\n' ' ' < "$dir/pull-preview.txt" | tail -c 200)）；"; fi
-    timeout 60 adb -s "$device" logcat -d -s NetworkPrint > "$dir/logcat.preview.txt" 2>&1
+    stop_log_capture
     selftest_line=$(grep -E 'selftest rc=0' "$dir/logcat.preview.txt" 2>/dev/null | tail -1 | tr -d '\r')
     preview_line=$(grep -E 'selftest preview ' "$dir/logcat.preview.txt" 2>/dev/null | tail -1 | tr -d '\r')
     if [ -z "$selftest_line" ]; then p2="$p2 本轮 logcat 里没有 selftest rc=0 那一行（清过缓冲区后原文尾 [$(tail -c 200 "$dir/logcat.preview.txt" | tr '\n' ' ')]）⇒ 产物没绑上这次广播；"; fi
@@ -5366,9 +5384,8 @@ PY
     if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" "$dev_out/print.pdf" > "$dir/rm-printdump-verify.txt" 2>&1; then
       p3="$p3 rm -f 的 rc=0 但设备上那三份还在（ls 原文 [$(tr '\n' ' ' < "$dir/rm-printdump-verify.txt")]）⇒ 不是本轮独占；";
     fi
-    timeout 60 adb -s "$device" shell logcat -c > "$dir/logcat-clear-printdump.txt" 2>&1
-    clear3_rc=$?
-    if [ $clear3_rc -ne 0 ]; then p3="$p3 adb logcat -c 失败（exit $clear3_rc）⇒ 设备自报绑不到本轮；"; fi
+    start_log_capture "$dir/logcat.printdump.txt" 300
+    if [ ! -f "$dir/logcat.printdump.txt" ]; then p3="$p3 日志捕获没启动（$dir/logcat.printdump.txt 不存在）⇒ 设备自报绑不到本轮；"; fi
     timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 \
       -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" \
       --es input "$dev_in" --ei up "$task_up" --es order "$task_order" --es paper "$task_paper" \
@@ -5388,7 +5405,7 @@ PY
       fi
     done
     if [ "$pulled3" != "yes" ]; then p3="$p3 广播后 75 s 内 plan.json/out.pdf/print.pdf 没同时拉到非空文件（最后一次 pull exit $pull3_rc：$(tr '\n' ' ' < "$dir/pull-printdump.txt" | tail -c 200)）——print.pdf 没落地就是 onWrite 没被调或没写完；"; fi
-    timeout 60 adb -s "$device" logcat -d -s NetworkPrint > "$dir/logcat.printdump.txt" 2>&1
+    stop_log_capture
     selftest3_line=$(grep -E 'selftest rc=0' "$dir/logcat.printdump.txt" 2>/dev/null | tail -1 | tr -d '\r')
     dump_line=$(grep -E 'selftest printdump ' "$dir/logcat.printdump.txt" 2>/dev/null | tail -1 | tr -d '\r')
     if [ -z "$selftest3_line" ]; then p3="$p3 本轮 logcat 里没有 selftest rc=0 那一行（原文尾 [$(tail -c 200 "$dir/logcat.printdump.txt" | tr '\n' ' ')]）；"; fi
@@ -5396,7 +5413,29 @@ PY
     if [ -n "$p3" ]; then
       add_check "print_adapter_writes" "false" "红（设备腿没成立，不进字节/结构核对）：$p3 广播原文 [$(tr '\n' ' ' < "$dir/broadcast.printdump.txt" | tail -c 160)]；本轮设备日志 [${dump_line:-无}]；闸门：$bind_note"
     else
-      python3 - "$dir/printdump-round/print.pdf" "$dir/printdump-round/out.pdf" "$dir/printdump-round/plan.json" "$round_tsv" "$input_pdf" "$selftest3_line" "$dump_line" "$bind_note" <<'PY' >> "$checks_file"
+      # 宿主裁定 D6（2026-12-04）的第二条腿：同一台机器上再跑一次「只交第 2 页」（`--es ranges 2-2`，1-based）
+      # ⇒ 落 print.cut.pdf。这条腿不造 job、不弹界面（与主腿同机制），验的是「onWrite 按 pages 真切页」：
+      # 旧写法整份照拍而声明页数按 plan 报 ⇒ 服务打第二页时拿不到页（用户实机捉到「2 页 job 只落一张、只显示第 2 页」）。
+      rm -rf "$dir/printdump-cut-round"; mkdir -p "$dir/printdump-cut-round"
+      timeout 120 adb -s "$device" shell rm -f "$dev_out/print.cut.pdf" > /dev/null 2>&1
+      start_log_capture "$dir/logcat.printdump.cut.txt" 240
+      timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 \
+        -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" \
+        --es input "$dev_in" --ei up "$task_up" --es order "$task_order" --es paper "$task_paper" \
+        --es margin "$task_margin" --ez printdump true --es ranges 2-2 > "$dir/broadcast.printdump.cut.txt" 2>&1
+      cut_bcast_rc=$?
+      cut_pull="no"
+      for _ in $(seq 1 25); do
+        sleep 3
+        timeout 120 adb -s "$device" pull "$dev_out/plan.json" "$dev_out/out.pdf" "$dev_out/print.cut.pdf" "$dir/printdump-cut-round" > "$dir/pull-printdump-cut.txt" 2>&1
+        if [ $? -eq 0 ] && [ -s "$dir/printdump-cut-round/plan.json" ] && [ -s "$dir/printdump-cut-round/out.pdf" ] && [ -s "$dir/printdump-cut-round/print.cut.pdf" ]; then
+          cut_pull="yes"; break
+        fi
+      done
+      stop_log_capture
+      cut_line=$(grep -E 'selftest printdump .*print\.cut\.pdf' "$dir/logcat.printdump.cut.txt" 2>/dev/null | tail -1 | tr -d '\r')
+      cut_note="bcast_exit=$cut_bcast_rc pull=$cut_pull 广播原文 [$(tr '\n' ' ' < "$dir/broadcast.printdump.cut.txt" | tail -c 120)] 本轮日志 [${cut_line:-无}]"
+      python3 - "$dir/printdump-round/print.pdf" "$dir/printdump-round/out.pdf" "$dir/printdump-round/plan.json" "$round_tsv" "$input_pdf" "$selftest3_line" "$dump_line" "$bind_note" "$dir/printdump-cut-round/print.cut.pdf" "$dir/printdump-cut-round/out.pdf" "$dir/printdump-cut-round/plan.json" "$cut_note" <<'PY' >> "$checks_file"
 import hashlib, json, os, re, sys
 
 try:
@@ -5410,6 +5449,7 @@ except Exception as e:
 
 print_p, out_p, plan_p, round_p, src_pdf = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 selftest_line, dump_line, bind_note = sys.argv[6], sys.argv[7], sys.argv[8]
+cut_p, cut_out_p, cut_plan_p, cut_note = sys.argv[9], sys.argv[10], sys.argv[11], sys.argv[12]
 TOL_PT, MIN_FORM = 1e-3, 200
 DO_RE = re.compile(rb"/([A-Za-z0-9_.]+)[ \t\n]+Do")
 
@@ -5518,14 +5558,93 @@ for i, page in enumerate(rd.pages):
         evidence.append(f"p{i + 1} {name}: 无 /Matrix｜/BBox={bb}｜流 {fb} B")
     evidence.append(f"p{i + 1}: MediaBox {box} 页流 {len(raw)} B × Form {len(drawn)} 个")
 
+# ---- 宿主裁定 D6（2026-12-04）：「onWrite 按 pages 真切页」的那条腿（--es ranges 2-2 ⇒ print.cut.pdf）----
+cut_evidence = []
+cut_missing = [p for p in (cut_p, cut_out_p, cut_plan_p) if not (os.path.isfile(p) and os.path.getsize(p) > 0)]
+if cut_missing:
+    problems.append(f"D6 的切页腿缺产物：{cut_missing}（{cut_note}）")
+elif "print.cut.pdf" not in cut_note:
+    problems.append(f"D6 的切页腿本轮没自报 print.cut.pdf 那一行 ⇒ 产物绑不上这次广播（{cut_note}）")
+else:
+    try:
+        cut_plan = json.load(open(cut_plan_p, encoding="utf-8"))
+        cut_rd = PdfReader(cut_p)
+        cut_src = PdfReader(cut_out_p)
+    except Exception as e:
+        problems.append(f"D6 切页腿的产物读不了：{e}（{cut_note}）")
+    else:
+        csheets = cut_plan.get("sheets") or []
+        if len(cut_src.pages) != len(csheets):
+            problems.append(f"D6：本轮 out.pdf 有 {len(cut_src.pages)} 页 ≠ plan 的版数 {len(csheets)}（切页腿自己那一轮不自洽）")
+        if len(cut_rd.pages) != 1:
+            problems.append(f"D6：onWrite 收到 ranges=2-2 却写出 {len(cut_rd.pages)} 页（要恰好 1 页）⇒ 没按 pages 切")
+        if sha(cut_p) == sha(cut_out_p):
+            problems.append("D6：print.cut.pdf 与整份 out.pdf 字节相同 ⇒ 根本没切页（旧写法的症状）")
+        else:
+            cut_evidence.append(f"字节不同（cut {os.path.getsize(cut_p)} B vs 整份 {os.path.getsize(cut_out_p)} B）⇒ 真动过页")
+        if len(csheets) >= 2 and len(cut_rd.pages) == 1:
+            sh2 = csheets[1]
+            page = cut_rd.pages[0]
+            box = nums(page.get("/MediaBox")) if page.get("/MediaBox") is not None else None
+            if box is None or abs(box[2] - sh2["widthPt"]) > TOL_PT or abs(box[3] - sh2["heightPt"]) > TOL_PT:
+                problems.append(f"D6：切出来的那页 MediaBox {box} ≠ plan 第 2 版 ({sh2['widthPt']}, {sh2['heightPt']}) ⇒ 切错了页")
+            else:
+                cut_evidence.append(f"切出来的那页 MediaBox {box} == plan 第 2 版")
+            cont = page.get("/Contents")
+            raw_cut = b""
+            if cont is not None:
+                items = cont if isinstance(cont, ArrayObject) else [cont]
+                for it in items:
+                    obj = it.get_object() if hasattr(it, "get_object") else it
+                    try:
+                        raw_cut += obj.get_data()
+                    except Exception:
+                        pass
+            res = page.get("/Resources")
+            res = res.get_object() if hasattr(res, "get_object") else res
+            xo = res.get("/XObject") if res is not None else None
+            xo = xo.get_object() if hasattr(xo, "get_object") else xo
+            drawn_cut = []
+            if xo is not None:
+                for m in DO_RE.finditer(raw_cut):
+                    ref = xo.get("/" + m.group(1).decode())
+                    if ref is None:
+                        continue
+                    obj = ref.get_object()
+                    if str(obj.get("/Subtype")) == "/Form":
+                        drawn_cut.append(("/" + m.group(1).decode(), obj))
+            want = len(sh2.get("placements") or [])
+            if len(drawn_cut) != want:
+                problems.append(f"D6：切出来的那页只有 {len(drawn_cut)} 个 Form，plan 第 2 版有 {want} 个 placement ⇒ 页内容不完整")
+            for name, form in drawn_cut:
+                if "/Matrix" in form:
+                    problems.append(f"D6：切出来的那页 Form {name} 带 /Matrix：切页不许再乘变换（I5）")
+                fb = len(form.get_data()) if hasattr(form, "get_data") else 0
+                if fb < MIN_FORM:
+                    problems.append(f"D6：切出来的那页 Form {name} 流只有 {fb} B（<{MIN_FORM}）⇒ 切页把矢量内容切掉了")
+            def page_text(reader, idx):
+                try:
+                    return " ".join((reader.pages[idx].extract_text() or "").split())
+                except Exception:
+                    return ""
+            t_cut, t_src = page_text(cut_rd, 0), page_text(cut_src, 1)
+            if not t_cut or not t_src:
+                problems.append(f"D6：文本读不出来（切页 {len(t_cut)} 字 / out 第 2 页 {len(t_src)} 字）⇒ 无法证明切的就是第 2 页")
+            elif t_cut != t_src:
+                problems.append(f"D6：切出来的页文本 ≠ out.pdf 第 2 页（cut={t_cut[:60]!r} vs src={t_src[:60]!r}）")
+            else:
+                cut_evidence.append(f"切出来的页文本 == out.pdf 第 2 页（{len(t_cut)} 字：{t_cut[:48]}…）")
+        cut_evidence.append(f"本轮切页腿自报 [{cut_note}]")
+
 detail = (
     f"字节同值 + 结构三条件全过（照 S2-P1b/S3-P2a 的口径）：{len(sheets)} 页 = 本轮 plan 的版数、每页 MediaBox = plan 的 w/h（±{TOL_PT}）、"
     f"每个 Form XObject 无 /Matrix 且 /BBox = 来源页 MediaBox、Form 流 ≥{MIN_FORM} B、版面页不带 /Rotate（I5）；"
     + "；".join(evidence) +
+    f"；D6（按 pages 真切页）另跑了一轮 ranges=2-2：" + "；".join(cut_evidence) +
     f"；本轮 plan-json sha256={plan_sha[:12]}…（与预览腿同值 = 同一轮同一份版面）；本轮设备自报两行 [{selftest_line}] / [{dump_line}]；"
-    f"这条腿的 job 叫 S3P2b-onwrite-<时间戳> 且写完就 PrintJob.cancel() ⇒ 不出纸（不占 brief §0 的纸额度）；{bind_note}"
+    f"两条腿都是直调 onWrite（不造 print job、不弹系统打印界面、不出纸 ⇒ 不占 brief §0 的纸额度，宿主裁定 D7/§2 更正）；{bind_note}"
     if not problems else
-    "红：" + " ｜ ".join(problems[:10])
+    "红：" + " ｜ ".join(problems[:10]) + f"（切页腿现场：{cut_note}）"
 )
 print(json.dumps({"name": "print_adapter_writes", "ok": not problems, "detail": detail}, ensure_ascii=False))
 PY
@@ -5542,10 +5661,31 @@ PY
   #      「不可机械验证」，注入格换成 c1（塞一条不存在的 label）/ c2（把某行 creation_time 改成别的值）。
   timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
   dumpsys_rc=$?
-  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" <<'PYEOF' >> "$checks_file"
+  # 宿主裁定 D7 的更正口径（2026-12-04）：判据 4 不拿 `local_id=PDF printer` 当红（实测每条 job 块都是这个值，
+  # 它指的是对话框宿主而不是目的打印机）；要核的是「环境前置」= `discovery_service` 里真有一台 203.0.113.100。
+  # 实测：`discovery_service` 块只在打印服务在发现（界面开着）时存在 ⇒ 没抓到就先触发一次发现：开荣耀的
+  # 「打印机管理」界面（`am`，不派发 job、不出纸）→ 重新 dump → 收尾 force-stop。前台有打印预览界面时不许触发。
+  discover_note="没触发发现（本轮 dumpsys 里已有 discovery_service 块）"
+  if [ "$adb_ok" = "yes" ] && ! grep -q 'discovery_service={' "$dumpsys_print" 2>/dev/null; then
+    if timeout 30 adb -s "$device" shell dumpsys window 2>/dev/null | grep -q PrintPreviewActivity; then
+      discover_note="没触发发现：前台是打印预览界面（用户可能正要点）⇒ 不开别的界面；本轮 dumpsys 里没有 discovery_service 块"
+    else
+      timeout 60 adb -s "$device" shell am start -n com.hihonor.printassistant/com.hihonor.print.ui.printer.LocalPrinterManagerActivity > "$dir/start-printer-manager.txt" 2>&1
+      sleep 6
+      timeout 60 adb -s "$device" shell dumpsys print > "$dumpsys_print" 2>&1
+      dumpsys_rc=$?
+      timeout 60 adb -s "$device" shell am force-stop com.hihonor.printassistant > /dev/null 2>&1
+      if grep -q 'discovery_service={' "$dumpsys_print" 2>/dev/null; then
+        discover_note="触发过一次发现（am start 荣耀打印机管理界面 → 重新 dump → 收尾 force-stop；原文见 $dir/start-printer-manager.txt）"
+      else
+        discover_note="触发过发现但 dumpsys 里仍没有 discovery_service 块（am 原文见 $dir/start-printer-manager.txt）"
+      fi
+    fi
+  fi
+  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" "$discover_note" <<'PYEOF' >> "$checks_file"
 import json, os, subprocess, sys
 
-log_path, list_path, dump_path, dump_rc_raw, adb_ok, device = sys.argv[1:7]
+log_path, list_path, dump_path, dump_rc_raw, adb_ok, device, discover_note = sys.argv[1:8]
 MIN_DETAIL_LINES = 3          # 每个 job 至少递出 label / print_job_id / state 三行原文
 PRINT_UI = "com.hihonor.printassistant"
 PAPER_WORDS = ("true", "false")   # 宿主裁定 D9：只这两个字面，不许 yes/no/0/1
@@ -5608,16 +5748,26 @@ def service_list_block(header):
 
 active_block = service_list_block("actives_services=[")
 disabled_block = service_list_block("disabled_services=[")
-printer_lines = []
+disc_block = []
 for i, l in enumerate(dump_lines):
     if l.strip() == "discovery_service={":
-        for sub in dump_lines[i + 1:i + 40]:
+        for sub in dump_lines[i + 1:i + 60]:
             s = sub.strip()
             if s.startswith("capabilities={"):
                 break
-            if s.startswith(("name=", "description=", "status=")):
-                printer_lines.append(s)
+            disc_block.append(s)
         break
+printer_lines = [s for s in disc_block if s.startswith(("name=", "description=", "status="))]
+# D7 更正后的环境前置：必须有一台走 com.hihonor.printservice 的真打印机（= 203.0.113.100），缺失 = 红
+WANT_ENV = ("package_name=com.hihonor.printservice", "name=Lenovo LJ2268W (00:11:22)", "description=203.0.113.100")
+missing_env = [w for w in WANT_ENV if w not in disc_block]
+if missing_env:
+    problems.append(
+        f"环境前置不成立：`discovery_service` 块里缺 {' / '.join(missing_env)}（本轮拓到 {len(disc_block)} 行发现信息）"
+        f"⇒ 「设备上没有可用的真打印机（不能往 203.0.113.100 出纸）」不能当绿（brief §7 H6）。{discover_note}"
+    )
+else:
+    evidence.append("环境前置绿：discovery_service 里有 " + " ｜ ".join(w for w in WANT_ENV if w in disc_block))
 
 our_queued = []
 for rec in records:
@@ -5675,7 +5825,8 @@ else:
 
 detail = (
     f"真打记录 {len(records)} 条，逐条在 `adb shell dumpsys print` 里找到 job 块且 creation_time 逐字相等：" + "；".join(evidence) +
-    f"。出纸通道：actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；打印机行 [{' '.join(printer_lines) or '本轮 dumpsys 里没有 discovery_service 块 ⇒ 当时没有打印界面在发现打印机（发现只在界面开着时跑），不是“没配打印机”：配了哪台见 tmp/S3-P2b/dumpsys-now.txt 的 name=Lenovo LJ2268W / description=203.0.113.100'}]。"
+    f"。出纸通道（D7 更正口径：job 块里的 `local_id=PDF printer` 指的是对话框宿主（com.android.printspooler/PrintActivity），不是目的打印机，所以不当判据）："
+    f"actives_services=[{', '.join(active_block) or '读不出'}]／disabled_services=[{', '.join(disabled_block) or '无'}]；发现到的打印机 [{' '.join(printer_lines) or '本轮 dumpsys 里没读到'}]；{discover_note}。"
     f"dumpsys 共 {len(dump_lines)} 行（落盘 {dump_path}）。{ui_note}。"
     "口径（宿主裁定 D9）：这条守「job 真存在 + 名字与 creation_time 都对得上本轮记录」，不证明纸本身（state 是 spooler 状态机），"
     "也不做活体派发探针（那会每次弹界面 + 留机械清不掉的 queued job）"

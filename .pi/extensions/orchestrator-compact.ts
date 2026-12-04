@@ -7,11 +7,20 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  * contextWindow 写的是 **1,000,000**，但 token plan 实际只给 ~256k，超限报 429。
  * 所以这里按 **计划的真实上限 256k** 判定，不信目录值（见 PLAN_TOKEN_LIMIT）。
  *
- * 触发线（先过冷却闸，再看任一命中）：
- *   冷却：距上次压缩基线新增 < MIN_GAP_TOKENS 就不压（防空转）
- *   A) 占用：tokens >= window * COMPACT_AT_PERCENT（256k × 0.88 ≈ 225k）
- *   B) 增量：距基线新增 >= COMPACT_ON_GROWTH_TOKENS
- * 兜底：pi 内置阈值压缩（.pi/settings.json 的 compaction.reserveTokens）
+ * 触发线（2026-12-04 改成**单一绝对阈值**，用户定的 200k）：
+ *
+ *	  tokens >= min(COMPACT_AT_TOKENS, window * 0.92)
+ *
+ * 后面那个 0.92 只在窗口小于 ~217k 的模型上兼价用，免得 200k 永远够不到而上限先撞。
+ *
+ * 原先还有一条「较上次压缩基线新增 ≥ 60k 就压」的增量闸，**已删除**。原因有实测数据：
+ * 摘要本身会逐轮变大（11.7k → 24.4k 字符），压完留下的基线升到 ~50-60k，于是增量闸
+ * 总比 88% 占用闸先撞，触发点一路往低漂 —— 本会话 7 次压缩分别发生在
+ * 208k / 201k / 132k / 126k / 107k / 108k / 116k。在 256k 的真实计划上限下 110k 起压
+ * 等于白丢一半上下文，摘要轮次越多早期细节丢得越狠，对无人值守 sprint 纯负收益。
+ *
+ * 兜底：pi 内置阈值压缩（`.pi/settings.json` 的 compaction.reserveTokens）。
+ * 注意它算出来是 1M − 30k = 970k，在本模型上**兜不到**，所以这条扩展就是主闸。
  *
  * ⚠ 三条保命规则（2026-12-03 事故：本扩展在后台子进程里崩溃，把整个 sprint 打挂）：
  *   R1 **子进程一律不启用**：项目扩展会被 pi-subagents 的后台 child 一起加载，
@@ -23,9 +32,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  */
 
 const PLAN_TOKEN_LIMIT = 256_000; // token plan 的真实上下文上限（目录申报 1M 是假的，2026-12-03 用户订正）
-const COMPACT_AT_PERCENT = 0.88; // ≈225k 起压，留余量给请求本身
-const COMPACT_ON_GROWTH_TOKENS = 60_000;
-const MIN_GAP_TOKENS = 20_000; // 冷却
+const COMPACT_AT_TOKENS = 200_000; // 触发线（2026-12-04 用户定）
+const SMALL_WINDOW_FALLBACK_PERCENT = 0.92; // 窗口 < ~217k 时改用比例，不让 200k 够不到
+const HARD_LIMIT_PERCENT = 0.95; // 压缩没能把上下文降下来时的兜底：过线就再开枪，不等装填
 const SKIP_FOR_CHILDREN = true;
 
 const log = (msg: string) => {
@@ -59,8 +68,8 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 
-	let lowWater: number | null = null; // 上次压缩后的上下文基线
-	let pendingBaseline = false; // 压缩刚结束，等第一个已知 usage 设基线
+	let armed = true; // 触发后置 false，等到 token 真的降下来（压缩生效）才重新装填
+	let hardShot = false; // 硬上限兜底每一轮只允许开一次，避免在 243k 上方逐轮重跑摘要
 	let inFlight = false;
 
 	const startCompact = (ctx: ExtensionContext, why: string) => {
@@ -86,14 +95,10 @@ export default function (pi: ExtensionAPI) {
 				customInstructions: `${why}。${INSTRUCTIONS}`,
 				onComplete: () => {
 					inFlight = false;
-					pendingBaseline = true;
-					lowWater = null;
 					log("压缩完成，继续推进");
 				},
 				onError: (error: unknown) => {
 					inFlight = false;
-					pendingBaseline = true;
-					lowWater = null;
 					log(`压缩失败（交给 pi 内置阈值兜底）：${(error as Error)?.message ?? String(error)}`);
 				}
 			});
@@ -114,23 +119,23 @@ export default function (pi: ExtensionAPI) {
 
 			// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
 			const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
+			const trigger = Math.min(COMPACT_AT_TOKENS, Math.floor(window * SMALL_WINDOW_FALLBACK_PERCENT));
 
-			if (pendingBaseline) {
-				pendingBaseline = false;
-				lowWater = tokens;
+			if (tokens < trigger) {
+				armed = true; // 压缩已生效（或还没到线），随时可以再开枪
+				hardShot = false;
 				return;
 			}
-			if (lowWater === null) lowWater = tokens;
-			const growth = tokens - lowWater;
-			if (growth < MIN_GAP_TOKENS) return; // 冷却
+			const overHard = tokens >= Math.floor(window * HARD_LIMIT_PERCENT);
+			if (overHard && hardShot) return; // 已经为撞上限补过一枪，不逐轮烧摘要
+			if (!armed && !overHard) return; // 未看到回落，不连开；但撞上限了就得开枪
+			if (overHard) hardShot = true;
+			armed = false;
 
-			if (tokens >= window * COMPACT_AT_PERCENT) {
-				startCompact(ctx, `占用 ${((tokens / window) * 100).toFixed(0)}%（${tokens}/${window}，计划上限）`);
-				return;
-			}
-			if (growth >= COMPACT_ON_GROWTH_TOKENS) {
-				startCompact(ctx, `较上次压缩新增 ${growth} tokens`);
-			}
+			startCompact(
+				ctx,
+				`已到 ${tokens.toLocaleString()} tokens（触发线 ${trigger.toLocaleString()} / 窗口 ${window.toLocaleString()}）`,
+			);
 		} catch (error) {
 			inFlight = false;
 			log(`turn_end 内部异常，已吞掉：${(error as Error)?.message ?? String(error)}`);
@@ -143,8 +148,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			try {
 				const extra = (args ?? "").trim();
-				lowWater = null;
-				pendingBaseline = false;
+				armed = false; // 手动触发不等回落，直接开枪
 				startCompact(ctx, extra ? `手动触发：${extra}` : "手动触发");
 			} catch (error) {
 				log(`compact-now 失败：${(error as Error)?.message ?? String(error)}`);

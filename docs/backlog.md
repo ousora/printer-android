@@ -85,3 +85,17 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 | 2 | `--label slot` 打印 `slot {i+1}`（枚举序号），与 `--golden` 导出的物理格号 `r*cols+c` 不一致 | r1 裁定遗留 | S3（UI 前统一） |
 | 3 | `:cli:compileKotlin` 现为 `NO-SOURCE`（`cli/` 无源码），判据只要求该行存在；`:cli` 真写代码后自然变真执行 | verify r2 §4 | S2（无需动作） |
 | 4 | 规格效力类型表（`锁基准语义` / `锁引擎行为` / `锁基准未被编辑`）是 S2 Kotlin 单测的复用依据，照表实现，不许照抄"已机械执行"这句笼统话 | brief §6.1；layout-spec §6-I6/§9.5-3 | S2 |
+
+## S2-P0b 基准 v2（锚点升版，verify r2 的选题；纸张 0）
+
+加这些端到端用例**必然打穿** `golden_baseline_hash`（现值 `bdc49f87…`），所以单独成段：
+同一 commit 里改 `tools/verify.sh` 的写死常量 + `docs/decisions.md` 记升版理由 + 旧值留档。
+
+1. `--paper a4 --up 1 --allow-upscale`（`cap=+∞` 路径，scale>1）
+2. `--paper a4 --up 3 --order down`（奇质数 ⇒ 只允许 1×3/3×1，最能证伪整除判据写错）
+3. `--paper a4 --up 4 --margin 0`（顶格退化；`2·margin` 漏乘只在 0 上暴露）
+4. `--paper a4 --up 2 --reverse`（loader 页序面，S2-P1 复用同一派生逻辑）
+5. `--paper a4 --up 4 --orientation landscape --rotate auto --trim`（非零原点×横排×旋转叠加）
+6. `--paper a4 --up 4 --orientation landscape --gutter 6`（gutter × 强制方向）
+7. `a.pdf b.pdf c.pdf --up 6`（3 文档跨文档分块；现有最多 2 doc）
+

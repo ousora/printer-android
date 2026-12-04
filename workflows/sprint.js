@@ -227,9 +227,12 @@ while (round <= maxFixRounds) {
   history.push({ round: round, verify_passed: v.passed === true });
   if (!lastVerify.ok || v.passed !== true) {
     if (round >= maxFixRounds) {
+      // 与正常结束、review_blocked 保持同一形状：条数 + 短名字 + 指针，不回整包 checks（6 KB）
       return {
         sprint: sprint, state: "verify_failed", rounds: round,
-        verify: v, report: lastVerify ? lastVerify.outputReference : null, history: history
+        failedChecks: ((v || {}).checks || []).filter(function (c) { return !c.ok; }).map(function (c) { return c.name; }),
+        report: lastVerify ? lastVerify.outputReference : null,
+        fullReport: "tmp/verify." + sprint + ".json", history: history
       };
     }
     emit("验收未过，进入修复轮 " + (round + 1));

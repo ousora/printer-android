@@ -19,6 +19,14 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  * 208k / 201k / 132k / 126k / 107k / 108k / 116k。在 256k 的真实计划上限下 110k 起压
  * 等于白丢一半上下文，摘要轮次越多早期细节丢得越狠，对无人值守 sprint 纯负收益。
  *
+ * **触发点必须是"run 已结束"（2026-12-06 实测事故）**：pi 的 turn_end 是**每个模型回合**都发
+ * （run 还在跑，后面还有工具/后续回复），此时调 ctx.compact() 会**打断正在跑的 turn**：
+ * 会话里留下 `content:[] / stopReason:"aborted" / errorMessage:"Operation aborted"` 的空 assistant
+ * 消息，用户看到的就是"自动压缩之后会话被打断"，得手打"继续"。证据：10 次压缩里 4 次前面紧跟
+ * 这种空 aborted 消息，且全库 aborted 消息 100% 后面就是 compaction（0 例外）。
+ * 所以：到线只置 pending，真正压缩放到 `agent_settled`（"no automatic retry, compaction, or queued
+ * continuation will run"）；只有撞硬上限（run 里再涨一轮就会 429）才允许当场压 —— 被打断也比 429 强。
+ *
  * 兜底：pi 内置阈值压缩（`.pi/settings.json` 的 compaction.reserveTokens）。
  * 注意它算出来是 1M − 30k = 970k，在本模型上**兜不到**，所以这条扩展就是主闸。
  *
@@ -69,6 +77,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	let armed = true; // 触发后置 false，等到 token 真的降下来（压缩生效）才重新装填
+	let pending = false; // 已到线，但等 run 结束（agent_settled）再压，避免打断正在跑的 turn
 	let hardShot = false; // 硬上限兜底每一轮只允许开一次，避免在 243k 上方逐轮重跑摘要
 	let inFlight = false;
 
@@ -108,37 +117,68 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	// 读 token / 窗口 / 触发线；数值未知返回 null（不动）
+	const measure = (ctx: ExtensionContext) => {
+		const usage = ctx.getContextUsage();
+		const tokens = usage?.tokens ?? null;
+		if (tokens === null) return null;
+		// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
+		const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
+		const trigger = Math.min(COMPACT_AT_TOKENS, Math.floor(window * SMALL_WINDOW_FALLBACK_PERCENT));
+		return { tokens, window, trigger, overHard: tokens >= Math.floor(window * HARD_LIMIT_PERCENT) };
+	};
+
 	pi.on("turn_end", (_event, ctx) => {
 		// R3：整段包起来，扩展绝不允许把进程带崩
 		try {
 			if (inFlight) return;
 			if (!ctx.hasUI) return; // 只在交互式编排会话里做
-			const usage = ctx.getContextUsage();
-			const tokens = usage?.tokens ?? null;
-			if (tokens === null) return; // 数值未知就不动
-
-			// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
-			const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
-			const trigger = Math.min(COMPACT_AT_TOKENS, Math.floor(window * SMALL_WINDOW_FALLBACK_PERCENT));
+			const m = measure(ctx);
+			if (!m) return;
+			const { tokens, window, trigger, overHard } = m;
 
 			if (tokens < trigger) {
 				armed = true; // 压缩已生效（或还没到线），随时可以再开枪
+				pending = false;
 				hardShot = false;
 				return;
 			}
-			const overHard = tokens >= Math.floor(window * HARD_LIMIT_PERCENT);
-			if (overHard && hardShot) return; // 已经为撞上限补过一枪，不逐轮烧摘要
-			if (!armed && !overHard) return; // 未看到回落，不连开；但撞上限了就得开枪
-			if (overHard) hardShot = true;
+			if (overHard) {
+				// run 里再涨一轮就会 429：宁可打断这一轮也要压（429 是整轮白跑，还没有摘要）
+				if (hardShot) return;
+				hardShot = true;
+				armed = false;
+				pending = false;
+				startCompact(
+					ctx,
+					`已到 ${tokens.toLocaleString()} tokens，撞硬上限 ${Math.floor(window * HARD_LIMIT_PERCENT).toLocaleString()}（窗口 ${window.toLocaleString()}）`
+				);
+				return;
+			}
+			if (!armed) return; // 未看到回落就再置一次 pending 只会刷日志
 			armed = false;
-
-			startCompact(
-				ctx,
-				`已到 ${tokens.toLocaleString()} tokens（触发线 ${trigger.toLocaleString()} / 窗口 ${window.toLocaleString()}）`,
-			);
+			pending = true;
+			log(`已到 ${tokens.toLocaleString()} tokens（触发线 ${trigger.toLocaleString()}）→ 等 run 结束后压缩`);
 		} catch (error) {
 			inFlight = false;
 			log(`turn_end 内部异常，已吞掉：${(error as Error)?.message ?? String(error)}`);
+		}
+	});
+
+	// 只有在 run 完全结束（不会再有重试/压缩/排队的续跑）时压缩，才不会打断任何 turn
+	pi.on("agent_settled", (_event, ctx) => {
+		try {
+			if (!pending || inFlight) return;
+			pending = false;
+			const m = measure(ctx);
+			if (!m || m.tokens < m.trigger) return; // 期间上下文已回落，不压
+			startCompact(
+				ctx,
+				`run 结束，已到 ${m.tokens.toLocaleString()} tokens（触发线 ${m.trigger.toLocaleString()} / 窗口 ${m.window.toLocaleString()}）`
+			);
+		} catch (error) {
+			inFlight = false;
+			log(`agent_settled 内部异常，已吞掉：${(error as Error)?.message ?? String(error)}`);
 		}
 	});
 

@@ -201,3 +201,27 @@ open(p, "w").write(txt)         # 2) 最后一步才开写句柄
 
 **`emit()` 的进度只在最终通知里回显**，父级拿不到中间态 —— 所以"看着它跑"是错觉，
 中途要看状态只能用 `subagent({action:"status", id})` 一次性查，不要轮询。
+
+### 9.ι 在 run 里触发压缩 = 打断会话（2026-12-06）
+
+**症状**：自动压缩之后会话停在半路，没有最终回复，得人打一句"继续"/"什么情况"才动。
+
+**证据**（`~/.pi/agent/sessions/` 三份 jsonl，10 次压缩逐条比对）：
+4 次压缩前紧跟着一条**空** assistant 消息 —— `content: []`、`stopReason: "aborted"`、
+`errorMessage: "Operation aborted"`、`usage` 全 0、`durationMs: 0`；而全库**所有** aborted 消息
+后面 100% 是 compaction（0 例外）。判据是它前一条是不是 `toolResult`：若是，说明 run 还在跑
+（模型还要再发一次请求），此时压就把这一轮拍死；若是完整 assistant 回复，就没被打断。
+
+**根因**：pi 的 `turn_end` 是**每个模型回合**都发（不是"用户请求结束"），run 还在继续；
+在这个事件里调 `ctx.compact()` 会 abort 当前 run。文档原话：`agent_end` 不是最终空闲信号，
+要用 `agent_settled`（"no automatic retry, compaction, or queued continuation will run"）。
+
+**规矩**：
+1. 到线（200k）只置 `pending`，真正压缩放到 `agent_settled`；`ctx.isIdle()` 在 `turn_end` 里恒为 false，
+   所以"加个 isIdle 判断"等于永远不压，别那样写。
+2. 只有撞硬上限（窗口 × 0.95）才允许在 run 中当场压 —— 被打断也比 429 强（429 是整轮白跑且没有摘要），
+   且每轮只许开一次枪（`hardShot`）。
+3. 诊断"会话莫名停了"先跑：读会话 jsonl，找 `stopReason: "aborted"`，看它后面跟的是不是 compaction。
+
+**自测**（不启真实会话）：用 pi 自带的 jiti 加载扩展 + 假 pi/ctx 打一遍状态机
+（150k 不动 / 210k turn_end 只置 pending / 210k settled 开一枪 / 未回落不再开 / 250k 当场压且只一次）。

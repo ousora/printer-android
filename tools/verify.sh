@@ -1049,11 +1049,15 @@ PY
   # 效力 = **锁引擎行为（单元断言）**，不是锁基准语义：输入是 runner 里的合成值，`tests/golden` 不是这些数字的来源。
   # 期望字面量**手写在本脚本里**，来源逐条注明（docs/layout-spec.md §0.1 纸名表 / §2.1 格子公式 / §3.1 枚举顺序 /
   # §3.2 extras / §3.3 目标函数）；写死之前由 tmp/calc_literals.py 把规格公式机械执行一遍对账（报告 §1），
-  # **不许从引擎输出或 tests/golden 反抄**。比较档 1e-6 = §2.1 的「数值比对」档（两侧都是 r6 量化值）。
-  python3 - "$runner_json" <<'PY' >> "$checks_file"
+  # **不许从引擎输出或 tests/golden 反抄**。比较档 = §2.1 的 `scale` 档（从顶部 tol_json 取，不在此写数字）。
+  python3 - "$runner_json" "$tol_json" <<'PY' >> "$checks_file"
 import json, sys
 
-TOL = 1e-6
+# 档位从顶部那份 §2.1 表派生（verify r1 的 B-3：同类硬编码文案全仓抹平）。本块的期望与 runner 产物
+# 都是 r6 量化值 ⇒ 吃 scale 档（1e-6）；不在块里另写一份数字，也不拿 ctmEF/cell 的宽档。
+EXPECTED_TOL = json.loads(sys.argv[2])
+TIER_NAME = "scale"
+TOL = EXPECTED_TOL[TIER_NAME]
 CRITERIA = ["orientation_forced_literals", "gutter_literals", "rotate_auto_literals",
             "paper_table_literals", "layout_options_sequence", "tie_prefers_first_candidate",
             "upscale_literals"]
@@ -1309,7 +1313,7 @@ emit("tie_prefers_first_candidate", bad,
 # I3 / §3.2：`cap = allowUpscale ? +∞ : 1.0`，且 cap 在**每个候选**上都应用（不是只在最后裁剪）。
 # 期望值由 §2.1 公式手算（margin=4mm=11.338583pt、a4 纵 595.276×841.890、gutter=0）+ §3.1 枚举序 +
 # §3.3 取 key 最大并列取先者，逐项等于 tmp/calc_upscale_literals.py（把规格公式机械重算的第三实现），
-# **不从引擎输出或 tests/golden 反拄**。比较档 1e-6 = brief §6.2 的 `placement.scale / sheet.minScale` 档。
+# **不从引擎输出或 tests/golden 反拄**。比较档 = §2.1 的 `scale` 档（脚本顶部 tol_json 那份表派生，不在这块里写数字）。
 #   UP1 a4/up1/300×300：cell 572.598835×819.212835（宽是限制边）→ off 封顶 1.0；on = 572.598835/300 = 1.908663
 #   UP2 a4/up2/100×100：候选 (1,2)/(2,1)×两向，最大 key 落在纵 (1,2)，cell 572.598835×409.606417（高是限制边）
 #         → on = 409.606417/100 = 4.096064；四候选全被 1.0 封顶 ⇒ off 取枚举里先出现的纵 (1,2)
@@ -1376,7 +1380,7 @@ for cid, w in EXPECT_UPSCALE.items():
     seg.append(f"{cid}({w['src']}) off {off.get('cols')}×{off.get('rows')} scale={off.get('minScale')} "
                f"→ on {on.get('cols')}×{on.get('rows')} scale={on.get('minScale')}")
 emit("upscale_literals", bad,
-     "同一合成输入在 allowUpscale=false / =true 下必须分叉（§2.1 公式手算、scale 档 1e-6）：" + "；".join(seg)
+     f"同一合成输入在 allowUpscale=false / =true 下必须分叉（§2.1 公式手算、{TIER_NAME} 档 {TOL:g}）：" + "；".join(seg)
      + "。把 cap 写死 1.0（= 删掉 +∞ 分支）⇒ on 侧降到 1.0 红；"
        "把 `s = min(s, cap)` 只在产出阶段裁剪、不在每个候选上应用 ⇒ UP3-off 会被选到横向 841.890×595.276 红")
 PY

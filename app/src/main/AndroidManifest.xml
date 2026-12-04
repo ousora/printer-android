@@ -2,7 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 零 uses-permission：输入走 SAF（content://，复制进 app 自己的 cache），
          产物落在 getExternalFilesDir（app 私有外部目录，不需要存储权限）。 -->
+    <!-- android:name=".NetworkPrintApp"：只为记「最近一个还活着的 Activity」（AppActivities.kt）——
+         打印只能从 Activity 出发（实测：application context 调 PrintManager.print 抛
+         IllegalStateException("Can print only from an activity")）。 -->
     <application
+        android:name=".NetworkPrintApp"
         android:label="NetworkPrint"
         android:theme="@style/Theme.NetworkPrint">
         <activity

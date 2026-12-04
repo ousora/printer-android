@@ -1,6 +1,8 @@
 package com.networkprint.app
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -8,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -29,16 +32,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.networkprint.core.Papers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * `:app` 的唯一 Activity（brief §2 D-1）：两个状态 —— 未选文件 / 已选文件 + 参数面板。
- * 不做预览渲染、不做打印（brief §3：那是 P2b/S4）。
+ * `:app` 的唯一 Activity（brief §2 D-1 + S3-P2b §2 E-1/E-2/E-3）：
+ * 未选文件 → 已选文件（可多选）+ 参数面板 + 预览 + 「打印」按钮。
+ *
+ * 这里只有 UI 与 SAF/协程的编排；算法与产物都来自 [EngineRun] 那一条管线（S3-P2a 的复用点）：
+ * 预览渲的是 `out.pdf`（[AppPreview]），打印送的是同一份 `out.pdf` 的字节（[AppPrint]）——
+ * brief §7 H1「预览与打印同一份 PDF」在这一页里就是「两处都从同一个 [RunResult.Ok.outPdfFile] 出发」。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,50 +60,109 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 页内状态。Compose 直接观察这些字段（`by mutableStateOf`），参数一改就重算（H6）。 */
+/** 页内状态。Compose 直接观察这些字段（`by mutableStateOf`），参数一改就重算（H6 + E-1 的防抖）。 */
 private class UiState {
-    var inputPath: String? by mutableStateOf(null)
-    var inputLabel: String by mutableStateOf("")
+    var inputs: List<String> by mutableStateOf(emptyList())
+    var inputLabels: String by mutableStateOf("")
     var params by mutableStateOf(PrintParams())
     var marginText by mutableStateOf("4")
     var notice: String? by mutableStateOf(null)
     var result: RunResult? by mutableStateOf(null)
+    /** E-3 的进度面：SAF 返回的 URI / 已复制进 cache 几个（>1 个文件或 >10 页时才显示，H5）。 */
+    var pickedUris: List<Uri> by mutableStateOf(emptyList())
+    var copiedCount: Int by mutableStateOf(0)
+    var busy: Boolean by mutableStateOf(false)
+    var previewBitmap: ImageBitmap? by mutableStateOf(null)
+    var previewNote: String? by mutableStateOf(null)
+    var printRequested: Boolean by mutableStateOf(false)
+    var printNote: String? by mutableStateOf(null)
+    /** 上一轮版面吃掉的源页数 = H5 那个「>10 页」门槛的读数。 */
+    var sourcePages: Int by mutableStateOf(0)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NetworkPrintScreen(state: UiState) {
     val context = LocalContext.current
-    // D-4「选文件」走 SAF（不是 ACTION_VIEW）：不额外开 exported 的 intent-filter，
-    // 也不要求「所有文件访问」权限。SAF 给的是 content:// ⇒ 复制到 cache 后交给 loader
-    // （`:pdfbox` 的 load 收文件路径，不收 URI；这是 plan §2「Android 专有的留在 :app」那一半）。
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        runCatching { copyToCache(context, uri) }
-            .onSuccess { (label, path) ->
-                state.inputLabel = label
-                state.inputPath = path
-                state.notice = null
-                state.result = null
+    // D-4「选文件」走 SAF（不是 ACTION_VIEW）：不额外开 exported 的 intent-filter，也不要求「所有文件访问」权限。
+    // SAF 给的是 content:// ⇒ 复制到 cache 后交给 loader（设备侧那份 load 收文件路径，不收 URI）。
+    // E-3（C2 欠账）：GetContent → OpenMultipleDocuments = 一次能选多个 PDF。
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        state.copiedCount = 0
+        state.pickedUris = uris
+    }
+
+    // 复制这活儿在 LaunchedEffect 里跑（key = 这次选中的 URI 列表）：IO 在 Dispatchers.IO，
+    // 一次选几十份时主线程不排队（E-3 的「不 ANR」），状态回写留在主线程。
+    LaunchedEffect(state.pickedUris) {
+        val uris = state.pickedUris
+        if (uris.isEmpty()) return@LaunchedEffect
+        state.busy = true
+        val picked = ArrayList<Pair<String, String>>()
+        var failure: String? = null
+        for ((index, uri) in uris.withIndex()) {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val copied = copyToCache(context, uri)
+                    // 持久授权：这份文件下次还能在同一页里选到（SAF 的默认授权只活过一次启动）
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    copied
+                }
             }
-            .onFailure { e ->
-                state.inputPath = null
-                state.notice = "选文件失败：${e::class.java.simpleName}：${e.message}"
-            }
+            outcome
+                .onSuccess { (label, path) ->
+                    picked += label to path
+                    state.copiedCount = index + 1
+                }
+                .onFailure { e ->
+                    failure = "选文件失败（第 ${index + 1} 个）：${e::class.java.simpleName}：${e.message}"
+                }
+        }
+        state.inputLabels = picked.joinToString(" + ") { it.first }
+        state.inputs = picked.map { it.second }
+        state.notice = failure
+        state.result = null
+        state.previewBitmap = null
+        state.previewNote = null
+        state.busy = false
+    }
+
+    // E-2 的打印腿：按钮只置一个请求位，真正的派发（要主线程 + 等回执）在 LaunchedEffect 的 IO 线程里跑
+    LaunchedEffect(state.printRequested) {
+        if (!state.printRequested) return@LaunchedEffect
+        val printable = (state.result as? RunResult.Ok)?.outPdfFile
+        if (printable == null) {
+            state.printRequested = false
+            state.printNote = "先算出一版版面，再点打印（现在没有可打印的 PDF）"
+            return@LaunchedEffect
+        }
+        val job = AppPrint.jobName(printable)
+        state.printNote = "送打中…（job=$job）"
+        // dispatchPrint 把派发投到 main looper 再等回执 ⇒ 必须在后台线程调（在主线程调 = 自己等自己）
+        val problem = withContext(Dispatchers.IO) { AppPrint.dispatchPrint(context, printable, job) }
+        state.printRequested = false
+        state.printNote = problem
+            ?: "已送进系统打印服务（job=$job）：请在弹出的打印界面里点「打印」"
     }
 
     Column(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("NetworkPrint —— N-up 拼版（S3-P2a：只算不印）", style = MaterialTheme.typography.titleMedium)
-        OutlinedButton(onClick = { picker.launch("application/pdf") }) {
-            Text(if (state.inputLabel.isEmpty()) "选 PDF 文件" else "已选：${state.inputLabel}")
+        Text("NetworkPrint —— N-up 拼版（S3-P2b：预览 + 系统打印）", style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(onClick = { picker.launch(arrayOf("application/pdf")) }) {
+            Text(if (state.inputLabels.isEmpty()) "选 PDF 文件（可多选）" else "已选：${state.inputLabels}")
         }
 
-        val input = state.inputPath
-        if (input == null) {
-            Text("还没选文件。选一个 PDF 之后，这里会出现「几版 / 每版几格 / 等效字号」。")
+        val inputs = state.inputs
+        if (inputs.isEmpty()) {
+            Text("还没选文件。选一个 PDF 之后，这里会出现「几版 / 每版几格 / 等效字号」与预览。")
         } else {
             Text("档位（FR-219 只有 1/2/4/6/9）")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -141,30 +210,70 @@ private fun NetworkPrintScreen(state: UiState) {
                     modifier = Modifier.width(180.dp),
                 )
                 Column {
-                    Switch(
-                        checked = state.params.trim,
-                        onCheckedChange = { state.params = state.params.copy(trim = it) },
-                    )
-                    Text("裁白边")
+                    // 宿主裁定 D3-A（硬要求）：设备侧没有裁白边那把尺（没有 ghostscript 的 %%BoundingBox，
+                    // `AppPdfLoader.load` 对 trim=true 抛 IOException），所以这条摆成**诚实的禁用**：
+                    // 勾不动，旁边一句人话，点击不会走到那条 IOException 才报错。
+                    Switch(checked = false, enabled = false, onCheckedChange = { })
+                    Text("裁白边（本机不可用）")
                 }
             }
+            Text(TRIM_UNAVAILABLE_TEXT, color = MaterialTheme.colorScheme.error)
             if (state.marginText.toDoubleOrNull() == null || state.marginText.toDoubleOrNull()!! < 0.0) {
                 Text("边距要非负数字（mm）", color = MaterialTheme.colorScheme.error)
             }
-            if (state.params.trim) {
-                // 设备侧的裁白边需要 ghostscript（`:pdfbox` 的 gsBBoxes），本机没有这条路（brief §3 不许改 :pdfbox）：
-                // 文案提前说明，实际失败仍然由 EngineRun 的 IOException 分支给原文（D-5：不崩、不静默）。
-                Text("裁白边在手机上还没实现（需要 ghostscript）：打开会得到下面那条错误。")
+
+            if (state.busy && (state.pickedUris.size > 1 || state.sourcePages > PROGRESS_PAGE_THRESHOLD)) {
+                // H5：只有多文件 / >10 页才显示进度（一闪而过的进度条反而像卡住）
+                Text("进度：已读入 ${state.copiedCount}/${state.pickedUris.size} 个文件 · 上一轮版面 ${state.sourcePages} 页")
             }
 
-            // 参数一改就重算（H6）：算在 Dispatchers.IO，主线程只拿结果（100 页文档不 ANR）。
-            LaunchedEffect(input, state.params) {
-                state.result = withContext(Dispatchers.IO) { EngineRun.run(context, listOf(input), state.params) }
+            // 参数一改就重算（H6）：key 变化会取消上一次没跑完的计算 ⇒ 只算最后一次改动；
+            // 改动后先等 DEBOUNCE_MS 再开算 = E-1 的防抖（边距逐字输入不会每敲一个字重算一遍）。
+            LaunchedEffect(inputs, state.params) {
+                state.busy = true
+                delay(DEBOUNCE_MS)
+                val result = withContext(Dispatchers.IO) { EngineRun.run(context, inputs, state.params) }
+                state.result = result
+                (result as? RunResult.Ok)?.plan?.let { plan ->
+                    state.sourcePages = plan.sheets.sumOf { it.placements.size }
+                }
+                // E-1 的预览腿：渲这一轮 out.pdf 的第 1 页（与打印送出去的同一份字节）
+                var bitmap: ImageBitmap? = null
+                var note: String? = null
+                if (result is RunResult.Ok) {
+                    val png = AppPreview.pngFile(context)
+                    val outcome = withContext(Dispatchers.IO) {
+                        runCatching {
+                            AppPreview.renderFirstPage(result.outPdfFile, png)
+                            BitmapFactory.decodeFile(png.path)
+                        }
+                    }
+                    bitmap = outcome.getOrNull()?.asImageBitmap()
+                    note = outcome.exceptionOrNull()?.let { "预览失败：${it.message}" }
+                        ?: if (outcome.isSuccess && bitmap == null) "预览失败：渲出来了但读不回位图（${png.path}）" else null
+                }
+                state.previewBitmap = bitmap
+                state.previewNote = note
+                state.busy = false
             }
+
             when (val result = state.result) {
                 null -> Text("计算中…")
-                is RunResult.Ok -> ResultLine(result)
+                is RunResult.Ok -> {
+                    ResultLine(result)
+                    state.previewNote?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    state.previewBitmap?.let {
+                        Text("预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）")
+                        Image(bitmap = it, contentDescription = "拼版预览", modifier = Modifier.fillMaxWidth())
+                    }
+                }
                 is RunResult.Fail -> Text("失败：${result.text}", color = MaterialTheme.colorScheme.error)
+            }
+
+            // E-2 的打印按钮：PrintManager → 系统打印服务；界面上的「打印」由**用户**点（H3）
+            if ((state.result as? RunResult.Ok) != null) {
+                Button(onClick = { state.printRequested = true }) { Text("打印（系统打印服务）") }
+                state.printNote?.let { Text(it) }
             }
         }
 
@@ -189,7 +298,7 @@ private fun ResultLine(result: RunResult.Ok) {
     }
 }
 
-/** content:// → `cacheDir/in/<displayName>`（`:pdfbox` 的 load 只收文件路径）。 */
+/** content:// → `cacheDir/in/<displayName>`（设备侧那份 load 只收文件路径）。 */
 private fun copyToCache(context: Context, uri: Uri): Pair<String, String> {
     val name = queryDisplayName(context, uri) ?: "picked.pdf"
     val dir = File(context.cacheDir, "in").apply { mkdirs() }
@@ -207,3 +316,17 @@ private fun queryDisplayName(context: Context, uri: Uri): String? =
         val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
         if (index < 0) null else cursor.getString(index)
     }
+
+/**
+ * E-1 的防抖窗口（毫秒）。取 120 而不是 300：300 是 brief 给「参数改动后多久重算」的上限，
+ * 把合流窗口设在其内 ⇒ 最后一次改动后 120 ms 开算，仍在 300 ms 内；
+ * 逐字输入边距时，中间的每一次改动都会被下一次取消（`LaunchedEffect` 的 key 语义）。
+ */
+private const val DEBOUNCE_MS = 120L
+
+/** H5：进度只在「多文件」或「>10 页」时出现。 */
+private const val PROGRESS_PAGE_THRESHOLD = 10
+
+/** 宿主裁定 D3-A 的文案半边：裁白边在桌面端做，手机只预览 + 打印已经拼好的那份。 */
+private const val TRIM_UNAVAILABLE_TEXT =
+    "手机上暂不支持裁白边：请先在桌面端用 nupcli --trim 预裁并把版面拼好，再把那份 PDF 传上来预览与打印。"

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.networkprint.core.PageOrder
+import java.io.File
 import kotlin.concurrent.thread
 
 /**
@@ -16,6 +17,15 @@ import kotlin.concurrent.thread
  * IO 走后台线程：`onReceive` 在主线程，`PDDocument.load` + 求解 100 页文档会 ANR。
  * `goAsync()` 让 receiver 的 result（`setResultCode`/`setResultData`）能在后台线程里落，
  * 广播本身不被当场掐掉。
+ *
+ * S3-P2b 加的四条 extra（判据 2/3/4 的入口，仍走 [EngineRun] 那条管线，不另开一条）：
+ *  · `--ez preview true` → 渲本轮 `out.pdf` 的第 1 页到 `S3a/preview.png`（判据 2）；
+ *  · `--ez printdump true` → 一个真 print job 驱动 `ByteCopyPrintAdapter.onWrite` 落 `S3a/print.pdf`，然后
+ *    `PrintJob.cancel()`（判据 3；这条腿出字节不出纸）；
+ *  · `--ez print true` [+ `--es jobname <名>`] → 真送打（判据 4；界面上的「打印」仍由**用户**点，H3）；
+ *  · `--es directpdf <设备上的路径>` → 跳过引擎，直接对这份**已经拼好**的 PDF 做上面三条腿。
+ *    这条是宿主裁定 D3-A：裁白边产物由 Linux 侧 `nupcli --trim` 产出后 `adb push` 上来，
+ *    设备侧不算裁边尺（`AppPdfLoader` 的 trim 缺口照旧）。
  */
 class SelfTestReceiver : BroadcastReceiver() {
 
@@ -28,14 +38,33 @@ class SelfTestReceiver : BroadcastReceiver() {
         }
         val pending = goAsync()
         val input = extra(intent, EXTRA_INPUT)
+        val directPdf = extra(intent, EXTRA_DIRECT_PDF)
         val params = paramsFrom(intent)
         thread(name = "selftest") {
             val rc = try {
-                if (input.isNullOrBlank()) {
-                    Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT}：缺 --es input <pdf 路径>")
-                    EngineRun.RC_INPUT
-                } else {
-                    report(EngineRun.run(context, listOf(input), params))
+                when {
+                    !directPdf.isNullOrBlank() -> {
+                        // D3-A 的腿：这份 PDF 已经在 Linux 侧拼好（含 --trim），设备只预览 + 送打
+                        val artifact = File(directPdf)
+                        if (!artifact.isFile) {
+                            Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT}：--es directpdf 指的文件不在盘上：$directPdf")
+                            EngineRun.RC_INPUT
+                        } else {
+                            Log.i(TAG, "selftest direct=1 artifact=${artifact.path}（跳过引擎，不算裁边尺）")
+                            legs(context, artifact, intent)
+                        }
+                    }
+                    input.isNullOrBlank() -> {
+                        Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT}：缺 --es input <pdf 路径>")
+                        EngineRun.RC_INPUT
+                    }
+                    else -> {
+                        val result = EngineRun.run(context, listOf(input), params)
+                        val pdf = (result as? RunResult.Ok)?.outPdfFile
+                        val runRc = report(result)
+                        if (pdf == null || runRc != EngineRun.RC_OK) runRc
+                        else legs(context, pdf, intent)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "selftest rc=${EngineRun.RC_UNEXPECTED}：${e::class.java.simpleName} ${e.message}", e)
@@ -48,6 +77,36 @@ class SelfTestReceiver : BroadcastReceiver() {
             pending.setResultData(rc.toString())
             pending.finish()
         }
+    }
+
+    /**
+     * P2b 的三条腿（预览 / `onWrite` 落盘 / 送打）。都吃**同一份** [pdf]：判据 2 与判据 3 因此量的是
+     * 同一轮、同一份字节（H1）。没给任何 flag 时什么都不做 ⇒ S3-P2a 的判据语义不变。
+     * 失败一律记 rc（不静默）：文案进 logcat，判据靠 logcat 的本轮 `selftest rc=` 绑定。
+     */
+    private fun legs(context: Context, pdf: File, intent: Intent): Int {
+        val outDir = EngineRun.outDir(context)
+        if (flag(intent, EXTRA_PREVIEW)) {
+            val png = AppPreview.pngFile(context)
+            val (pxW, pxH) = AppPreview.renderFirstPage(pdf, png)
+            Log.i(TAG, "selftest preview ${png.path} ${pxW}x${pxH} src=${pdf.path}")
+        }
+        if (flag(intent, EXTRA_PRINTDUMP)) {
+            val dump = File(outDir, "print.pdf")
+            val (bytes, note) = AppPrint.dumpViaPrintJob(context, pdf, dump)
+            Log.i(TAG, "selftest printdump ${dump.path} ${bytes}B $note src=${pdf.path}")
+        }
+        if (flag(intent, EXTRA_PRINT)) {
+            val job = extra(intent, EXTRA_JOB) ?: AppPrint.jobName(pdf)
+            val problem = AppPrint.dispatchPrint(context, pdf, job)
+            if (problem != null) {
+                Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT} $problem")
+                return EngineRun.RC_INPUT
+            }
+            // 判据 4 的绑定行：job 名必须在这里出现过一次，才算「本轮送出去的」
+            Log.i(TAG, "selftest print job=$job src=${pdf.path}")
+        }
+        return EngineRun.RC_OK
     }
 
     private fun report(result: RunResult): Int = when (result) {
@@ -91,6 +150,8 @@ class SelfTestReceiver : BroadcastReceiver() {
 
     private fun extra(intent: Intent, key: String): String? = intent.extras?.get(key)?.toString()
 
+    private fun flag(intent: Intent, key: String): Boolean = extra(intent, key)?.toBoolean() == true
+
     companion object {
         /** logcat 过滤口径：`adb logcat -d -s NetworkPrint:*`（brief §5）。 */
         const val TAG = "NetworkPrint"
@@ -101,6 +162,12 @@ class SelfTestReceiver : BroadcastReceiver() {
         const val EXTRA_PAPER = "paper"
         const val EXTRA_MARGIN = "margin"
         const val EXTRA_TRIM = "trim"
+        // S3-P2b（判据 2/3/4 + 裁定 D3-A）
+        const val EXTRA_PREVIEW = "preview"
+        const val EXTRA_PRINTDUMP = "printdump"
+        const val EXTRA_PRINT = "print"
+        const val EXTRA_JOB = "jobname"
+        const val EXTRA_DIRECT_PDF = "directpdf"
         /** release 构建里收到这个广播时的 rc（不是版面失败，是「这条路不存在」）。 */
         const val RC_DISABLED = 78
     }

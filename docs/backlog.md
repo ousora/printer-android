@@ -183,3 +183,10 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 - 判据 5 的 job↔台账行匹配松：`:4165-4168` 只要求 job 数字出现在任意一条 S2-P1c 行，不比对 `rec[1]` 与样张路径（真正的锁是 plan-json sha256，可靠）。修：匹配行须含样张 label 且路径相等。
 - 逐格 `std>8` 只否证"整格全白"，不能证明内容对；必须配 `fitsInCell=True` + `scale ≤ 1.0`（已配）。
 - 台账 `已用` 总数与表格求和差 2 张（早期 job 1–3 那次 0 张未出纸的写法）。
+
+**S3-P2a 剩余债（review.2 的 P2，全部不修）**
+- `verify.sh:4462` 新鲜度第二条只挡空串：设备 `date` 吐非数字时 `[ -lt ]` 返回 2 ⇒ fail-open（同函数别处都做了数字严校）。修：加 `grep -qE '^[0-9]+$'`。
+- 时钟比较无 slack：绿轮余量仅 2 s（装机距构建 4 s），设备慢 1 s 就误红。修：`-lt` 改 `-lt (mtime - 5)` 或按 |skew| 放宽。
+- 判据 6 的页数断言是自指（"页数 = 本轮 plan 版数"），brief 字面写的是"页数=1"。修：两者都断。
+- `installed_path` 只取 `pm path` 首条（今天 `installed_n=1`）；split APK 会漏。
+- 亚秒窗口：Receiver 先写文件再 `Log.i`，gate 先 poll 再 `logcat -d` ⇒ 极短窗口误红（fail-closed）。

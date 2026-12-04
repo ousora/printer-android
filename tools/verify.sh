@@ -8558,9 +8558,12 @@ contracts = ["打印（系统打印服务）", "选文件", "发票（up=4 · A4
 xml_txt = open(xml_p, encoding="utf-8").read() if os.path.isfile(xml_p) else ""
 if not xml_txt:
     problems.append(f"{xml_p} 不存在")
+# 只看 <string> 元素的值（剥掉 XML 注释：注释里抄一遍文案不算数，否则改值能假绿）
+xml_no_comments = re.sub(r"<!--.*?-->", "", xml_txt, flags=re.S)
+values = re.findall(r'<string\s+name="[^"]+"\s*>([^<]*)</string>', xml_no_comments)
 for s in contracts:
-    if s not in xml_txt:
-        problems.append(f"strings.xml 里找不到逐字文案 {s!r}")
+    if not any(s in v for v in values):
+        problems.append(f"strings.xml 的 <string> 值里找不到逐字文案 {s!r}（注释里出现不算）")
 # 代码里不再有裸字面量（剥注释后扫全部 app .kt）；「选文件」按完整按钮文案查（前缀短词在别的说明句里合法）
 bare = ["打印（系统打印服务）", "发票（up=4 · A4 · →↓）",
         "预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）",
@@ -8590,7 +8593,7 @@ if not problems:
 
 detail = (
     "；".join(evidence) +
-    "。口径：值逐字断言（brief §4 #3）——strings.xml 含四条契约文案原文，代码（剥注释后）无对应裸字面量，"
+    "。口径：值逐字断言（brief §4 #3）——strings.xml 的 <string> 值（剥注释后）含四条契约文案原文，代码（剥注释后）无对应裸字面量，"
     "MainActivity 走 stringResource；S6-P5a 的 ui_critical_strings 回归口径不变"
     if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
 )

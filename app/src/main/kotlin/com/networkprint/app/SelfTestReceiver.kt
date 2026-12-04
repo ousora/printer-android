@@ -27,6 +27,12 @@ import kotlin.concurrent.thread
  *  · `--es directpdf <设备上的路径>` → 跳过引擎，直接对这份**已经拼好**的 PDF 做上面三条腿。
  *    这条是宿主裁定 D3-A：裁白边产物由 Linux 侧 `nupcli --trim` 产出后 `adb push` 上来，
  *    设备侧不算裁边尺（`AppPdfLoader` 的 trim 缺口照旧）。
+ *
+ * S5-P4 加的两条（判据 3/4/5 的入口，仍走同一条 [EngineRun] 管线）：
+ *  · `--es input <a,b,c,…>` → **多文件**（逗号分隔，顺序 = 给出的顺序，不排序；裁定 H2）。单值照旧有效
+ *    （S3-P2a/S3-P2b/S4-P3 的单输入判据语义逐字不变）；
+ *  · `--es preset invoice` → 模板（[PrintParams.withPreset]）；**显式 extra 压模板**（`--es up 2 --es preset invoice` ⇒ up=2）。
+ *    解析结果落 `S3a/resolved.json`，不进 plan.json。
  */
 class SelfTestReceiver : BroadcastReceiver() {
 
@@ -38,9 +44,10 @@ class SelfTestReceiver : BroadcastReceiver() {
             return
         }
         val pending = goAsync()
-        val input = extra(intent, EXTRA_INPUT)
+        val inputs = inputsFrom(intent)
         val directPdf = extra(intent, EXTRA_DIRECT_PDF)
-        val params = paramsFrom(intent)
+        val preset = paramsFrom(intent)
+        val params = preset.params
         thread(name = "selftest") {
             val rc = try {
                 when {
@@ -55,12 +62,13 @@ class SelfTestReceiver : BroadcastReceiver() {
                             legs(context, artifact, intent)
                         }
                     }
-                    input.isNullOrBlank() -> {
-                        Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT}：缺 --es input <pdf 路径>")
+                    inputs.isEmpty() -> {
+                        Log.e(TAG, "selftest rc=${EngineRun.RC_INPUT}：缺 --es input <pdf/jpg 路径（多个用逗号分隔）")
                         EngineRun.RC_INPUT
                     }
                     else -> {
-                        val result = EngineRun.run(context, listOf(input), params)
+                        if (preset.presetName != null) Log.i(TAG, "selftest ${preset.note()}")
+                        val result = EngineRun.run(context, inputs, params)
                         val pdf = (result as? RunResult.Ok)?.outPdfFile
                         val runRc = report(result)
                         if (pdf == null || runRc != EngineRun.RC_OK) runRc
@@ -131,6 +139,11 @@ class SelfTestReceiver : BroadcastReceiver() {
                     " minScale=${first?.minScale} 等效字号=${plan.equivalentFontSize()}pt" +
                     " plan=${result.planJsonFile.path} out=${result.outPdfFile.path}",
             )
+            // S5-P4 A4 的判据腿：UI 预览下方那一行，这里同时进 logcat（同一份 photoDpiHints 结果，不是两套实现）。
+            // 没有照片格需要提示时**不打含 dpi 的行**：判据 5 的另一半（PDF 格不许出提示）量的就是这条 absence。
+            for ((i, hint) in result.dpiHints.withIndex()) {
+                Log.i(TAG, "selftest 照片提示 ${i + 1}/${result.dpiHints.size}：${hint.text()}")
+            }
             EngineRun.RC_OK
         }
         is RunResult.Fail -> {
@@ -143,10 +156,14 @@ class SelfTestReceiver : BroadcastReceiver() {
      * 参数全部按「extras 的字符串形式」读（`am broadcast --ei up 6` 与 `--es up 6` 都能读到同一个值），
      * 读不到就用 [PrintParams] 默认值 = `nupcli` 默认值：判据 5 要「同一输入同一参数」，
      * 默认值不一致会让对拍变成比两份不同的任务。
+     *
+     * S5-P4 A3：`--es preset <名>` 走 [PrintParams.withPreset]。「哪个字段算显式」看的是
+     * **这一轮有没有把这个 extra 写出来**（`extras.containsKey`），不是「值像不像默认值」
+     * ——照 `:cli` 的 `explicitFlags` 同一条口径（位置无关，显式写在模板前后都算显式）。
      */
-    private fun paramsFrom(intent: Intent): PrintParams {
+    private fun paramsFrom(intent: Intent): PresetResolution {
         val defaults = PrintParams()
-        return defaults.copy(
+        val given = defaults.copy(
             up = extra(intent, EXTRA_UP)?.toIntOrNull() ?: defaults.up,
             order = when (extra(intent, EXTRA_ORDER)) {
                 "down" -> PageOrder.DOWN
@@ -157,7 +174,22 @@ class SelfTestReceiver : BroadcastReceiver() {
             marginMm = extra(intent, EXTRA_MARGIN)?.toDoubleOrNull() ?: defaults.marginMm,
             trim = extra(intent, EXTRA_TRIM)?.toBoolean() ?: defaults.trim,
         )
+        return given.withPreset(extra(intent, EXTRA_PRESET), explicitPresetFields(intent))
     }
+
+    /**
+     * 本轮被**显式写出来**的模板字段名（[PRESET_FIELDS] 的子集）。extra 名与字段名逐字相同
+     * （[EXTRA_UP] / [EXTRA_PAPER] / [EXTRA_TRIM] / [EXTRA_ORDER]），所以这里不多一层映射。
+     */
+    private fun explicitPresetFields(intent: Intent): Set<String> =
+        PRESET_FIELDS.filter { intent.extras?.containsKey(it) == true }.toSet()
+
+    /**
+     * `--es input` 的**多值**读法（S5-P4 A2）：逗号分隔，顺序 = 给出的顺序，不排序（裁定 H2）。
+     * 单值时与 S3 的旧行为逐字一致（一个元素、同一个路径）。
+     */
+    private fun inputsFrom(intent: Intent): List<String> =
+        extra(intent, EXTRA_INPUT)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 
     private fun extra(intent: Intent, key: String): String? = intent.extras?.get(key)?.toString()
 
@@ -204,6 +236,8 @@ class SelfTestReceiver : BroadcastReceiver() {
         const val EXTRA_DIRECT_PDF = "directpdf"
         /** 宿主裁定 D6：`--es ranges "2-2"`（1-based） ⇒ `onWrite` 只交那些页。 */
         const val EXTRA_RANGES = "ranges"
+        /** S5-P4 A3：`--es preset invoice`（模板 = 参数预设；显式 extra 压模板）。 */
+        const val EXTRA_PRESET = "preset"
         /** release 构建里收到这个广播时的 rc（不是版面失败，是「这条路不存在」）。 */
         const val RC_DISABLED = 78
     }

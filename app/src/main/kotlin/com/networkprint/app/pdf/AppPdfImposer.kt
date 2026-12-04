@@ -1,5 +1,6 @@
 package com.networkprint.app.pdf
 
+import com.networkprint.core.Ctm
 import com.networkprint.core.Plan
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.multipdf.LayerUtility
@@ -8,6 +9,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.util.Matrix
 import java.io.OutputStream
 
@@ -29,6 +31,9 @@ import java.io.OutputStream
  *
  * app 侧零几何（宿主裁定 B1-2，判据 7 `app_no_geometry`）：这里不出现 mm/pt 换算、不出现纸尺寸、
  * 不出现格子/缩放算式；版面数值全部来自 [Plan]（`:core` 的产物）。
+ *
+ * S5-P4 A1 加的图片腿 = 同一份 [Plan] 的 ctm 前接 `scale(W, H)`（[imageMatrix]，语义镜像 `:pdfbox` 的
+ * `PdfBoxImposer.imageMatrix()`）；PDF 腿的 `formFor` / `normalizeForm` / `drawForm` 一行没改。
  */
 internal object AppPdfImposer {
 
@@ -54,22 +59,44 @@ internal object AppPdfImposer {
         return form
     }
 
+    /**
+     * 图片腿的矩阵（S5-P4 A1，语义镜像 `:pdfbox` 的 `PdfBoxImposer.imageMatrix()`，S4-P3 B5）：
+     * 图像 XObject 的内容空间是**单位正方形**，不是源页坐标 ⇒ 要在引擎的 ctm 前接一个 `scale(W, H)`。
+     * 行向量约定（layout-spec §0.3）下 `p · S · Ctm`，`S = [W,0,0,H,0,0]` ⇒ `[a·W, b·W, c·H, d·H, e, f]`：
+     * **`e/f` 不动** = I2 的原点偏移仍在那份 ctm 里（图片的 origin 恒 0，但缩放/旋转/居中与 PDF 腿走同一个求解）。
+     * 不这么接会得到 1pt 见方的一格，或把 rect 撑到 W×H pt。
+     * 这里的 W/H 是 [ImageSource] 的像素尺寸当 pt（px→pt 1:1，与 loader 同一条口径），不是新的几何。
+     */
+    private fun imageMatrix(m: Ctm, pxW: Double, pxH: Double): Matrix = Matrix(
+        (m.a * pxW).toFloat(), (m.b * pxW).toFloat(),
+        (m.c * pxH).toFloat(), (m.d * pxH).toFloat(),
+        m.e.toFloat(), m.f.toFloat(),
+    )
+
     fun impose(src: AppSourceBundle, plan: Plan, out: OutputStream) {
         val doc = PDDocument()
         try {
             val layer = LayerUtility(doc)
             val cache = HashMap<Pair<Int, Int>, PDFormXObject>()
+            val imageCache = HashMap<Int, PDImageXObject>()
             for (sheet in plan.sheets) {
                 val page = PDPage(PDRectangle(sheet.widthPt.toFloat(), sheet.heightPt.toFloat()))
                 doc.addPage(page)
                 PDPageContentStream(doc, page).use { cs ->
                     for (pl in sheet.placements) {
-                        val form = formFor(layer, src, cache, pl.page.docIndex, pl.page.pageIndex)
-                        val m = pl.ctm
+                        // 分流看 docIndex（与 :pdfbox 同一条）：图片源没有 PDDocument，也没有 Form XObject
+                        val image = src.image(pl.page.docIndex)
                         cs.saveGraphicsState()
-                        // 行向量约定 [x y 1]·[a b; c d] + (e,f)：与 Ctm / :pdfbox 同一套（layout-spec §0.3）
-                        cs.transform(Matrix(m.a.toFloat(), m.b.toFloat(), m.c.toFloat(), m.d.toFloat(), m.e.toFloat(), m.f.toFloat()))
-                        cs.drawForm(form)
+                        if (image != null) {
+                            val xobject = imageCache.getOrPut(image.docIndex) { image.toXObject(doc) }
+                            cs.drawImage(xobject, imageMatrix(pl.ctm, image.widthPx.toDouble(), image.heightPx.toDouble()))
+                        } else {
+                            val form = formFor(layer, src, cache, pl.page.docIndex, pl.page.pageIndex)
+                            val m = pl.ctm
+                            // 行向量约定 [x y 1]·[a b; c d] + (e,f)：与 Ctm / :pdfbox 同一套（layout-spec §0.3）
+                            cs.transform(Matrix(m.a.toFloat(), m.b.toFloat(), m.c.toFloat(), m.d.toFloat(), m.e.toFloat(), m.f.toFloat()))
+                            cs.drawForm(form)
+                        }
                         cs.restoreGraphicsState()
                     }
                 }

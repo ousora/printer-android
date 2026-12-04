@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -6596,8 +6596,847 @@ PY
   emit_result "$sprint" "$checks_file"
   exit $?
 fi
+# ================================================================ S5-P4 分支（docs/briefs/S5-P4.md §6）
+# 5 名判据 + gate_contract（名字进 EXPECTED_S5P4）= 6 条发射：
+#   1 s4p3_gate  2 device_image_passthrough  3 device_mixed_parity  4 device_preset_button  5 photo_dpi_hint
+#   + gate_contract（第 6 条发射）
+# **零调用 add_skipped**（brief §6 抬头：设备不在 = 红）；每条判据后跟 guard_segment（§9.t：判据蒸发必须可见）。
+# 顺序不是随意的：判据 2–5 全部依赖本分支自己现跑的 prep（样本、APK、launcher、装机 + 新鲜度）。
+# prep 没成就把 prep_note 交给判据 2–5 ⇒ 它们记红而不是 skipped（与 S3-P2a 的 installs_ok 闸门同一条口径）。
+#
+# 口径（本分支写死，不放宽任何一项）：
+#  · 判据 1 的子 gate = `tools/verify.sh S4-P3`：brief §6 #1 要「6 条全绿、S4 无允许红」。
+#    注意 S4-P3 分支自己**没有** paper_log 这一条（它的 5 名是 s3p2b_gate/mixed_inputs_plan/one_to_one_warning/
+#    jpeg_dct_passthrough/invoice_preset），唯一那条红是**子 gate S3-P2b 的** paper_log（S3 历史 6>5）⇒
+#    brief 括号里的「paper_log 在 S4 是 3≤5」由本条**读台账求和**补出来（写进 detail，不新造判据名）。
+#    设备腿间歇红是 S3-P2b 的已知现象 ⇒ 与 S4-P3 对它自己子 gate 的做法一致：允许**一次重试**，两次原文都落盘。
+#  · 判据 4 读的是设备侧 `S3a/resolved.json`（解析后的实际值），**不是 plan.json**：那份字节被 S2-P1c 判据
+#    paper_log 的真打记录绑死（implementation-plan §3 行 322 写死了这条；S4-P3 的 `--resolved-json` 是先例）
+#    ⇒ 往 plan.json 加顶层键会把三条历史真打记录全部打成红。四个字段的内容与 brief 逐字一致。
+#    设备侧 `invoice` 的 trim = **false**（brief §2 A3 + 裁定 H4：手机上没有裁边尺；桌面那份是 true）。
+#  · 判据 2 的「不重编码」取最硬的读法：内层流与源 JPEG **逐字节相等**；另核 `/Subtype=/Image`、
+#    `/Width /Height` == SOF、**产物里任何 XObject 都没有 `/Matrix`**（form 侧由 normalizeForm 保证，
+#    图片侧走 `cm … Do` ⇒ 判据不能写成「整份 PDF 没有 cm」，那是假红）。落位矩形与 plan.rect 的允许偏差
+#    沿用 S4-P3 的 RECT_TOL=0.01pt（cm 是 float32 写进内容流的）。
+#  · 判据 3 的桌面参照必须**本轮现建**：prep 里的 `:cli:installDist` + launcher 新鲜度闸门（S2-P1b 的 F1 口径），
+#    不引用 S4-P3 的旧产物字节。参数两侧逐字相同（--up 4 --paper a4 --order across --margin 4，**不带 --trim**：
+#    设备侧不裁白边，D3-A/H4）。
+#  · 判据 5 从 logcat 取原文（brief §6 #5 允许 uiautomator 或 logcat；选 logcat 的理由 = S3-P2b D10 撤回过
+#    「依赖屏幕亮着/前台」那条路）。每轮广播前 `logcat -c`，读到的行只能来自本轮（S3-P2a 的 F2 口径）。
+#    期望值来自**本轮 pull 回来的 plan.json**：dpi = round(72/scale)，且只对图片格出提示（PDF 格必须零条）。
+#  · 设备串：每台机同时以 IP:端口 与 mDNS 两个 transport 出现（实测 `adb devices -l` 两条）⇒
+#    本分支每条 adb 都带 `-s "$device"`，否则撞 "more than one device/emulator"。S3A_DEVICE 可覆盖（brief §0）。
+#  · 装机后必须先 `am start` 一次：`adb install -r` 把应用打回 stopped 状态，此时广播 enqueued 但进程不起
+#    （实测 2026-12-04：连发三次广播零 NetworkPrint 行、零产物；`am start -n …/.MainActivity` 之后立刻出全）。
+#    这条是 prep，不是判据（判据 2–5 只在自己的轮次绑不上产物时记红）。
+if [ "$sprint" = "S5-P4" ]; then
+  ENGINE_TIMEOUT=${ENGINE_TIMEOUT:-2400}      # 判据 1 的子 gate = 一整轮 S4-P3（里面还有 S3-P2b → S3-P2a → S2-P1c）
+  GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-900}
+  dir=tmp/S5-P4
+  mkdir -p "$dir" "$dir/render"
+  nupcli_bin=cli/build/install/nupcli/bin/nupcli
+  apk=app/build/outputs/apk/debug/app-debug.apk
+  pkg=com.networkprint.app
+  device=${S3A_DEVICE:-203.0.113.110:38813}   # brief §0：端口会变，S3A_DEVICE 覆盖
+  samples_dir=tmp/S4-P3/samples               # 样本唯一来源 = tools/samples/build.sh 的落点（S5 不另开一份）
+  s4p3_log1=tmp/S5-P4.s4p3.gate.out
+  s4p3_log2=tmp/S5-P4.s4p3.gate2.out
+  gradle_log=tmp/S5-P4.gradle.log
+  samples_log=tmp/S5-P4.samples.out
+  dev_in=/sdcard/Android/data/$pkg/files/in   # 已存在的目录（S3-P2a 起就在）⇒ 不现造子目录
+  dev_out=/sdcard/Android/data/$pkg/files/S3a
+  parity=$dir/parity.tsv                      # 判据 3 写、报告 §2 读（差异表单一来源）
+  hint_tsv=$dir/dpi-hints.tsv                 # 判据 5 写、报告 §2 读（逐格 dpi）
+  installed_apk=$dir/installed-base.apk
+  prep_note=""                                # 非空 ⇒ 判据 2–5 直接记红（不 skipped）
+  fresh_note=""                               # 装机新鲜度原文，写进判据 2–5 的绿 detail（同一件事只许一个说法）
+  RECT_TOL=0.01                               # 与 S4-P3 同一条：cm 是 float32 写进内容流的
+  DPI_TOL_HALF=0.5                            # 判据 5：整数 dpi 与 round(72/scale) 之间允许的取整差
+
+  # ---- 0a) 样本（prep，不是判据）：判据 2/3/5 的输入只有 tools/samples/build.sh 这一个来源
+  timeout 600 tools/samples/build.sh > "$samples_log" 2>&1
+  samples_rc=$?
+  if [ "$samples_rc" -ne 0 ]; then
+    prep_note="$prep_note tools/samples/build.sh 退出码 $samples_rc（日志 $samples_log）⇒ 本轮没有 12 张发票样本；"
+  fi
+
+  # ---- 0b) 本轮 APK + 本轮 launcher（一次 gradle 调用产两份，都要求「真执行」的那一行）
+  if ! command -v java > /dev/null 2>&1 || [ ! -x ./gradlew ] || ! command -v timeout > /dev/null 2>&1; then
+    prep_note="$prep_note 缺 java / ./gradlew / timeout：本轮构建不出 APK 与 nupcli（本分支不记 skipped）；"
+  else
+    timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :app:assembleDebug :cli:installDist > "$gradle_log" 2>&1
+    gradle_rc=$?
+    app_line=$(grep -E '^> Task :app:assembleDebug( |$)' "$gradle_log" 2>/dev/null | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
+    cli_line=$(grep -E '^> Task :cli:installDist( |$)' "$gradle_log" 2>/dev/null | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
+    if [ "$gradle_rc" -ne 0 ]; then
+      prep_note="$prep_note ./gradlew --rerun-tasks :app:assembleDebug :cli:installDist 退出码 $gradle_rc（日志尾：$(tail -c 200 "$gradle_log" | tr '\n' ' ')）；"
+    elif [ -z "$app_line" ]; then
+      prep_note="$prep_note :app:assembleDebug 退出 0 但没有真执行行（UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 都不算，§9.y）：设备侧跑的还是旧 APK；"
+    elif [ ! -f "$apk" ]; then
+      prep_note="$prep_note 没有 $apk（task 行 [$app_line]）；"
+    elif [ -z "$cli_line" ]; then
+      prep_note="$prep_note :cli:installDist 没有真执行行 ⇒ 判据 3 的桌面参照无从建立；"
+    elif [ ! -x "$nupcli_bin" ]; then
+      prep_note="$prep_note $nupcli_bin 不存在或不可执行；"
+    else
+      newest_kt_epoch=$(find core/src/main cli/src/main pdfbox/src/main -name '*.kt' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | awk '{printf "%d", $1}')
+      launcher_epoch=$(stat -c %Y "$nupcli_bin" 2>/dev/null || echo 0)
+      if [ "${launcher_epoch:-0}" -lt "${newest_kt_epoch:-0}" ]; then
+        prep_note="$prep_note launcher 比源码旧：$nupcli_bin mtime=$(date -d "@${launcher_epoch:-0}" '+%F %T') < 最新 .kt mtime=$(date -d "@${newest_kt_epoch:-0}" '+%F %T') ⇒ 判据 3 跑在旧 launcher 上，不算证据；"
+      fi
+    fi
+  fi
+
+  # ---- 0c) 设备在线 + 装机 + 两条新鲜度 + am start（解除 stopped；判据 2–5 的前提）
+  if ! command -v adb > /dev/null 2>&1; then
+    prep_note="$prep_note 没有 adb（brief §0 的可跑清单里有）：设备腿全部无从判定 ⇒ 记红不 skipped；"
+  elif [ -z "$prep_note" ]; then
+    timeout 60 adb devices -l > "$dir/adb-devices.txt" 2>&1
+    state=$(awk -v d="$device" '$1==d {print $2}' "$dir/adb-devices.txt" 2>/dev/null | head -1)
+    reconnect=""
+    if [ "$state" != "device" ]; then
+      timeout 60 adb disconnect "$device" > /dev/null 2>&1
+      reconnect=$(timeout 60 adb connect "$device" 2>&1 | tr '\n' ' ')
+      timeout 60 adb devices -l > "$dir/adb-devices.txt" 2>&1
+      state=$(awk -v d="$device" '$1==d {print $2}' "$dir/adb-devices.txt" 2>/dev/null | head -1)
+    fi
+    model=$(timeout 60 adb -s "$device" shell getprop ro.product.model 2>/dev/null | tr -d '\r\n')
+    sdk=$(timeout 60 adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')
+    if [ "$state" != "device" ] || [ "$model" != "AGT-AN00" ] || [ "$sdk" != "35" ]; then
+      prep_note="$prep_note 设备不对：state=$model/$sdk（期望 AGT-AN00 / sdk 35），adb devices 原文 [$(tr '\n' ' ' < "$dir/adb-devices.txt")] 重连 [$reconnect]；"
+    else
+      timeout 300 adb -s "$device" install -r "$apk" > "$dir/install.txt" 2>&1
+      install_rc=$?
+      apk_sha=$(sha256sum "$apk" 2>/dev/null | awk '{print $1}')
+      apk_epoch=$(date -r "$apk" +%s 2>/dev/null)
+      installed_path=$(timeout 60 adb -s "$device" shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1)
+      installed_sha=$(timeout 120 adb -s "$device" shell sha256sum "$installed_path" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+      if ! printf '%s' "$installed_sha" | grep -qE '^[0-9a-f]{64}$'; then
+        installed_sha=""
+        timeout 180 adb -s "$device" pull "$installed_path" "$installed_apk" > "$dir/pull-installed.txt" 2>&1
+        if [ $? -eq 0 ] && [ -s "$installed_apk" ]; then
+          installed_sha=$(sha256sum "$installed_apk" 2>/dev/null | awk '{print $1}')
+        fi
+      fi
+      last_update=$(timeout 60 adb -s "$device" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE 'lastUpdateTime=[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}' | head -1 | sed 's/^lastUpdateTime=//')
+      last_update_epoch=$(timeout 60 adb -s "$device" shell "date -d '${last_update}' +%s" 2>/dev/null | tr -d '\r\n ')
+      apk_epoch_dev=$(timeout 60 adb -s "$device" shell "date -d '@${apk_epoch}' +%s" 2>/dev/null | tr -d '\r\n ')
+      fresh=""
+      if [ "$install_rc" -ne 0 ]; then
+        fresh="adb install -r 退出码 $install_rc（$(tr '\n' ' ' < "$dir/install.txt" | tail -c 200)）；"
+      elif [ -z "$apk_sha" ] || [ -z "$installed_sha" ]; then
+        fresh="读不出设备上已装 APK 的 sha256（pm path [$installed_path]）⇒ 无法证明装的是本轮 APK；"
+      elif [ "$installed_sha" != "$apk_sha" ]; then
+        fresh="设备上那份 ≠ 本轮构建：设备 $installed_sha vs 本机 $apk_sha（$apk）；"
+      elif [ -z "$last_update_epoch" ] || [ -z "$apk_epoch_dev" ] || [ "$last_update_epoch" -lt "$apk_epoch_dev" ]; then
+        fresh="lastUpdateTime [$last_update]（epoch $last_update_epoch）没有晚于本轮 APK mtime [$apk_epoch → 设备 epoch $apk_epoch_dev] ⇒ 设备上跑的是旧构建；"
+      fi
+      if [ -n "$fresh" ]; then
+        prep_note="$prep_note 装机/新鲜度没成立：$fresh"
+      else
+        fresh_note="已装 APK sha256 $installed_sha == 本机 $apk_sha；lastUpdateTime [$last_update]（epoch $last_update_epoch）>= 本轮 APK mtime epoch $apk_epoch_dev"
+        # stopped 状态解除：install -r 之后广播不会起进程（本分支抬头那条实测），必须先 am start
+        start_line=$(timeout 60 adb -s "$device" shell am start -n "$pkg/.MainActivity" 2>&1 | tr '\n' ' ' | tr -s ' ')
+        sleep 3
+        if ! printf '%s' "$start_line" | grep -q "Starting:"; then
+          prep_note="$prep_note am start 没回 Starting:（原文 [$start_line]）⇒ 广播到不了 stopped 的应用；"
+        fi
+      fi
+    fi
+  fi
+
+  # 一轮设备腿：删干净 → 清 logcat → 挂读者 → 广播 → 轮询产物 → pull。
+  # 调用前可设 WANT_RC（期望的广播 result，默认 0）与 WANT_FILES（1 = 期望有产物，0 = 期望没有）。
+  # 输出变量：round_rc / round_result / round_files / round_logcat / round_note（本轮原文全部落 $dir/）
+  run_round() { # $1=tag，其余 = am broadcast 的 extra 参数
+    local tag=$1; shift
+    local want=${WANT_RC:-0}
+    local want_files=${WANT_FILES:-1}
+    round_rc=1; round_result=""; round_files="none"; round_note=""
+    round_logcat="$dir/logcat.$tag.txt"
+    timeout 60 adb -s "$device" shell rm -f "$dev_out/plan.json" "$dev_out/out.pdf" "$dev_out/resolved.json" > "$dir/rm.$tag.txt" 2>&1
+    local rrc=$?
+    [ "$rrc" -ne 0 ] && round_note="$round_note rm rc=$rrc;"
+    if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1; then
+      round_note="$round_note 广播前产物还在（rm 没删干净）;"
+    fi
+    timeout 60 adb -s "$device" shell logcat -c > /dev/null 2>&1
+    local crc=$?
+    [ "$crc" -ne 0 ] && round_note="$round_note logcat -c rc=$crc;"
+    : > "$round_logcat"
+    timeout 180 adb -s "$device" logcat -s NetworkPrint > "$round_logcat" 2>&1 &
+    local pid=$!
+    sleep 2
+    timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" "$@" > "$dir/broadcast.$tag.txt" 2>&1
+    round_rc=$?
+    round_result=$(grep -oE 'Broadcast completed: result=[0-9-]+' "$dir/broadcast.$tag.txt" 2>/dev/null | tail -1)
+    if [ "$round_result" != "Broadcast completed: result=$want" ]; then
+      round_note="$round_note 广播没回 result=$want（原文 [${round_result:-无 Broadcast completed 行}]，adb rc=$round_rc);"
+    fi
+    local i
+    if [ "$want_files" = "1" ]; then
+      for i in $(seq 1 20); do
+        if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1; then
+          timeout 120 adb -s "$device" pull "$dev_out/plan.json" "$dir/plan.$tag.json" > /dev/null 2>&1
+          local prc1=$?
+          timeout 120 adb -s "$device" pull "$dev_out/out.pdf" "$dir/out.$tag.pdf" > /dev/null 2>&1
+          local prc2=$?
+          timeout 120 adb -s "$device" pull "$dev_out/resolved.json" "$dir/resolved.$tag.json" > /dev/null 2>&1
+          local prc3=$?
+          if [ "$prc1" -eq 0 ] && [ "$prc2" -eq 0 ] && [ -s "$dir/plan.$tag.json" ] && [ -s "$dir/out.$tag.pdf" ]; then
+            round_files="pulled（pull rc plan=$prc1 out=$prc2 resolved=$prc3）"
+            break
+          fi
+        fi
+        sleep 3
+      done
+      [ "$round_files" = "none" ] && round_note="$round_note 广播后 60 s 内 $dev_out/{plan.json,out.pdf} 没同时出现或没拉到非空文件;"
+    else
+      if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1; then
+        round_note="$round_note 这一格期望**没有**产物（失败路径要挡住产出）但设备上还在;"
+      else
+        round_files="none（预期：失败不产出）"
+      fi
+    fi
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    round_note="$round_note 设备自报 [$(grep -m1 -E 'selftest rc=' "$round_logcat" 2>/dev/null | tr -d '\r')]（logcat 缓冲区已清空 ⇒ 只能来自这次广播）"
+  }
+
+  # ---- 1) s4p3_gate（brief §6 #1）：子进程 tools/verify.sh S4-P3 必须 6 条发射全绿
+  eval_s4p3() { # stdout 一行：COMPLIANT … / BROKEN …
+    python3 - "$1" <<'PY'
+import json, re, sys
+
+EXPECTED_SUB = {"s3p2b_gate", "mixed_inputs_plan", "one_to_one_warning", "jpeg_dct_passthrough", "invoice_preset", "gate_contract"}
+try:
+    doc = json.loads([l for l in open(sys.argv[1], encoding="utf-8") if l.strip()][-1])
+except Exception as e:
+    print(f"BROKEN 末行不是 JSON（{e}）")
+    raise SystemExit
+checks = doc.get("checks") or []
+names = [str(c.get("name")) for c in checks]
+red = sorted({str(c.get("name")) for c in checks if not c.get("ok")})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+dupes = sorted({n for n in names if names.count(n) > 1})
+problems = []
+if len(names) != 6:
+    problems.append(f"发射 {len(names)} 条 ≠ 6（5 名 + gate_contract）")
+missing = sorted(EXPECTED_SUB - set(names))
+extra = sorted(set(names) - EXPECTED_SUB)
+if missing:
+    problems.append("缺名 " + ",".join(missing))
+if extra:
+    problems.append("多名 " + ",".join(extra))
+if dupes:
+    problems.append("重复名 " + ",".join(dupes))
+if skipped:
+    problems.append("子 gate 里出现 skipped " + ",".join(skipped))
+if red:
+    problems.append("S4-P3 不许任何允许红（它的 paper_log 不在自己的 5 名里），实到红 " + ",".join(red))
+# brief §6 #1 括号里的「paper_log 在 S4 是 3≤5」：S4-P3 自己没有这条判据 ⇒ 这里读台账补出来
+rows, total = 0, 0
+for line in open("docs/paper-budget.md", encoding="utf-8"):
+    if line.lstrip().startswith("|") and "S4-P3" in line:
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cols) < 6:
+            continue          # 只数**台账**行（日期|job|内容|张数|谁发起|结论）；「阶段构成」那张表不算真打记录
+        m = re.search(r"\d+", cols[3])
+        if m:
+            rows += 1
+            total += int(m.group())
+if rows == 0:
+    problems.append("docs/paper-budget.md 的台账里没有含「S4-P3」的行 ⇒ S4 的纸账无从核对")
+elif total > 5:
+    problems.append(f"S4-P3 台账合计 {total} 张 > 5（S4 额度，brief §6 #1 的括号）")
+if problems:
+    print("RED：" + "；".join(problems) + f"（红集合 {red}、skipped {skipped}、passed={doc.get('passed')}）")
+else:
+    print(f"COMPLIANT：{len(names)}/{len(names)} 绿（红 0、skipped 0）；S4 台账 {rows} 行合计 {total} 张 ≤ 5")
+PY
+  }
+  timeout "$ENGINE_TIMEOUT" tools/verify.sh S4-P3 > "$s4p3_log1" 2> "$s4p3_log1.err"
+  s4p3_rc1=$?
+  verdict1=$(eval_s4p3 "$s4p3_log1")
+  verdict2=""; s4p3_rc2=""
+  case "$verdict1" in
+    COMPLIANT*) : ;;
+    *)
+      timeout "$ENGINE_TIMEOUT" tools/verify.sh S4-P3 > "$s4p3_log2" 2> "$s4p3_log2.err"
+      s4p3_rc2=$?
+      verdict2=$(eval_s4p3 "$s4p3_log2")
+      ;;
+  esac
+  python3 - "$verdict1" "$s4p3_rc1" "$s4p3_log1" "$verdict2" "$s4p3_rc2" "$s4p3_log2" <<'PY' >> "$checks_file"
+import json, sys
+
+v1, rc1, log1, v2, rc2, log2 = sys.argv[1:7]
+runs = [(v1, rc1, log1)] + ([(v2, rc2, log2)] if v2 else [])
+ok = any(str(v).startswith("COMPLIANT") for v, _, _ in runs)
+parts = [f"第 {i} 次（exit {rc}，日志 {log}）：{v}" for i, (v, rc, log) in enumerate(runs, 1)]
+detail = (
+    f"子进程 tools/verify.sh S4-P3：{' ｜ '.join(parts)}。"
+    + ("只跑了一次（第一次就合规）" if len(runs) == 1 else "跑了两次的证据都在（设备腿间歇红是 S3-P2b/S4-P3 的已知现象，两次原文都落盘）")
+    + "。口径：判据未复制、上游八个分支一行未改；S4-P3 的 6 条发射里不许有允许红（它的 5 名里没有 paper_log），"
+      "brief §6 #1 括号那条「S4 的纸 3≤5」由本条读 docs/paper-budget.md 求和补出（不新造判据名）。"
+    if ok else
+    "红：" + " ｜ ".join(parts) + "（两次都不合规 ⇒ 本轮的地基（S4 那条链）不成立）"
+)
+print(json.dumps({"name": "s4p3_gate", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "s4p3_gate" "S5-P4 §1 子 gate 继承块"
+
+  # ---- 2) device_image_passthrough（brief §6 #2）：4 张 JPG 直嵌 + 产物无 /Matrix + PNG 明确拒绝（H5）
+  if [ -n "$prep_note" ]; then
+    add_check "device_image_passthrough" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红（本分支零 skipped，brief §6 抬头）：$prep_note"
+  else
+    jpgs=$(ls "$samples_dir"/inv-*.jpg 2>/dev/null)
+    njpg=$(printf '%s\n' "$jpgs" | grep -c .)
+    push_note=""
+    if [ "$njpg" -ne 4 ]; then
+      push_note="图片样本 $njpg 张（要 4）"
+    else
+      for f in $jpgs; do
+        timeout 120 adb -s "$device" push "$f" "$dev_in/$(basename "$f")" > "$dir/push.$(basename "$f").txt" 2>&1
+        [ $? -ne 0 ] && push_note="$push_note push $(basename "$f") 失败（exit $?）;"
+      done
+      # F2 口径：push 完核「设备上那份 == 本机这份」（size + 设备侧 sha256sum）
+      for f in $jpgs; do
+        b=$(basename "$f")
+        lsize=$(wc -c < "$f" | tr -d ' \n')
+        lsha=$(sha256sum "$f" | awk '{print $1}')
+        dsize=$(timeout 60 adb -s "$device" shell stat -c "%s" "$dev_in/$b" 2>/dev/null | tr -d '\r\n ')
+        dsha=$(timeout 60 adb -s "$device" shell sha256sum "$dev_in/$b" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+        if [ "$lsize" != "$dsize" ] || [ "$lsha" != "$dsha" ]; then
+          push_note="$push_note $b 设备上与本机不是同一份（size $lsize vs $dsize / sha $lsha vs $dsha）;"
+        fi
+      done
+    fi
+    input_list=""
+    for n in inv-03.jpg inv-06.jpg inv-09.jpg inv-12.jpg; do
+      input_list="$input_list${input_list:+,}$dev_in/$n"
+    done
+    WANT_RC=0; WANT_FILES=1
+    run_round img --es input "$input_list" --ei up 4 --es paper a4 --es order across --es margin 4
+    img_note="$round_note"
+    # PNG 那一格（裁定 H5 的另一半）：现场造一张真 PNG（gs 的 png16m 设备），push 上去，期望 rc=2 + 人话原文 + 无产物
+    gs -q -dBATCH -dNOPAUSE -sDEVICE=png16m -r72 -o "$dir/png-probe.png" "$samples_dir/inv-01.pdf" > "$dir/png-probe.log" 2>&1
+    png_note="PNG 样本造不出来（gs png16m，日志 $dir/png-probe.log）"
+    if [ -s "$dir/png-probe.png" ]; then
+      timeout 120 adb -s "$device" push "$dir/png-probe.png" "$dev_in/png-probe.png" > /dev/null 2>&1
+      WANT_RC=2; WANT_FILES=0
+      run_round png --es input "$dev_in/png-probe.png"
+      png_note=""
+      grep -q "本轮只支持 JPG 照片" "$dir/logcat.png.txt" 2>/dev/null || png_note="logcat 里没有 PNG 的拒绝原文"
+    fi
+    python3 - "$dir/out.img.pdf" "$dir/plan.img.json" "$samples_dir" "$push_note" "$img_note" "$fresh_note" "$png_note" "$RECT_TOL" <<'PY' >> "$checks_file"
+import glob, json, os, re, sys
+from pypdf import PdfReader
+
+out_pdf, plan_p, samples_dir, push_note, round_note, fresh_note, png_note, rect_tol = sys.argv[1:9]
+RECT_TOL = float(rect_tol)
+problems, evidence = [], []
+
+
+def jpeg_dims(b):
+    i = 2
+    while i + 9 < len(b):
+        if b[i] != 0xFF:
+            i += 1
+            continue
+        m = b[i + 1]
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6])
+        if m == 0x01 or 0xD0 <= m <= 0xD9:
+            i += 2
+            continue
+        seg = (b[i + 2] << 8) | b[i + 3]
+        if seg <= 0:
+            return None
+        i += 2 + seg
+    return None
+
+
+if push_note:
+    problems.append("push/核对失败：" + push_note)
+if not (os.path.isfile(out_pdf) and os.path.isfile(plan_p)):
+    problems.append(f"没拉到本轮产物（{out_pdf} / {plan_p}）：{round_note}")
+
+sources = {}
+for path in sorted(glob.glob(os.path.join(samples_dir, "inv-*.jpg"))):
+    raw = open(path, "rb").read()
+    sources[os.path.basename(path)] = (raw, jpeg_dims(raw))
+if len(sources) != 4:
+    problems.append(f"样本里的 JPEG {len(sources)} 张（要 4）")
+
+plan = None
+if not problems:
+    try:
+        plan = json.load(open(plan_p, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{plan_p} 读不了（{e}）")
+
+if not problems and plan is not None:
+    sheets = plan.get("sheets") or []
+    labels = [pl.get("srcLabel") for s in sheets for pl in (s.get("placements") or [])]
+    want = [n + " p1" for n in sorted(sources)]
+    if labels != want:
+        problems.append(f"设备 plan 的 srcLabel {labels} ≠ 四个图片输入 {want}")
+    reader = PdfReader(out_pdf)
+    if len(reader.pages) != len(sheets):
+        problems.append(f"产物 {len(reader.pages)} 页 ≠ plan 的 {len(sheets)} 版")
+    checked = 0
+    for si, sheet in enumerate(sheets):
+        page = reader.pages[si]
+        data = page.get_contents().get_data().decode("latin-1", "ignore")
+        ops = re.findall(r"q\s+([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) ([-\d.eE+]+) cm\s+/([A-Za-z0-9]+) Do\s+Q", data)
+        placements = sheet.get("placements") or []
+        if len(ops) != len(placements):
+            problems.append(f"版 {si + 1}：内容流的 cm/Do 对数 {len(ops)} ≠ placements {len(placements)}")
+        xobjs = page["/Resources"].get("/XObject") or {}
+        for (a, b, c, d, e, f, res), pl in zip(ops, placements):
+            a, b, c, d, e, f = [float(x) for x in (a, b, c, d, e, f)]
+            label = str(pl.get("srcLabel", "")).split(" ")[0]
+            if label not in sources:
+                problems.append(f"这一格的输入不是 JPEG（{label}）：本判据只跑 4 张图片任务")
+                continue
+            if "/" + res not in xobjs:
+                problems.append(f"{label}：内容流引用的 /{res} 不在 XObject 表里")
+                continue
+            obj = xobjs["/" + res].get_object()
+            raw = obj._data
+            src_raw, src_dims = sources[label]
+            if obj.get("/Subtype") != "/Image":
+                problems.append(f"{label}：/Subtype={obj.get('/Subtype')}（要 /Image，不是包一层 Form）")
+            if obj.get("/Filter") != "/DCTDecode":
+                problems.append(f"{label}：/Filter={obj.get('/Filter')}（要 /DCTDecode）")
+            if raw != src_raw:
+                ratio = len(raw) / len(src_raw) if src_raw else 0.0
+                problems.append(f"{label}：内层流与源 JPEG 不逐字节相等（{len(raw)} B vs {len(src_raw)} B，ratio {ratio:.4f}）⇒ 重编码了")
+            if jpeg_dims(raw) != src_dims:
+                problems.append(f"{label}：流里 SOF 解出的尺寸 {jpeg_dims(raw)} ≠ 源 {src_dims}")
+            if (obj.get("/Width"), obj.get("/Height")) != src_dims:
+                problems.append(f"{label}：/Width /Height = {obj.get('/Width')}/{obj.get('/Height')} ≠ 源 {src_dims}")
+            if "/Matrix" in obj:
+                problems.append(f"{label}：图像 XObject 带 /Matrix（brief §6 #2 要产物里无 /Matrix）")
+            corners = [(a * x + c * y + e, b * x + d * y + f) for x, y in ((0, 0), (1, 0), (0, 1), (1, 1))]
+            xs, ys = [q[0] for q in corners], [q[1] for q in corners]
+            got = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+            r = pl.get("rect") or {}
+            dev = max(abs(got[0] - r.get("x", 0)), abs(got[1] - r.get("y", 0)), abs(got[2] - r.get("w", 0)), abs(got[3] - r.get("h", 0)))
+            if dev > RECT_TOL:
+                problems.append(f"{label}：cm 推落位 {got[2]:.2f}×{got[3]:.2f}pt 与 plan.rect 偏差 {dev:.5f}pt > {RECT_TOL}（单位正方形要先接 scale(W,H)）")
+            checked += 1
+            evidence.append(f"{label} {src_dims[0]}×{src_dims[1]}px /DCTDecode {len(raw)} B == 源 {len(src_raw)} B（偏差 {dev:.5f}pt）")
+    if checked != 4:
+        problems.append(f"核到图像 XObject {checked} 个 ≠ 4")
+    # 「无 /Matrix」是全局断言：把每个 XObject（含 Form）都过一遍
+    forms = 0
+    for page in reader.pages:
+        for name, o in (page["/Resources"].get("/XObject") or {}).items():
+            oo = o.get_object()
+            if "/Matrix" in oo:
+                problems.append(f"XObject {name} 带 /Matrix={oo['/Matrix']}（判据 2 要整份产物无 /Matrix）")
+            if oo.get("/Subtype") == "/Form":
+                forms += 1
+    pdf_bytes, src_bytes = os.path.getsize(out_pdf), sum(len(v[0]) for v in sources.values())
+    if pdf_bytes < src_bytes:
+        problems.append(f"产物 {pdf_bytes} B < 源字节合计 {src_bytes} B（直嵌不可能比源更小）")
+    evidence.append(f"产物 {pdf_bytes} B / 源字节合计 {src_bytes} B / Form XObject {forms} 个 / 全份 /Matrix 0 处")
+
+if png_note:
+    problems.append("PNG 那一格：" + png_note)
+else:
+    evidence.append("PNG 输入那一格 rc=2 且 logcat 有「本轮只支持 JPG 照片」原文、没有产物（裁定 H5：明确拒绝，不静默、不转码）")
+
+detail = (
+    f"4 张 JPEG 全部逐字节直嵌：" + "；".join(evidence) +
+    f"。口径：「不重编码」按最硬的读法 = 内层流与源文件逐字节相等；另核 /Subtype=/Image、/Width /Height == SOF、"
+    f"整份产物（图像 + Form）里 /Matrix 0 处、cm 推落位与 plan.rect 偏差 ≤ {RECT_TOL}pt（I2：原点偏移仍在那份 ctm 里）。"
+    f"本轮绑定：{round_note}；新鲜度：{fresh_note}"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}；{round_note}"
+)
+print(json.dumps({"name": "device_image_passthrough", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "device_image_passthrough" "S5-P4 §2 图片直嵌腿"
+  fi
+
+  # ---- 3) device_mixed_parity（brief §6 #3）：12 输入（8 PDF + 4 JPG，顺序 = 输入顺序）设备 plan ↔ 本轮 nupcli
+  if [ -n "$prep_note" ]; then
+    add_check "device_mixed_parity" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
+  else
+    inputs=$(ls "$samples_dir"/inv-*.pdf "$samples_dir"/inv-*.jpg 2>/dev/null | sort)
+    nin=$(printf '%s\n' "$inputs" | grep -c .)
+    dev_list=""
+    mix_push_note=""
+    for f in $inputs; do
+      b=$(basename "$f")
+      dev_list="$dev_list${dev_list:+,}$dev_in/$b"
+      timeout 120 adb -s "$device" push "$f" "$dev_in/$b" > "$dir/push.$b.txt" 2>&1
+      [ $? -ne 0 ] && mix_push_note="$mix_push_note push $b 失败;"
+      lsha=$(sha256sum "$f" | awk '{print $1}')
+      dsha=$(timeout 60 adb -s "$device" shell sha256sum "$dev_in/$b" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+      [ "$lsha" != "$dsha" ] && mix_push_note="$mix_push_note $b 设备上 sha $dsha ≠ 本机 $lsha;"
+    done
+    if [ "$nin" -ne 12 ]; then mix_push_note="$mix_push_note 样本共 $nin 个（要 8 PDF + 4 JPG = 12）"; fi
+    WANT_RC=0; WANT_FILES=1
+    run_round mixed --es input "$dev_list" --ei up 4 --es paper a4 --es order across --es margin 4
+    timeout 300 "$nupcli_bin" --up 4 --paper a4 --order across --margin 4 \
+      -o "$dir/mixed.linux.pdf" --plan-json "$dir/mixed.linux.plan.json" $inputs > "$dir/mixed.nupcli.txt" 2>&1
+    nup_rc=$?
+    python3 - "$dir/plan.mixed.json" "$dir/mixed.linux.plan.json" "$parity" "$nup_rc" "$round_note" "$fresh_note" "$dir/mixed.nupcli.txt" "$dev_list" "$mix_push_note" <<'PY' >> "$checks_file"
+import json, os, sys
+
+dev_p, lin_p, parity_p, nup_rc_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+round_note, fresh_note, nup_log, dev_list, mix_push_note = sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8], sys.argv[9]
+nup_rc = int(nup_rc_raw)
+TOL = 1e-6
+problems, rows = [], []
+
+if mix_push_note:
+    problems.append("push/核对失败：" + mix_push_note)
+
+
+def cmp_row(path, a, b, tol=TOL):
+    if isinstance(a, bool) or isinstance(b, bool) or a is None or b is None or not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+        ok = a == b
+        rows.append((path, repr(a), repr(b), "n/a", "ok" if ok else "DIFF"))
+        if not ok:
+            problems.append(f"{path}：设备端 {a!r} ≠ 桌面 {b!r}")
+        return
+    d = abs(float(a) - float(b))
+    ok = d <= tol
+    rows.append((path, repr(a), repr(b), f"{d:.1e}", "ok" if ok else "DIFF"))
+    if not ok:
+        problems.append(f"{path}：设备 {a} ≠ 桌面 {b}（|Δ|={d:.3e} > {tol}）")
+
+
+if nup_rc != 0 or not os.path.isfile(lin_p):
+    problems.append(f"桌面参照 nupcli 退出 {nup_rc}（日志 {nup_log}）：没有参照产物")
+if not os.path.isfile(dev_p):
+    problems.append(f"设备 plan 没拉到（{dev_p}）：{round_note}")
+if problems:
+    detail = "红：" + " ｜ ".join(problems)
+    print(json.dumps({"name": "device_mixed_parity", "ok": False, "detail": detail}, ensure_ascii=False))
+    raise SystemExit
+
+dev = json.load(open(dev_p, encoding="utf-8"))
+lin = json.load(open(lin_p, encoding="utf-8"))
+ds, ls = dev.get("sheets") or [], lin.get("sheets") or []
+cmp_row("sheets 数", len(ds), len(ls))
+if len(ds) != 3:
+    problems.append(f"设备 sheets = {len(ds)}，要 3（12 页 × up 4）")
+total_pl = 0
+for i in range(min(len(ds), len(ls))):
+    d, l = ds[i], ls[i]
+    for k in ("sheetIndex", "cols", "rows", "up", "landscape"):
+        cmp_row(f"sheets[{i}].{k}", d.get(k), l.get(k), 0)
+    for k in ("widthPt", "heightPt", "cellWPt", "cellHPt"):
+        cmp_row(f"sheets[{i}].{k}", d.get(k), l.get(k))
+    dm, lm = d.get("minScale"), l.get("minScale")
+    if (dm is None) != (lm is None):
+        problems.append(f"sheets[{i}].minScale：设备 {dm} vs 桌面 {lm}（null 与非 null 不同）")
+    else:
+        cmp_row(f"sheets[{i}].minScale", dm or 0.0, lm or 0.0)
+    dc, lc = d.get("cells") or [], l.get("cells") or []
+    for ci in range(max(len(dc), len(lc))):
+        for k in ("slot", "x", "y", "w", "h"):
+            cmp_row(f"sheets[{i}].cells[{ci}].{k}",
+                    dc[ci].get(k) if ci < len(dc) else None, lc[ci].get(k) if ci < len(lc) else None)
+    dp, lp = d.get("placements") or [], l.get("placements") or []
+    total_pl += len(dp)
+    cmp_row(f"sheets[{i}].placements 数", len(dp), len(lp), 0)
+    for pi in range(min(len(dp), len(lp))):
+        a, b = dp[pi], lp[pi]
+        for k in ("slot", "docIndex", "pageIndex", "srcLabel", "pageRotate", "rotateCw", "fitsInCell"):
+            cmp_row(f"sheets[{i}].placements[{pi}].{k}", a.get(k), b.get(k), 0)
+        for k in ("srcWidthPt", "srcHeightPt", "srcOriginXpt", "srcOriginYpt", "effWidthPt", "effHeightPt", "scale"):
+            cmp_row(f"sheets[{i}].placements[{pi}].{k}", a.get(k), b.get(k))
+        for k in ("x", "y", "w", "h"):
+            cmp_row(f"sheets[{i}].placements[{pi}].cell.{k}", (a.get("cell") or {}).get(k), (b.get("cell") or {}).get(k))
+            cmp_row(f"sheets[{i}].placements[{pi}].rect.{k}", (a.get("rect") or {}).get(k), (b.get("rect") or {}).get(k))
+        for j in range(6):
+            ca, cb = a.get("ctm") or [], b.get("ctm") or []
+            cmp_row(f"sheets[{i}].placements[{pi}].ctm[{j}]", ca[j] if j < len(ca) else None, cb[j] if j < len(cb) else None)
+if total_pl != 12:
+    problems.append(f"设备 placements 合计 {total_pl}，要 12")
+labels = [pl.get("srcLabel") for s in ds for pl in (s.get("placements") or [])]
+want_labels = [os.path.basename(p) + " p1" for p in dev_list.split(",")]
+order_ok = labels == want_labels and labels == [pl.get("srcLabel") for s in ls for pl in (s.get("placements") or [])]
+if not order_ok:
+    problems.append(f"srcLabel 顺序 ≠ 输入顺序（裁定 H2）：实到 {labels}，要 {want_labels}")
+dw, lw = dev.get("warnings") or [], lin.get("warnings") or []
+cmp_row("warnings 数", len(dw), len(lw), 0)
+
+with open(parity_p, "w", encoding="utf-8") as fh:
+    fh.write("# 判据 3 的逐字段差异表（设备 plan.json vs 本轮 nupcli --plan-json，档 1e-6）\n")
+    fh.write("# 输入 12 张发票（inv-01..inv-12，8 PDF + 4 JPG）参数 --up 4 --paper a4 --order across --margin 4（两侧同串，都不带 --trim）\n")
+    fh.write("field\tdevice\tlinux\tabsdiff\tverdict\n")
+    for r in rows:
+        fh.write("\t".join(str(x) for x in r) + "\n")
+    if not problems:
+        fh.write("0 差异\n")
+diff_rows = sum(1 for r in rows if r[4] == "DIFF")
+detail = (
+    f"0 差异：{len(rows)} 个字段全部相等或 |Δ| ≤ {TOL}；sheets 3 / placements 12 / 12 条 srcLabel 逐条 == 输入顺序 "
+    f"（首 {labels[0]}、尾 {labels[-1]}）；差异表 {parity_p}（{len(rows)} 行，DIFF 0 行）。"
+    f"口径：桌面参照是**本轮现跑** :cli:installDist 产出的 nupcli（同一批 12 个文件、同一串参数，都不带 --trim：设备侧不裁白边 D3-A/H4）；"
+    f"比 brief 点名的字段多做的一层 = sheets 的 cols/rows/cells/widthPt + placements 的 ctm[0..5]：设备侧那份 loader/imposer 与 :pdfbox 是两份实现，"
+    f"只有在这里比过才有依据。本轮绑定：{round_note}；新鲜度：{fresh_note}"
+    if not problems else
+    f"红：{len(problems)} 处不一致（{parity_p} 里 {diff_rows}/{len(rows)} 行 DIFF）。前 12 条：{problems[:12]}"
+)
+print(json.dumps({"name": "device_mixed_parity", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "device_mixed_parity" "S5-P4 §3 混排 parity 腿"
+  fi
+
+  # ---- 4) device_preset_button（brief §6 #4 / 裁定 H4）：模板 = 参数预设；显式 extra 压模板
+  if [ -n "$prep_note" ]; then
+    add_check "device_preset_button" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
+  else
+    timeout 120 adb -s "$device" push "$samples_dir/inv-01.pdf" "$dev_in/inv-01.pdf" > /dev/null 2>&1
+    timeout 120 adb -s "$device" push "$samples_dir/inv-04.pdf" "$dev_in/inv-04.pdf" > /dev/null 2>&1
+    WANT_RC=0; WANT_FILES=1
+    run_round preset --es input "$dev_in/inv-01.pdf,$dev_in/inv-04.pdf" --es preset invoice
+    run_round preset2 --es input "$dev_in/inv-01.pdf,$dev_in/inv-04.pdf" --es up 2 --es preset invoice
+    python3 - "$dir/resolved.preset.json" "$dir/plan.preset.json" "$dir/logcat.preset.txt" \
+              "$dir/resolved.preset2.json" "$dir/plan.preset2.json" "$dir/logcat.preset2.txt" \
+              "$round_note" "$fresh_note" <<'PY' >> "$checks_file"
+import json, re, sys
+
+res1, plan1, log1, res2, plan2, log2, last_round_note, fresh_note = sys.argv[1:9]
+EXPECTED = {"up": 4, "paper": "a4", "trim": False, "order": "across"}       # brief §6 #4（设备侧 trim 恒 false，H4/D3-A）
+EXPECTED_EXPLICIT = {"up": 2, "paper": "a4", "trim": False, "order": "across"}
+problems, evidence = [], []
+
+
+def read_res(path, label):
+    try:
+        d = json.load(open(path, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{label}：{path} 读不了（{e}）⇒ 自检没写出解析后的参数")
+        return None
+    if set(d.keys()) != set(EXPECTED.keys()):
+        problems.append(f"{label}：字段集合 {sorted(d.keys())} ≠ 四个字段 {sorted(EXPECTED)}")
+    return d
+
+
+def plan_up(path, label, want_up):
+    try:
+        plan = json.load(open(path, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{label}：{path} 读不了（{e}）")
+        return
+    sheets = plan.get("sheets") or []
+    bad = [s for s in sheets if s.get("up") != want_up or (s.get("cols") or 0) * (s.get("rows") or 0) != want_up]
+    if bad:
+        problems.append(f"{label}：plan 里 {len(bad)} 版的 up/cols×rows ≠ {want_up}（模板/显式参数没有真的驱动版面）")
+    else:
+        evidence.append(f"{label}：plan 每版 up={want_up}（cols×rows={sheets[0].get('cols')}×{sheets[0].get('rows')}）⇒ 参数进了版面不只是写进文件")
+
+
+def logline(path, needle, label, want=True):
+    try:
+        text = open(path, encoding="utf-8").read()
+    except Exception as e:
+        problems.append(f"{label}：{path} 读不了（{e}）")
+        return
+    hit = [l.strip() for l in text.splitlines() if needle in l]
+    if want and not hit:
+        problems.append(f"{label}：本轮 logcat 里没有「{needle}」（logcat 已清空 ⇒ 只能来自这次广播）")
+    elif want and hit:
+        evidence.append(f"{label} logcat 原文「{hit[0][:170]}」")
+
+
+r1 = read_res(res1, "模板格")
+if r1 is not None and r1 != EXPECTED:
+    problems.append(f"模板格的 resolved.json 实到 {r1}，要 {EXPECTED}（设备侧 invoice 的 trim=false：手机上没有裁边尺，H4/D3-A）")
+elif r1 is not None:
+    evidence.append(f"模板格 resolved.json == {r1}")
+plan_up(plan1, "模板格", 4)
+logline(log1, "preset invoice: up=4 paper=a4 trim=false order=across", "模板格")
+
+r2 = read_res(res2, "冲突格")
+if r2 is not None and r2 != EXPECTED_EXPLICIT:
+    problems.append(f"冲突格（--es up 2 --es preset invoice）实到 {r2}，要 {EXPECTED_EXPLICIT}（H4：显式压模板）")
+elif r2 is not None:
+    evidence.append(f"冲突格 resolved.json == {r2}（显式 up=2 赢了模板的 4）")
+plan_up(plan2, "冲突格", 2)
+logline(log2, "显式参数优先", "冲突格")
+
+if problems:
+    detail = "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+else:
+    detail = ("模板格与冲突格两格都过：" + "；".join(evidence) +
+              "。口径：设备侧 invoice 与桌面那份的唯一差别是 trim=false（H4/D3-A：手机上没有 ghostscript 那把裁边尺，UI 的裁白边开关照旧灰置）；"
+              "四字段读的是 S3a/resolved.json（解析后的实际值），plan.json 一个字节没动（那份被 S2-P1c 判据 paper_log 绑死）；"
+              f"「显式」按 extras 里有没有这个 key 判（照 :cli 的 explicitFlags，位置无关）。本轮绑定：{last_round_note}；新鲜度：{fresh_note}")
+print(json.dumps({"name": "device_preset_button", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "device_preset_button" "S5-P4 §4 发票模板腿"
+  fi
+
+  # ---- 5) photo_dpi_hint（brief §6 #5 / 裁定 H6）：图片格的提示原文 + 数值 == round(72/scale)；PDF 格零提示
+  if [ -n "$prep_note" ]; then
+    add_check "photo_dpi_hint" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
+  else
+    jpg_list=""
+    for n in inv-03.jpg inv-06.jpg inv-09.jpg inv-12.jpg; do
+      jpg_list="$jpg_list${jpg_list:+,}$dev_in/$n"
+    done
+    pdf_list=""
+    for n in inv-01.pdf inv-04.pdf inv-07.pdf inv-10.pdf; do
+      pdf_list="$pdf_list${pdf_list:+,}$dev_in/$n"
+    done
+    WANT_RC=0; WANT_FILES=1
+    run_round dpi --es input "$jpg_list" --ei up 4 --es paper a4 --es order across --es margin 4
+    dpi_note="$round_note"
+    run_round nodpi --es input "$pdf_list" --ei up 4 --es paper a4 --es order across --es margin 4
+    nodpi_note="$round_note"
+    python3 - "$dir/logcat.dpi.txt" "$dir/plan.dpi.json" "$dir/logcat.nodpi.txt" "$dir/plan.nodpi.json" \
+              "$hint_tsv" "$dpi_note" "$nodpi_note" "$fresh_note" "$DPI_TOL_HALF" <<'PY' >> "$checks_file"
+import json, math, re, sys
+
+log_img, plan_img, log_pdf, plan_pdf, tsv, dpi_note, nodpi_note, fresh_note, half_raw = sys.argv[1:10]
+half = float(half_raw)
+HINT_RE = re.compile(r"这格是照片：(\S+) p1 原图 (\d+)×(\d+)px，缩放后约 (\d+) dpi")
+problems, evidence = [], []
+
+
+def hints_from_log(path):
+    try:
+        text = open(path, encoding="utf-8").read()
+    except Exception as e:
+        problems.append(f"{path} 读不了（{e}）")
+        return []
+    out = []
+    for line in text.splitlines():
+        m = HINT_RE.search(line)
+        if m:
+            out.append((m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))))
+    if not out and "dpi" in text:
+        problems.append(f"{path} 里有含 dpi 的行但不是提示原文：{[l for l in text.splitlines() if 'dpi' in l][:2]}")
+    return out
+
+
+def plan_images(path):
+    try:
+        plan = json.load(open(path, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"{path} 读不了（{e}）")
+        return None
+    out = {}
+    for s in plan.get("sheets") or []:
+        for pl in s.get("placements") or []:
+            label = str(pl.get("srcLabel", ""))
+            if label.lower().endswith(".jpg p1"):
+                scale = pl.get("scale")
+                if not isinstance(scale, (int, float)) or scale <= 0:
+                    problems.append(f"{label}：plan 里没有可用的 scale")
+                    continue
+                # brief §2 A4：dpi = 72/scale（round-half-up = Kotlin roundToInt 的口径）
+                out[label] = (scale, int(math.floor(72.0 / scale + 0.5)))
+    return out
+
+
+got = hints_from_log(log_img)
+exp = plan_images(plan_img)
+if exp is None:
+    problems.append("本轮设备 plan 读不出图片格 ⇒ 数值无从比对")
+if not problems:
+    if not got:
+        problems.append(f"4 张图片的轮次里没有任何提示原文（logcat 尾 {[l for l in open(log_img, encoding='utf-8').read().splitlines()[-3:]]}）")
+    if len(got) != len(exp):
+        problems.append(f"提示条数 {len(got)} ≠ 本轮该提示的图片格 {len(exp)}（expected {sorted(exp)}）")
+    rows = []
+    for label, wpx, hpx, dpi in got:
+        key = label + " p1"
+        if key not in exp:
+            problems.append(f"提示落在 {key}：这一格在设备 plan 里不是图片格")
+            continue
+        scale, want = exp[key]
+        if abs(dpi - want) > half:
+            problems.append(f"{key}：提示里的 dpi={dpi} ≠ round(72/scale)={want}（scale={scale:.6f}，取整档 ±{half}）")
+        rows.append((key, wpx, hpx, dpi, scale, want, "ok" if abs(dpi - want) <= half else "DIFF"))
+        evidence.append(f"{key} 原图 {wpx}×{hpx}px dpi≈{dpi}（plan scale={scale:.6f} → 72/scale={want}）")
+    for key, (scale, want) in exp.items():
+        if want < 200 and key not in {r[0] for r in rows}:
+            problems.append(f"{key}：plan 算出的有效 dpi={want} < 200 却没有提示（H6 要求低于 200 就提醒）")
+    with open(tsv, "w", encoding="utf-8") as fh:
+        fh.write("# 判据 5 的逐格数字（4 张图片轮次；来源 = 本轮 pull 回来的 plan.json 的 scale）\n")
+        fh.write("srcLabel\tsrcWpx\tsrcHpx\thintDpi\tplanScale\t72/scale\tverdict\n")
+        for r in rows:
+            fh.write("\t".join(str(x) for x in r) + "\n")
+    # PDF 格不许出提示（brief §6 #5 的另一半）
+    pdf_hints = hints_from_log(log_pdf)
+    exp_pdf = plan_images(plan_pdf)
+    if pdf_hints:
+        problems.append(f"纯 PDF 输入那一轮出现了提示 {pdf_hints}（PDF 格不许出提示）")
+    if exp_pdf:
+        problems.append(f"纯 PDF 那一轮的 plan 里出现了图片格 {sorted(exp_pdf)}（输入串写错了？）")
+    if not problems:
+        evidence.append("纯 PDF 输入的对照轮：logcat 里 0 条提示、0 行含 dpi（PDF 格不出提示）")
+
+if problems:
+    detail = "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+else:
+    detail = (
+        f"{len(got)} 条照片提示全部对上（数值 = round(72/本轮 plan 的格 scale)，逐格表 {tsv}）：" + "；".join(evidence) +
+        "。口径：从 logcat 取原文（brief §6 #5 允许 uiautomator 或 logcat；选 logcat 的理由 = 不赌屏幕状态，"
+        "S3-P2b 的 D10 教训），每轮广播前 logcat -c ⇒ 读到的行只能来自本轮；PDF 对照轮零条。"
+        "阈值 200 是提醒不是红线（裁定 H6：低于它照样能打；S4 的纸面目视结论是 92–100 dpi 那四格「字能认清」）。"
+        f"本轮绑定（图片轮）：{dpi_note}；对照轮绑定：{nodpi_note}；新鲜度：{fresh_note}"
+    )
+print(json.dumps({"name": "photo_dpi_hint", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "photo_dpi_hint" "S5-P4 §5 照片 dpi 提示腿"
+  fi
+
+  # ---- 6) gate_contract（brief §6 #6）：EXPECTED_S5P4 恰 5 名且与发射集合相等；skipped 在本分支算红
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S5P4 = {
+    "s4p3_gate", "device_image_passthrough", "device_mixed_parity", "device_preset_button", "photo_dpi_hint",
+}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S5P4) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S5P4))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S5P4)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"发射总数 = {len(EXPECTED_S5P4)} + 1 = {len(names) + 1} 条（brief §6 抬头的「5 名 + gate_contract = 6 条发射」）；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped，"
+              "brief §6 抬头：设备不在 = 红）。口径：这六条守的是「设备侧图片直嵌不重编码 + 12 文件混排与桌面逐字段一致 + "
+              "模板解析与显式优先 + 照片 dpi 提示只提示不阻断 + S4 那条链没被本轮改动打断」；纸面对不对由用户目视（brief §8 #7）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S5P4)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S5P4) + 1}，实到 {len(names) + 1}）。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（workflow.md §9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S5-P4 §6 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

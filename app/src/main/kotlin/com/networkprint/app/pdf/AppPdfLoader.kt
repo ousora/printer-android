@@ -37,19 +37,31 @@ import java.io.IOException
  * `%%BoundingBox:`（与原型同一把尺，layout-spec §1 第 3 条）；Android 上没有 `gs` 进程，也没有别的
  * 「同一把尺」可换 ⇒ `trim=true` 在这里抛 IOException（brief §2 D-5 的人话文案），
  * **不静默退回 MediaBox**（那会让裁白边看起来生效而其实没生效）。因此本文件不做 mm→pt 换算。
+ *
+ * S5-P4 A1 加的图片腿（[image] / [images]）镜像的是 `:pdfbox` 的 `SourceBundle.image()` +
+ * `PdfBoxLoader.load()` 里那段按扩展名分流的代码：`docIndex` 在两条腿上是**同一个序号** ⇒
+ * 「选择顺序 = 版面顺序」（裁定 H2）不会因为混排而变。documents 因此从 List 改成 `Map<Int, PDDocument>`
+ * （S4-P3 在桌面侧踩过同一个坑：图片占一个 docIndex 但不占一个 PDDocument，下标取法会错拿下一份 PDF）。
  */
 internal class AppSourceBundle(
     val sources: List<SourcePage>,
     /** 设备侧没有裁白边 ⇒ 本段不产生 warning；字段形状仍与 `:pdfbox` 的 SourceBundle 一致（plan.json 的 warnings 腿）。 */
     val warnings: List<Warning>,
-    private val documents: List<PDDocument>,
+    private val documents: Map<Int, PDDocument>,
+    private val images: Map<Int, ImageSource> = emptyMap(),
 ) : AutoCloseable {
 
-    /** 按 [SourcePage.docIndex] 取回源文档（只有 [AppPdfImposer] 用得上）。 */
-    fun document(docIndex: Int): PDDocument = documents[docIndex]
+    /** 按 [SourcePage.docIndex] 取回源文档（只有 [AppPdfImposer] 的 PDF 腿用得上）。 */
+    fun document(docIndex: Int): PDDocument = documents.getValue(docIndex)
+
+    /** 按 [SourcePage.docIndex] 取回图片输入（[AppPdfImposer] 的图片腿 + [EngineRun] 的 dpi 提示用得上）；`null` = 这一路是 PDF。 */
+    fun image(docIndex: Int): ImageSource? = images[docIndex]
+
+    /** 本轮加载到的全部图片（dpi 提示遍历用；键 = docIndex，与 [image] 同一份）。 */
+    fun allImages(): Map<Int, ImageSource> = images
 
     override fun close() {
-        for (doc in documents) runCatching { doc.close() }
+        for (doc in documents.values) runCatching { doc.close() }
     }
 }
 
@@ -79,10 +91,14 @@ internal object AppPdfLoader {
     }
 
     /**
-     * PDF → `List<SourcePage>`：设备侧 UI 没有 `--pages` / `--reverse`（brief §3「不做多文件合并 UI」），
+     * 每个输入 → `List<SourcePage>`：设备侧 UI 没有 `--pages` / `--reverse`（brief §3「不做多文件合并 UI」），
      * 所以取每个文件的全部页、原顺序 —— 与 `nupcli` 不带这两个 flag 时的行为一致（判据 5 的前提）。
      *
-     * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法（用法错，rc=2）
+     * S5-P4 A1：按扩展名分流（与 `:pdfbox` 的 `PdfBoxLoader.load()` 同一条）——jpg/jpeg 走 [ImageSource]
+     * （原始字节 + `/DCTDecode`，像素尺寸当 pt），png 走 [PNG_REJECTED_TEXT]（裁定 H5：明确拒绝），
+     * 其余走 `PDDocument.load`。输入顺序就是 `files` 的顺序，不排序（裁定 H2）。
+     *
+     * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法 / PNG 输入（用法错，rc=2）
      * @throws IOException 文件读不了或加密；或 `trim=true`（本机没有 ghostscript 这条路）
      */
     fun load(context: Context, files: List<String>, trim: Boolean): AppSourceBundle {
@@ -97,15 +113,35 @@ internal object AppPdfLoader {
         // 「Android 专有的（PDFBoxResourceLoader.init、临时目录）留在 :app」）。
         if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
 
-        val documents = ArrayList<PDDocument>()
+        val documents = HashMap<Int, PDDocument>()
+        val images = HashMap<Int, ImageSource>()
         val sources = ArrayList<SourcePage>()
         val warnings = ArrayList<Warning>()
         try {
             for ((docIndex, path) in files.withIndex()) {
                 val file = File(path)
                 if (!file.isFile) throw IllegalArgumentException("输入文件不存在：$path")
+                // S5-P4 A1 的分流点（照 :pdfbox：docIndex 两条腿共用一个序号 ⇒ 顺序不因混排而变）
+                val kind = imageKindOf(path)
+                if (kind != null) {
+                    require(kind != ImageKind.PNG) { PNG_REJECTED_TEXT + path }
+                    val (widthPx, heightPx) = jpegDims(file)
+                    images[docIndex] = ImageSource(docIndex, file, widthPx, heightPx)
+                    // srcLabel 与 PDF 腿同口径（`<文件名> p1`）：判据 3 的逐字段对拍比的就是这一串
+                    sources += SourcePage(
+                        docIndex = docIndex,
+                        pageIndex = 0,
+                        srcLabel = "${file.name} p1",
+                        widthPt = widthPx.toDouble(),
+                        heightPt = heightPx.toDouble(),
+                        originXpt = 0.0,
+                        originYpt = 0.0,
+                        rotate = 0,
+                    )
+                    continue
+                }
                 val doc = PDDocument.load(file)
-                documents += doc
+                documents[docIndex] = doc
                 for (i in 0 until doc.numberOfPages) {
                     val page = doc.getPage(i)
                     val label = "${file.name} p${i + 1}"
@@ -131,9 +167,9 @@ internal object AppPdfLoader {
                 }
             }
         } catch (e: Exception) {
-            documents.forEach { runCatching { it.close() } }
+            documents.values.forEach { runCatching { it.close() } }
             throw e
         }
-        return AppSourceBundle(sources, warnings, documents)
+        return AppSourceBundle(sources, warnings, documents, images)
     }
 }

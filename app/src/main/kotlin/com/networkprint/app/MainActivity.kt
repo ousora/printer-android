@@ -187,10 +187,16 @@ private fun NetworkPrintScreen(state: UiState) {
         modifier = Modifier.fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("NetworkPrint —— N-up 拼版（S3-P2b：预览 + 系统打印）", style = MaterialTheme.typography.titleMedium)
-        OutlinedButton(onClick = { picker.launch(arrayOf("application/pdf")) }) {
-            Text(if (state.inputLabels.isEmpty()) "选 PDF 文件（可多选）" else "已选：${state.inputLabels}")
+        Text("NetworkPrint —— N-up 拼版（S5-P4：多选 PDF + 照片、发票模板、预览 + 系统打印）", style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(
+            // S5-P4 A1：SAF 接受 application/pdf + image/jpeg（PNG 不在这张名单里，见下面那行人话）
+            onClick = { picker.launch(arrayOf("application/pdf", "image/jpeg")) },
+        ) {
+            Text(if (state.inputLabels.isEmpty()) "选文件（可多选：PDF + JPG 照片）" else "已选：${state.inputLabels}")
         }
+        // 裁定 H5：PNG 走**明确拒绝**，不静默忽略也不转码。这一行是入口处的说明；
+        // 真送进来一个 .png（例如 debug-input）会被 loader 拦成 rc=2，原文见页内的失败文案。
+        Text("只支持 PDF 与 JPG 照片；PNG 本轮不支持（手机上没有 PNG 的产出腿，请先转成 JPG）", color = MaterialTheme.colorScheme.error)
 
         val inputs = state.inputs
         if (inputs.isEmpty()) {
@@ -205,6 +211,25 @@ private fun NetworkPrintScreen(state: UiState) {
                         OutlinedButton(onClick = { state.params = state.params.copy(up = up) }) { Text("$up") }
                     }
                 }
+            }
+
+            // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 不裁白边 = PRESETS["invoice"]）。
+            // 按钮上注明「不裁白边」（裁定 H4：设备侧没有裁边尺，模板也不把它打开）。
+            // 模板之后的手动改动（上面的档位 / 下面的页序、纸张）仍然是**显式参数** ⇒ 压过模板（照 :cli 的 H4）。
+            val invoicePreset = PRESETS.getValue("invoice")
+            if (presetMatches(state.params, invoicePreset)) {
+                Button(onClick = { }) { Text("发票（up=4 · A4 · →↓ · 不裁白边）") }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        state.params = state.params.copy(
+                            up = invoicePreset.up,
+                            paper = invoicePreset.paper,
+                            order = invoicePreset.order,
+                            trim = invoicePreset.trim,
+                        )
+                    },
+                ) { Text("发票（up=4 · A4 · →↓ · 不裁白边）") }
             }
 
             Text("页序")
@@ -298,6 +323,11 @@ private fun NetworkPrintScreen(state: UiState) {
                         Text("预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）")
                         // 宿主裁定 D8：预览限高。不限高的话 A4 预览在 GT80 上占 3/4 屏，把打印按钮顶到屏幕外
                         Image(bitmap = it, contentDescription = "拼版预览", modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp))
+                        // S5-P4 A4：预览**下方**的照片 dpi 提示（只提示不阻断，裁定 H6）。
+                        // 与自检 logcat 那几行同一份 photoDpiHints 结果：两条腿读同一个算法。
+                        result.dpiHints.forEach { hint ->
+                            Text(hint.text())
+                        }
                     }
                 }
                 is RunResult.Fail -> Text("失败：${result.text}", color = MaterialTheme.colorScheme.error)
@@ -334,9 +364,14 @@ private fun ResultLine(result: RunResult.Ok) {
     }
 }
 
+/** 「发票」按钮是不是已经按着了（照本文件里档位/页序按钮的同一套写法：已生效 = 实心 Button）。 */
+private fun presetMatches(params: PrintParams, preset: Preset): Boolean =
+    params.up == preset.up && params.paper == preset.paper &&
+        params.order == preset.order && params.trim == preset.trim
+
 /** content:// → `cacheDir/in/<displayName>`（设备侧那份 load 只收文件路径）。 */
 private fun copyToCache(context: Context, uri: Uri): Pair<String, String> {
-    val name = queryDisplayName(context, uri) ?: "picked.pdf"
+    val name = queryDisplayName(context, uri) ?: fallbackName(context, uri)
     val dir = File(context.cacheDir, "in").apply { mkdirs() }
     val target = File(dir, name)
     context.contentResolver.openInputStream(uri).use { input ->
@@ -352,6 +387,15 @@ private fun queryDisplayName(context: Context, uri: Uri): String? =
         val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
         if (index < 0) null else cursor.getString(index)
     }
+
+/** 没有 displayName 时按 mime 补一个扩展名：loader 的图片腿 / PDF 腿分流看的就是扩展名（S5-P4 A1）。 */
+private fun fallbackName(context: Context, uri: Uri): String {
+    val ext = when (context.contentResolver.getType(uri)) {
+        "image/jpeg" -> "jpg"
+        else -> "pdf"
+    }
+    return "picked.$ext"
+}
 
 /**
  * E-1 的防抖窗口（毫秒）。取 120 而不是 300：300 是 brief 给「参数改动后多久重算」的上限，

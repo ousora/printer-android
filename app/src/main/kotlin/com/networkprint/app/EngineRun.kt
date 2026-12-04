@@ -19,7 +19,16 @@ import java.io.IOException
  * 多出来的 3 只给「没预料到的异常」：UI 要有文案、logcat 要有 rc，不许静默。
  */
 sealed class RunResult {
-    data class Ok(val plan: Plan, val planJsonFile: File, val outPdfFile: File) : RunResult()
+    /**
+     * `dpiHints` = 本轮需要提示的照片格（S5-P4 A4）：UI 渲在预览下方，自检把它送进 logcat（判据 5 的原文），
+     * 两边读的是同一份计算结果（不是两条实现）。计算本身在 [photoDpiHints]，只读现成的 plan。
+     */
+    data class Ok(
+        val plan: Plan,
+        val planJsonFile: File,
+        val outPdfFile: File,
+        val dpiHints: List<DpiHint> = emptyList(),
+    ) : RunResult()
     data class Fail(val rc: Int, val text: String) : RunResult()
 }
 
@@ -57,9 +66,12 @@ object EngineRun {
                 outDir.mkdirs()
                 val jsonFile = File(outDir, "plan.json")
                 jsonFile.writeText(PlanJsonWriter.planJson(plan, src.warnings))
+                // S5-P4 A3：模板到底套上了什么（解析后的实际值）。另开一份文件，plan.json 一个字节不动
+                // （那份被 S2-P1c 判据 paper_log 绑死，理由见 PrintParams.kt 里 resolvedJson 的文件头）。
+                File(outDir, "resolved.json").writeText(resolvedJson(params))
                 val pdfFile = File(outDir, "out.pdf")
                 BufferedOutputStream(FileOutputStream(pdfFile)).use { AppPdfImposer.impose(src, plan, it) }
-                RunResult.Ok(plan, jsonFile, pdfFile)
+                RunResult.Ok(plan, jsonFile, pdfFile, photoDpiHints(plan, src.allImages()))
             } finally {
                 src.close()
             }

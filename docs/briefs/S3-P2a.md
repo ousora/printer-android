@@ -50,7 +50,7 @@ adb pull /sdcard/Android/data/com.networkprint.app/files/S3a/plan.json tmp/S3a/d
 
 ```
 app/**                          （新模块；含 app/src/main/kotlin/com/networkprint/app/pdf/ 镜像实现）
-gradle.properties               （只加 android.useAndroidX=true 一行）
+gradle.properties               （只加两行：android.useAndroidX=true / org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m）
 settings.gradle.kts             （只加 include(":app") + google() 仓库）
 gradle/libs.versions.toml       （加 AGP / compose / pdfbox-android / androidx 版本，单源）
 build.gradle.kts（根，如无则新建）  （只放 plugins { ... apply false }）

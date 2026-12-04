@@ -6,7 +6,9 @@ description: 无人值守跑完一个 sprint（整段工作流 + 宿主自决 + 
 
 ## 前置自检（不满足就先补，别启动）
 
-0. `tools/wfcheck.sh` 退出码 0（工作流脚本可解析；§9.s）
+0. `tools/wfcheck.sh` 退出码 0（脚本可解析 + `§9.x` 锚点不死链；§9.s）
+0b. `tools/doc-budget.sh` 退出码 0（协议文档与 BRIEFING 固定输入预算；C11）
+0c. `tools/session-hygiene.sh "$PI_SESSION_FILE"` 红就先开新会话（阈值 4 MB；§9.σ）
 1. brief 存在且七节齐全（`docs/briefs/TEMPLATE.md`），**第 7 节预授权已填**（纸张数、可跑命令、可装的包）
 2. `tools/verify.sh <sprint>` 契约可用，或它本身就是本 sprint 交付物
 3. 工作树干净（`git status -sb`）
@@ -21,9 +23,11 @@ subagent({workflow:"./workflows/sprint.js",
 ```
 
 - 写者不设 `toolBudget` 硬上限，只设外层 `timeoutMs`
+- **verify 段不读文档**：gate 由 host 执行，child（`.pi/agents/verify.md`）只确认命令可执行
 - 上下文压缩是**自动的**（`.pi/extensions/orchestrator-compact.ts` + settings `reserveTokens`），
   不需要任何人按 `/compact`；`/compact-now` 只是可选兜底
 - 期间不 sleep 轮询；需要查状态用 `subagent({action:"status"})` 查一次
+- **报告只读行区间**（C12）：`rg -n` 定位 → `read offset/limit`；**禁止 cat 整份报告**（单份 20–50 KB）
 
 ## 子代理找我拍板时（`contact_supervisor`）
 
@@ -40,7 +44,7 @@ subagent({workflow:"./workflows/sprint.js",
 
 ## 每段/每轮回来后
 
-1. 只看返回体：`state / verdict / blockers / report / next`
+1. 只看返回体：`state / verdict / blockerCount / report / next`（返回体只有指针与计数）
 2. 需要细节：`rg -n "<关键词>" tmp/reports/<s>.<段>.md`，**不要 cat 整份报告**
 3. 追加台账：`echo "<s> <段> r<r> <verdict> blockers=<n> next=<下一段>" >> tmp/reports/<s>.ledger.md`
 4. `next` 是 `host_decides:` 开头 → 我自己裁定并续跑（用 `./workflows/stage.js` 起对应段）

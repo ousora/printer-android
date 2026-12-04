@@ -92,6 +92,69 @@ print(json.dumps({"name": sys.argv[1], "ok": True, "ok_skipped": True,
 PY
 }
 
+# 唯一的输出组装点（2026-12-06）：S1-P0 与 S2-P0 两个分支都必须走这里，
+# 否则「绿 detail 截断 + 全量落盘 + 体积上限」只在一个分支生效（§9.t 的同类坑：两套实现 = 两条契约）。
+emit_result() { # $1=sprint $2=checks_file → stdout 末行 JSON；退出码 0/1/3
+  python3 - "$1" "$2" "tmp/verify.$1.json" <<'PY'
+import json, sys
+
+# 输出契约（C11，2026-12-06 实测）：一次 S2-P0 gate 的 stdout 是 16,623 字节 / 22 条，其中
+# kotlin_engine_golden 单条 5,368 字节 —— 宿主每跑一次就被灌一次，且绿的细节没有信息量。
+# 规则：绿判据 detail 截到 GREEN_LIMIT；红判据原样保留（那是证据）；全量 JSON 落文件。
+# 总字节仍超 CAP 就把 gate_contract 判红（不新增判据名，同 §9.t 的修法）。
+GREEN_LIMIT = 160
+CAP = 8192   # 22 条判据实测 6.0 KB；留 ~2 KB 余量给新增判据，红判据永不截断
+trunc = " …[全文 tmp/verify.<sprint>.json]"
+
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+
+if not checks:
+    print(json.dumps({"sprint": sys.argv[1], "passed": False,
+                      "checks": [{"name": "verify_internal", "ok": False,
+                                  "detail": "没有任何检查结果：gate_contract 自己也没产出，门禁不许当绿"}]},
+                     ensure_ascii=False))
+    sys.exit(3)
+
+full = {"sprint": sys.argv[1], "passed": all(c["ok"] for c in checks), "checks": checks}
+open(sys.argv[3], "w", encoding="utf-8").write(json.dumps(full, ensure_ascii=False, indent=1) + "\n")
+
+
+def slim(limit):
+    out = []
+    for c in checks:
+        d = c.get("detail") or ""
+        if c.get("ok") and len(d) > limit:
+            d = d[:limit - len(trunc)].rstrip() + trunc if limit > len(trunc) else trunc.strip()
+        out.append({"name": c.get("name"), "ok": c.get("ok"), **({"ok_skipped": True} if c.get("ok_skipped") else {}),
+                    "detail": d})
+    return out
+
+# 逐步收紧绿的 detail，直到 stdout ≤ CAP；红的永不截断
+for limit in (GREEN_LIMIT, 120, 80, 40):
+    doc = {"sprint": sys.argv[1], "passed": all(c["ok"] for c in checks), "checks": slim(limit)}
+    text = json.dumps(doc, ensure_ascii=False)
+    if len(text.encode()) <= CAP:
+        break
+
+size = len(text.encode())
+if size > CAP:
+    # 红判据本身就胖（很可能是多条同时红）：把超限这事记在 gate_contract 上，不新开判据名
+    guard = next((c for c in doc["checks"] if c["name"] == "gate_contract"), None)
+    if guard is not None:
+        guard["ok"] = False
+        guard["detail"] = ("输出体积 %d 字节 > 上限 %d（绿的已截到 %d 字、红的保留原样）→ 失败证据过多；"
+                           "先看 tmp/verify.%s.json，把本次失败收敛到一两项再重跑") % (size, CAP, limit, sys.argv[1])
+        doc["passed"] = all(c["ok"] for c in doc["checks"])
+    text = json.dumps(doc, ensure_ascii=False)
+
+print(text)
+sys.exit(0 if doc["passed"] else 1)
+PY
+}
+
 # 判据段的缺席兜底（docs/workflow.md §9.t / verify r2 的 BL-12）：每段判据 heredoc 跑完**立刻**核对
 # 「这一段应有的判据名是否都在 $checks_file 里」；缺席的一律以红补上（detail 标明是补记的）。
 # 为什么必须显式调用而不是靠 shell：脚本头是 `set -uo pipefail`（**没有 -e**），而且这里的非零退出码
@@ -1885,22 +1948,8 @@ print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_a
 PY
   guard_segment $? "gate_contract" "S2-P0 §9 契约守卫自身"
 
-  python3 - "$sprint" "$checks_file" <<'PY'
-import json, sys
-try:
-    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
-except Exception as e:
-    checks = []
-if not checks:
-    # 连 gate_contract 都没写进去（契约守卫自身崩了）：不许“没结果”等于“没红”
-    print(json.dumps({"sprint": sys.argv[1], "passed": False,
-                      "checks": [{"name": "verify_internal", "ok": False,
-                                  "detail": "没有任何检查结果：gate_contract 自己也没产出，门禁不许当绿"}]}, ensure_ascii=False))
-    sys.exit(3)
-passed = all(c["ok"] for c in checks)
-print(json.dumps({"sprint": sys.argv[1], "passed": passed, "checks": checks}, ensure_ascii=False))
-sys.exit(0 if passed else 1)
-PY
+  emit_result "$sprint" "$checks_file"
+  exit $?
   exit $?
 fi
 
@@ -2517,19 +2566,5 @@ print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_a
 PY
 guard_segment $? "gate_contract" "S1-P0 §16 契约守卫自身"
 
-python3 - "$sprint" "$checks_file" <<'PY'
-import json, sys
-try:
-    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
-except Exception:
-    checks = []
-if not checks:
-    print(json.dumps({"sprint": sys.argv[1], "passed": False,
-                      "checks": [{"name": "verify_internal", "ok": False,
-                                  "detail": "没有任何检查结果：gate_contract 自己也没产出，门禁不许当绿"}]}, ensure_ascii=False))
-    sys.exit(3)
-passed = all(c["ok"] for c in checks)
-print(json.dumps({"sprint": sys.argv[1], "passed": passed, "checks": checks},
-                 ensure_ascii=False))
-sys.exit(0 if passed else 1)
-PY
+emit_result "$sprint" "$checks_file"
+exit $?

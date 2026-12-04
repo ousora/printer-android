@@ -14,6 +14,10 @@
 # 用法：tools/wfcheck.sh            → 检查 workflows/*.js
 #       tools/wfcheck.sh a.js b.js  → 检查指定文件
 # 退出码 0 = 全部可解析。行号比原文件大 1（多出的 IIFE 头那行）。
+#
+# 另外还查一件事（2026-12-06 S1 拆文档时加）：所有被引用的 `§9.x` 锚点必须能在
+# docs/workflow.md 的索引或 docs/workflow-lessons.md 里找到。事故条款搬到 append-only 文件后，
+# `§9.z` 这类引用会静默变成死链，下一个红着找规矩的人就找不到证据了。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
@@ -51,4 +55,42 @@ for f in "${files[@]}"; do
   fi
   rm -f "$tmp"
 done
+
+# ---- 锚点存在性：被引用的 §9.x 必须落在 workflow.md 索引或 workflow-lessons.md 里
+if [ $# -eq 0 ]; then
+  python3 - <<'ANCHOR_PY' || fail=1
+import re, subprocess, sys
+
+def tracked(pattern):
+    out = subprocess.run(["git", "ls-files", "-z", pattern], capture_output=True, text=True).stdout
+    return [p for p in out.split("\0") if p]
+
+files = tracked("docs/*.md") + tracked("workflows/*.js") + tracked("tools/*.sh")
+anchors = {}
+for f in files:
+    if f.endswith("workflow-lessons.md"):
+        continue
+    try:
+        text = open(f, encoding="utf-8").read()
+    except OSError:
+        continue
+    for a in re.findall(r"§9\.[A-Za-z\u0370-\u03ff]+", text):
+        anchors.setdefault(a, set()).add(f)
+
+if not anchors:
+    print("ok   没有 §9.x 引用需要解析")
+    sys.exit(0)
+
+skeleton = open("docs/workflow.md", encoding="utf-8").read()
+lessons = open("docs/workflow-lessons.md", encoding="utf-8").read()
+missing = {a: sorted(fs) for a, fs in anchors.items() if a not in skeleton and a not in lessons}
+if missing:
+    print("FAIL 以下事故条款锚点成了死链（workflow.md 索引与 lessons 里都找不到）：")
+    for a, fs in sorted(missing.items()):
+        print("     %-6s <- %s" % (a, ", ".join(fs[:3])))
+    sys.exit(1)
+print("ok   %d 个 §9.x 锚点全部可解析" % len(anchors))
+ANCHOR_PY
+fi
+
 exit $fail

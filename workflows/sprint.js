@@ -94,14 +94,16 @@ const RETRO_SCHEMA = {
 };
 
 const COMMON = [
-  "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。",
-  "先读 docs/workflow.md（执行协议）与 docs/implementation-plan.md（阶段计划），再动手。",
-  "本步骤属于 sprint：" + sprint + "，brief：" + brief,
+  "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint + "，brief：" + brief,
+  // C11（2026-12-06）：旧版这句是「先读 docs/workflow.md 与 implementation-plan.md」，
+  // 每 child 白烧 ~16k token（34KB + 29KB），六段一个 sprint ≈ 96k。规则细节用 rg 查即可。
+  "读 brief 全文（任务契约）。**不要整读 docs/workflow.md / implementation-plan.md**（C11）；" +
+    "需要某条规则时先 rg -n 定位，只读命中的行区间。",
   "纸张：只用 brief 第 7 节预授权的额度（见 docs/paper-budget.md）；额度内直接打并记台账，超额度就跳过真打改用渲图核验并在报告里写明，不要中途请示。",
   "约束：不得派 subagent，不得提议工作流；只做分给你的这一步。",
-  '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次、白烧一轮）。',
+  '最终必须调用 structured_output，且**整体入参包在 value 里**：{"value": {…}}；顶层不要再加 acceptanceReport 或其他字段（envelope 的 additionalProperties=false，多一个字段就拒一次）。',
   "需要产品/范围决策时用 contact_supervisor({reason:'need_decision'})，不要猜。",
-  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文真实上限 256k（自动压缩见 workflow.md §10）。"
+  "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述。"
 ].join("\n");
 
 // 与 stage.js 同步的三条机制（每一条都对应一次事故，别在整段模式里少掉）：
@@ -138,7 +140,9 @@ const recon = await runs.run(sprint + ".recon", {
     BRIEFING,
     "任务：只做侦察与就绪检查，不要实现任何东西。",
     "1) 读 brief 全文，以及它引用的 docs/requirements.md / docs/implementation-plan.md 相关小节。",
-    "2) 按 docs/workflow.md 第 2 节的 Definition of Ready 逐条核对，不满足的写进 blockers（要具体：缺哪一节、哪条命令不存在、哪个假设未回填）。",
+    "2) 按 DoR 五条逐条核对（内联，不要去读协议文档）：① brief 七节齐全；② 本 sprint 的验收命令已存在，或它本身就是交付物；" +
+      "③ 上游文档已回填本轮结论；④ 工作树干净或已声明 worktree；⑤ 试纸预算有余量。" +
+      "不满足的写进 blockers（要具体：缺哪一节、哪条命令不存在、哪个假设未回填）。",
     "3) 若 DoR 满足，产出 worker 能照着做的有序执行清单（checklist），每条是可验证的动作，不要写成口号。",
     "4) dod_gaps 里写：brief 的验收标准有哪些目前无法机械判定。",
     "ok=true 仅当 blockers 为空。"
@@ -209,16 +213,14 @@ while (round <= maxFixRounds) {
   emit("3/6 verify：机械验收 " + verifyCmd + "（round " + round + "）");
   lastVerify = await runs.run(sprint + ".verify." + round, {
     label: "机械验收 gate",
-    agent: "scout",
+    // gate 由 host 执行、JSON 直接成为 structuredOutput ⇒ child 不产生任何判定（C11）：
+    // 不给它读协议文档，也不要它复述 checks。agent `verify` 是极简只读档案（.pi/agents/verify.md）。
+    agent: "verify",
     model: LOCAL,
     gate: { command: verifyCmd, output: "json" },
     timeoutMs: CH,
-    task: [
-      BRIEFING,
-      "这一步的结论由 gate 命令 " + verifyCmd + " 的 JSON 输出决定，你不要替它下结论。",
-      "你只需：确认该命令存在且可执行；若不存在，如实说明（不要伪造 passed）。",
-      "不要修改任何项目文件。"
-    ].join("\n\n")
+    task: "只做一件事：确认 `" + verifyCmd + "` 在本仓库可执行（缺脚本就如实报告，禁止伪造 passed），然后结束。" +
+      "不要读协议文档、不要修改任何文件、不要复述 checks。"
   });
 
   v = (lastVerify && lastVerify.structuredOutput) || {};
@@ -346,14 +348,17 @@ const retro = await runs.run(sprint + ".retro", {
   ].join("\n\n")
 });
 
+// 返回体只给指针与计数（C10/C12）：notes / out_of_scope / retro 的正文都在报告文件里，
+// 全量回传只是把同一段内容再灌一遍宿主的唤醒通知（实测单条通知 3.1 KB、30 条 92 KB）。
 return {
   sprint: sprint,
   state: "done",
   rounds: round,
   verdict: r.verdict,
-  review_notes: r.notes || [],
-  out_of_scope: r.out_of_scope || [],
-  retro: retro.structuredOutput || {},
+  blockerCount: (r.blockers || []).length,
+  noteCount: (r.notes || []).length,
+  outOfScopeCount: (r.out_of_scope || []).length,
+  paperSheets: (retro.structuredOutput || {}).paper_sheets,
   reports: {
     recon: recon.outputReference,
     impl: impl.outputReference,

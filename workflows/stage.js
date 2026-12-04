@@ -45,7 +45,9 @@ const implRep = function (r) {
 
 const COMMON = [
   "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint + "，brief：" + brief,
-  "先读 docs/workflow.md（执行协议）与 brief 全文，再动手；只看与本轮 relevant 的文档小节。",
+  // C11（2026-12-06）：旧版要求「先读 workflow.md」= 每 child 白烧 ~10k token。
+  // 规则细节用 rg 查，只读命中的行区间；brief 仍要读全文（它是任务契约）。
+  "读 brief 全文（任务契约）。**不要整读 docs/workflow.md**（C11）；需要某条规则时先 rg -n 定位，只读命中的行区间。",
   "输出纪律（C10）：细节写进自己的报告文件，最终回复只给结论与指针，不要长篇复述——宿主上下文真实上限 256k（自动压缩见 §10）。",
   "需要拍板时用 contact_supervisor({reason:'need_decision'})：主会话按 docs/workflow.md §11 授权表当场答复并记 docs/decisions.md，**不要停等用户输入**。",
   "不得派 subagent。",
@@ -130,7 +132,8 @@ if (stage === "recon") {
     task: [
       BRIEFING,
       "本轮只做侦察与就绪检查，不实现任何东西。",
-      "1) 按 docs/workflow.md §2 的 Definition of Ready 逐条核对 brief，不满足就写进 blockers（具体到缺哪一节、哪条命令不存在）。",
+      "1) 按 DoR 五条逐条核对 brief（内联，不要去读协议文档）：① 七节齐全；② 验收命令已存在或本身就是交付物；" +
+        "③ 上游文档已回填本轮结论；④ 工作树干净或已声明 worktree；⑤ 试纸预算有余量。不满足就写进 blockers（具体到缺哪一节、哪条命令不存在）。",
       "2) DoR 满足则产出 worker 能照着做的有序 checklist，每条是可验证的动作。",
       "3) dod_gaps：brief 的验收标准里有哪些目前无法机械判定。",
       "ok=true 仅当 blockers 为空。"
@@ -161,15 +164,12 @@ if (stage === "recon") {
   // gate 的 output:"json" 与 outputSchema 互斥，这一步只挂 gate
   child = await runs.run(sprint + ".verify." + round, {
     label: "机械验收 gate",
-    agent: "scout",
+    // gate 由 host 执行、JSON 直接成为 structuredOutput ⇒ child 不产生判定（C11）：只给一行任务。
+    agent: "verify",
     model: LOCAL,
     gate: { command: verifyCmd, output: "json" },
-    task: [
-      BRIEFING,
-      "这一步的成败由 gate 命令 " + verifyCmd + " 的 JSON 决定，你不要替它下结论。",
-      "你只需确认该命令存在且可执行；不存在就如实说（不得伪造 passed）。",
-      "不要修改任何项目文件。最终回复只写 checks 的名字和 passed。"
-    ].join("\n\n")
+    task: "只做一件事：确认 `" + verifyCmd + "` 在本仓库可执行（缺脚本就如实报告，禁止伪造 passed），然后结束。" +
+      "不要读协议文档、不要修改任何文件、不要复述 checks。"
   });
 } else if (stage === "review") {
   child = await runs.run(sprint + ".review." + round, {
@@ -203,7 +203,7 @@ if (stage === "recon") {
       BRIEFING,
       "只修上一轮的 blocker，不做顺手优化，不动 owned files 之外的文件。",
       "依据：" + rep("review." + round) + "（评审 blocker 清单）与上一轮 gate 输出。",
-      "若 verify 脚本本身缺失：按 docs/workflow.md §6 契约创建它（S1 的交付物之一），但不得把检查写成恒真来蒙过。",
+      "若 verify 脚本本身缺失：按 docs/workflow.md §6 的契约创建它（只 rg 那一节，S1 的交付物之一），但不得把检查写成恒真来蒙过。",
       "若某条 blocker 你认为不成立：不要争论也不要改，在 notes 里给源码/命令证据，交主会话分类。",
       "改完重跑 " + verifyCmd + "。"
     ].join("\n\n")
@@ -254,11 +254,11 @@ return {
   round: round,
   state: "ok",
   verdict: out.verdict || out.status || out.passed || (out.ok === true ? "ready" : "blocked"),
-  blockers: out.blockers || [],
-  files_changed: out.files_changed || [],
+  blockerCount: (out.blockers || []).length,
+  filesChangedCount: (out.files_changed || []).length,
   report: child.outputReference || rep(stage),
   reused: child.reused === true,
   next: next,
   // C9：上下文由 .pi/extensions/orchestrator-compact.ts 自动压缩，无需人工
-  context: "宿主占用由扩展自动处理（≥45% 或新增 24k 触发）；结论已落 " + rep(stage) + "，细节不必进上下文"
+  context: "宿主占用由扩展自动处理（≥200k 触发）；结论已落 " + rep(stage) + "，细节不必进上下文"
 };

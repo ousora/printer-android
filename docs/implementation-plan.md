@@ -260,8 +260,17 @@ fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {
 
 ### P2 Android 最小闭环 —— 约 12–18 h（**需要 Android SDK + 一台能 adb 的手机**）
 
-**前置（P0/P1 期间刻意不装）**：cmdline-tools（~1–2 GB）+ `platforms;37.1` + `build-tools`；
-`android-udev`；荣耀 GT80 开 USB 调试 + 开发者选项里开"允许通过 USB 安装"。
+**前置（已完成，2026-12-06）**：`~/android-sdk`（cmdline-tools latest + `platforms;android-37.1` + `build-tools;37.0.0`，739 MB）；
+`local.properties` 写 `sdk.dir`；荣耀 GT80 走**无线调试**（`adb connect 203.0.113.110:38813`，端口每次重开都会变，mDNS 在这台机器收不到）；
+**开发者选项里「监控 ADB 安装应用」必须关掉**（开着就每次弹确认并默认拒：`INSTALL_FAILED_ABORTED: User rejected permissions`）。
+
+**S3-P2a 已交付（2026-12-06）**：`:app` 骨架 + 参数面板 + 等效字号 + 失败文案 + `DEBUG_SELFTEST`（debug-only 广播，`exported=false` + `BuildConfig.DEBUG` 双闸）；
+设备侧走 `pdfbox-android`（`com.tom_roush.*`）的镜像 loader/imposer，**几何严格单源**（`app_no_geometry` 判据禁一切几何算式）。
+验收：`verify.sh S3-P2a` 8/8；设备端 `plan.json` 与 Linux 端 **226 字段 0 差异**；已装 APK 的 sha256 必须等于本轮构建的 APK。
+
+**S3-P2a 的两条实现事实（别踩回去）**：
+- `am broadcast` 的 `result` 在 `goAsync()` 下**不可靠**（输入不存在时仍回 `result=0`）⇒ 自检结论靠 logcat 里本轮 `selftest rc=` 行绑定；
+- 设备端产物必须**先删后拉**（否则会拉到 UI 走同一管线留下的旧 `plan.json`——真实发生过，量成了 28 分钟前的 APK）。
 
 > **关于"开了 adb 是不是就不用装 APK 就能真机测"——不行，两件事是绑死的：**
 >

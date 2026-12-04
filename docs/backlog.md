@@ -36,12 +36,12 @@
 
 | ID | Story | FR | Sprint | 估算 | 验收 | 状态 |
 |---|---|---|---|---|---|---|
-| C1 | `:app` 骨架 + Compose 两屏 | FR-3xx | S3 | 3–4 h | 侧载能起、能选文件 | blocked：需 Android SDK |
-| C2 | SAF 多选 + persistable 授权 | FR-101 | S3 | 2 h | 100 页文档不 ANR，有进度 | ready（依赖 C1） |
-| C3 | 参数面板 + **等效字号提示** | FR-225 | S3 | 2–3 h | 选 9 档时显示"24pt→6.8pt" | ready |
+| C1 | `:app` 骨架 + Compose 两屏 | FR-3xx | S3 | 3–4 h | 侧载能起、能选文件 | ✅ S3-P2a |
+| C2 | SAF 多选 + persistable 授权 | FR-101 | S3 | 2 h | 100 页文档不 ANR，有进度 | 🟡 单选可用；多选/进度归 P2b |
+| C3 | 参数面板 + **等效字号提示** | FR-225 | S3 | 2–3 h | 选 9 档时显示"24pt→6.8pt" | ✅ S3-P2a |
 | C4 | `PdfRenderer` 预览网格 | FR-301 | S3 | 2 h | 预览与纸面一致 | ready |
 | C5 | `PrintDocumentAdapter` + `PrintManager` | FR-4xx | S3 | 2–3 h | 手机 → 对话框 → 出纸 | ready（EXP-1 已确认保矢量） |
-| C6 | 失败路径人话提示 | FR-503 | S3 | 1 h | 文件被删/加密 PDF/内存不足不崩 | ready |
+| C6 | 失败路径人话提示 | FR-503 | S3 | 1 h | 文件被删/加密 PDF/内存不足不崩 | ✅ S3-P2a（LayoutFailure → 中文） |
 
 ## Epic D：IPP 直连（v0.2）
 
@@ -73,7 +73,8 @@
 | **S2-P1a** | 接口契约收敛（review B3/B4/B5/C2/C7/N2） | `:core` 失败/校验/自定义纸/策略四件齐，S2-P0 gate 仍 22/22 | 0 | ✅ done（2026-12-06，`verify.sh S2-P1a` 12/12；注入 ①–⑪ 见 `tmp/S2-P1a.inj*/`）|
 | **S2-P1b** | A6 + loader 面 | `nupcli --up 4 --trim` 产物与 `nup.py` 页数/页尺寸/placement 一致 | 0 | ✅ done（2026-12-06，12/12；对拍 6 组 0 差异，档 1e-6）|
 | **S2-P1c** | A7 | 3 张样张（2 页版 / 4 页版横 / 发票裁白边）纸上正确 | ≤3 | ✅ **done**（2026-12-06，6/6，job 13/14/15，用户目视四问通过）；S2 额度 3/3 用满 |
-| **S3-P2** | C1–C6 | 手机侧载 APK 完成一次 4 页版打印 | ≤5 | S2 done；装 Android SDK |
+| **S3-P2a** | C1 C2 C3 C6（+设备侧 PDF 管道） | `adb install` 后自检广播：设备端 `plan.json` 与 Linux 端 **226 字段 0 差异** | 0 | ✅ done（2026-12-06，`verify.sh S3-P2a` 8/8）|
+| **S3-P2b** | C4 C5 | 手机上点打印 → 出纸 4 页版；预览与纸面一致 | ≤5 | S3-P2a done（额度：S3 剩余 5 张）|
 | **S4-P3** | B1 B4 B5 B6 | 12 张发票 → 3 张 A4 贴票 | ≤5 | S3 done |
 | **S5-P4** | D1–D5 | 关掉 CUPS 也能打，且能看到 job 状态 | ≤3 | S4 done；EXP-4 |
 

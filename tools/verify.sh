@@ -6622,8 +6622,10 @@ fi
 #   1 s4p3_gate  2 device_image_passthrough  3 device_mixed_parity  4 device_preset_button  5 photo_dpi_hint
 #   6 device_image_other_formats  + gate_contract（第 7 条发射）
 # **零调用 add_skipped**（brief §6 抬头：设备不在 = 红）；每条判据后跟 guard_segment（§9.t：判据蒸发必须可见）。
-# 顺序不是随意的：判据 2–5 全部依赖本分支自己现跑的 prep（样本、APK、launcher、装机 + 新鲜度）。
-# prep 没成就把 prep_note 交给判据 2–5 ⇒ 它们记红而不是 skipped（与 S3-P2a 的 installs_ok 闸门同一条口径）。
+# 顺序不是随意的：判据 2–6 全部依赖本分支自己现跑的 prep（样本、APK、launcher、装机 + 新鲜度）。
+# prep 没成就把 prep_note 交给判据 2–6 ⇒ 它们记红而不是 skipped（与 S3-P2a 的 installs_ok 闸门同一条口径）。
+# 新鲜度只比**设备自己的时钟**（0b/0c）：lastUpdateTime（设备）>= 本轮构建完成那一瞬的设备自报 epoch；
+# 不拿本机 mtime 与设备时钟比（两台机器实测差 10–20 s，注入格 e 第一轮就是被这个差撞红的）。
 #
 # 口径（本分支写死，不放宽任何一项）：
 #  · 判据 1 的子 gate = `tools/verify.sh S4-P3`：brief §6 #1 要「6 条全绿、S4 无允许红」。
@@ -6677,6 +6679,7 @@ if [ "$sprint" = "S5-P4" ]; then
   parity=$dir/parity.tsv                      # 判据 3 写、报告 §2 读（差异表单一来源）
   hint_tsv=$dir/dpi-hints.tsv                 # 判据 5 写、报告 §2 读（逐格 dpi）
   installed_apk=$dir/installed-base.apk
+  build_done_dev_epoch=""                     # 本轮构建完成那一瞬的**设备时钟**（新鲜度只比设备自己时钟，见 0b/0c）
   prep_note=""                                # 非空 ⇒ 判据 2–5 直接记红（不 skipped）
   fresh_note=""                               # 装机新鲜度原文，写进判据 2–5 的绿 detail（同一件事只许一个说法）
   RECT_TOL=0.01                               # 与 S4-P3 同一条：cm 是 float32 写进内容流的
@@ -6695,6 +6698,13 @@ if [ "$sprint" = "S5-P4" ]; then
   else
     timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :app:assembleDebug :cli:installDist > "$gradle_log" 2>&1
     gradle_rc=$?
+    # 新鲜度必须用**同一把尺**：APK 的 mtime 是本机时钟、dumpsys 的 lastUpdateTime 是设备时钟，
+    # 两台机器实测差 10–20 s（注入格 e 那一轮就是被这个差撞红的：装机比构建晚十几秒，
+    # 但设备时钟上的 lastUpdateTime 比本机 mtime 早 1 s）。⇒ 在构建完成那一瞬读设备自己的时钟，
+    # 装机之后只比设备时钟上的两个 epoch（不是放宽：装机必须发生在构建之后，这一点照旧）。
+    if command -v adb > /dev/null 2>&1; then
+      build_done_dev_epoch=$(timeout 60 adb -s "$device" shell date +%s 2>/dev/null | tr -d '\r\n ')
+    fi
     app_line=$(grep -E '^> Task :app:assembleDebug( |$)' "$gradle_log" 2>/dev/null | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
     cli_line=$(grep -E '^> Task :cli:installDist( |$)' "$gradle_log" 2>/dev/null | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
     if [ "$gradle_rc" -ne 0 ]; then
@@ -6738,6 +6748,8 @@ if [ "$sprint" = "S5-P4" ]; then
       install_rc=$?
       apk_sha=$(sha256sum "$apk" 2>/dev/null | awk '{print $1}')
       apk_epoch=$(date -r "$apk" +%s 2>/dev/null)
+      dev_now_epoch=$(timeout 60 adb -s "$device" shell date +%s 2>/dev/null | tr -d '\r\n ')
+      host_epoch=$(date +%s)
       installed_path=$(timeout 60 adb -s "$device" shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1)
       installed_sha=$(timeout 120 adb -s "$device" shell sha256sum "$installed_path" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
       if ! printf '%s' "$installed_sha" | grep -qE '^[0-9a-f]{64}$'; then
@@ -6749,7 +6761,6 @@ if [ "$sprint" = "S5-P4" ]; then
       fi
       last_update=$(timeout 60 adb -s "$device" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE 'lastUpdateTime=[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}' | head -1 | sed 's/^lastUpdateTime=//')
       last_update_epoch=$(timeout 60 adb -s "$device" shell "date -d '${last_update}' +%s" 2>/dev/null | tr -d '\r\n ')
-      apk_epoch_dev=$(timeout 60 adb -s "$device" shell "date -d '@${apk_epoch}' +%s" 2>/dev/null | tr -d '\r\n ')
       fresh=""
       if [ "$install_rc" -ne 0 ]; then
         fresh="adb install -r 退出码 $install_rc（$(tr '\n' ' ' < "$dir/install.txt" | tail -c 200)）；"
@@ -6757,13 +6768,15 @@ if [ "$sprint" = "S5-P4" ]; then
         fresh="读不出设备上已装 APK 的 sha256（pm path [$installed_path]）⇒ 无法证明装的是本轮 APK；"
       elif [ "$installed_sha" != "$apk_sha" ]; then
         fresh="设备上那份 ≠ 本轮构建：设备 $installed_sha vs 本机 $apk_sha（$apk）；"
-      elif [ -z "$last_update_epoch" ] || [ -z "$apk_epoch_dev" ] || [ "$last_update_epoch" -lt "$apk_epoch_dev" ]; then
-        fresh="lastUpdateTime [$last_update]（epoch $last_update_epoch）没有晚于本轮 APK mtime [$apk_epoch → 设备 epoch $apk_epoch_dev] ⇒ 设备上跑的是旧构建；"
+      elif [ -z "$last_update_epoch" ] || [ -z "${build_done_dev_epoch:-}" ]; then
+        fresh="新鲜度第二条无从判定：dumpsys 的 lastUpdateTime [$last_update]（epoch $last_update_epoch）或构建完成时设备自报时钟 [$build_done_dev_epoch] 读不出来；"
+      elif [ "$last_update_epoch" -lt "$build_done_dev_epoch" ]; then
+        fresh="装机不是「本轮构建之后」的事件（设备时钟）：lastUpdateTime [$last_update]（epoch $last_update_epoch）< 本轮构建完成时设备自报 epoch $build_done_dev_epoch ⇒ 设备上跑的是旧构建。两台机器的时钟差 $((${dev_now_epoch:-0} - ${host_epoch:-0}))s（本机 APK mtime epoch $apk_epoch 不拿来与设备时钟直接比）；"
       fi
       if [ -n "$fresh" ]; then
         prep_note="$prep_note 装机/新鲜度没成立：$fresh"
       else
-        fresh_note="已装 APK sha256 $installed_sha == 本机 $apk_sha；lastUpdateTime [$last_update]（epoch $last_update_epoch）>= 本轮 APK mtime epoch $apk_epoch_dev"
+        fresh_note="已装 APK sha256 $installed_sha == 本机 $apk_sha；lastUpdateTime [$last_update]（设备 epoch $last_update_epoch）>= 本轮构建完成时设备自报 epoch $build_done_dev_epoch（同一把尺 = 设备时钟；本轮 APK 本机 mtime epoch $apk_epoch、设备−本机时钟差 $((${dev_now_epoch:-0} - ${host_epoch:-0}))s）"
         # stopped 状态解除：install -r 之后广播不会起进程（本分支抬头那条实测），必须先 am start
         start_line=$(timeout 60 adb -s "$device" shell am start -n "$pkg/.MainActivity" 2>&1 | tr '\n' ' ' | tr -s ' ')
         sleep 3

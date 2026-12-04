@@ -150,7 +150,9 @@ data class LayoutSpec(
 class LayoutFailure(val code: String, message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 object LayoutEngine {
-    /** 唯一产品入口（:cli/:app 只准调它）。输入非法抛 IllegalArgumentException（调用方 bug，快炸）。 */
+    /** 唯一产品入口（:cli/:app 只准调它）。输入非法抛 IllegalArgumentException（调用方 bug，快炸）。
+     *  THROW 下只对"1:1 真塞不下"报 `one-to-one-does-not-fit`（关掉 1:1 重解能出候选）；
+     *  结构性无版面（关掉 1:1 也没候选）保留 `no-layout`，两者都带 `cause`。 */
     fun plan(pages: List<SourcePage>, spec: LayoutSpec, oneToOnePolicy: OneToOnePolicy = OneToOnePolicy.WARN): Plan
     // public：layoutOptions / paperSizes / placeMatrix / transformedBBox（诊断与字面量断言用）
     // internal：gridPositions / cellBox / physicalSlot / cellsFor / solveSheet /
@@ -162,8 +164,11 @@ data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
     fun equivalentFontSize(bodyPt: Double = 24.0): Double
 }
 
-/** §1 第 3 条的越界保护：返回 null = 退回 MediaBox（调用方发 trim-inactive）。 */
+/** §1 第 3 条的越界保护：`ink == null` = 不裁 → 返回 media 本身；ink 非空但越界/退化 → null（调用方退回 MediaBox 并发 trim-inactive）。 */
 fun resolveSourceRect(media: RectPt, ink: RectPt?, insetPt: Double): RectPt?
+
+/** 纸名 → 纵向 (w,h) pt；闭集外的名字由 `plan()` 转成 `unknown-paper`。 */
+fun Paper.resolve(): Pair<Double, Double>
 
 /** FR-508：方向无关比较（min 边 ≤216mm 且 max 边 ≤355.6mm）；:cli/:app 送打前调用，引擎几何不消费。 */
 fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean
@@ -217,11 +222,11 @@ fun checkPrinterMax(widthPt: Double, heightPt: Double): Boolean
 
 | 交付物 | 验收 |
 |---|---|
-| `:core` 的 `LayoutEngine`（`nup.py` 算法直译） | **入库黄金用例全绿**（基准 v3 起 19 条，清单以 `tests/golden/manifest.txt` 为准；数值比对按 layout-spec §2.1 分档，不比像素） |
-| `:pdfbox` 共享源码：`PdfBoxImposer.impose(src: List<SourcePage>, plan: Plan, out: OutputStream)` | `:cli` 在桌面 PDFBox 上产出合法 PDF |
-| `:cli` 命令行 `nupcli --up 4 --trim --order across in.pdf out.pdf` | 与 `nup.py` 同参数产物：页数/页尺寸/placement 一致 |
-| 真机验证 3 张样张（2 页版 / 4 页版横 / 发票裁白边） | **纸上正确**：方向、页序、大小、无空白格 |
-| `print_ipp.sh` 的"打印前闸门"沿用 | 空白页拒绝送打（已在 Python 侧验证过该纪律的价值） |
+| **P1a** `:core` 契约收敛 | ✅ done：`verify.sh S2-P1a` 12/12（gate_context 与基准解耦），S2-P0 仍 22/22 |
+| **P1b** `:pdfbox` 共享源码 + `:cli` 对拍 | `impose(src, plan, out)` 在桌面 PDFBox 产合法 PDF；`nupcli --up 4 --trim --order across in.pdf out.pdf` 与 `nup.py` 同参数产物：页数/页尺寸/placement 一致。**0 纸** |
+| **P1c** 3 张样张 | ≤3 纸：2 页版 / 4 页版横 / 发票裁白边，纸上方向、页序、大小、无空白格（先渲图 @150dpi 再打） |
+| 基准（已 done） | 19 条，清单 `tests/golden/manifest.txt`；数值按 layout-spec §2.1 分档，不比像素 |
+| 打印前闸门沿用 | 空白页拒绝送打 |
 
 **风险**：PdfBox 桌面版与 Android 版行为差异（字体子集、色彩空间）——用**保矢量、不重编码字体**的路径规避，若出问题只在 `:app` 侧降级（FR-216 光栅化）。
 

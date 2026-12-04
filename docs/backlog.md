@@ -70,7 +70,7 @@
 |---|---|---|---|---|
 | **S1-P0** | A1 A2 A3 A4 | `layout-spec.md` + 12 黄金基准 + `verify.sh` 绿 | 0 | `git init`；装 JDK21+Gradle |
 | **S2-P0b** | 基准 v2（G13–G19） | 19 条基准 + 清单单一来源 | 0 | ✅ done（2026-12-06，hash v3 `8a0fdee9…`）|
-| **S2-P1a** | 接口契约收敛（review B3/B4/B5/C2/C7/N2） | `:core` 失败/校验/自定义纸/策略四件齐，S2-P0 gate 仍 22/22 | 0 | S2-P0b done |
+| **S2-P1a** | 接口契约收敛（review B3/B4/B5/C2/C7/N2） | `:core` 失败/校验/自定义纸/策略四件齐，S2-P0 gate 仍 22/22 | 0 | ✅ done（2026-12-06，`verify.sh S2-P1a` 12/12；注入 ①–⑪ 见 `tmp/S2-P1a.inj*/`）|
 | **S2-P1b** | A6 + loader 面 | `nupcli --up 4 --trim` 产物与 `nup.py` 页数/页尺寸/placement 一致 | 0 | S2-P1a done |
 | **S2-P1c** | A7 | 3 张样张（2 页版 / 4 页版横 / 发票裁白边）纸上正确 | ≤3 | S2-P1b done |
 | **S3-P2** | C1–C6 | 手机侧载 APK 完成一次 4 页版打印 | ≤5 | S2 done；装 Android SDK |
@@ -143,9 +143,18 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 - 效力表加**第四类**：「锁字面量行为（合成输入）」——7 条新判据的效力正是这一类，
   现在只活在 `verify.sh` 注释里；不写进文档，下一段就会把 `gutter_literals` 读成"基准已覆盖"。（S2-P1a）
 
+**S2-P1a 剩余债（P2/P3，本段不修，P1b 开工时处置）**
+- `internal_decl_check` 仍有声明匹配绕过口：`private inline fun plan(` / 修饰符独占一行都不产生 hit；`MUST_PUBLIC` 缺 absent 检查（删入口不红，只靠编译断裂间接红）。修法：先找 `\b(fun|val)\s+name\b` 再查该行/前一行任意修饰符，且要求恰好 1 个声明命中。
+- THROW 的 code 分类只覆盖 `planGroups` 的 `buf.isEmpty()` 一个抛出点：混合尺寸（`[100×100mm, A4]` + `up=4` + 1:1 + THROW）尾部单页落 `solveSheet` → `no-layout`，而用户可见条件同一个。P1b 收成共用 helper 并补判据 2 第 6 格。
+- `core_main_purity_io` 的 ④ 不含 Kotlin `print(`（brief §6 清单未列，detail 已收敛措辞）；`verify.sh:1956/2424` 块注释仍写"main 零 I/O"。
+- KDoc 错字「桦不下」（`LayoutModel.kt:122-124`、`LayoutEngine.kt:386`）；`custom_paper_literals` 不回显输入 spec。
+
 **归 S2-P1b**
 - `gradle_skeleton` 要给 `:cli:compileKotlin` 加**非 NO-SOURCE** 要求（现在只要有一行就放过"没源码"）。
 - loader 面（§10 已登记引擎零覆盖）：`LayoutSpec.reverse` 与 `--pages` 必须被 `:pdfbox` 消费，否则 `reverse` 是死字段（S2-P1b 的判据里点它）。
+- **`/Rotate` 归一化**：`:core` 只收 0/90/180/270（闭集），loader 必须先 `((r % 360) + 360) % 360`（`nup.py:153` 做 `% 360`，否则 450/−90 会炸）。
+- **`ink == null` = 不裁** → `resolveSourceRect` 返回 media 本身；只有 ink 非空但越界/退化才 `null` + `trim-inactive`（decisions 2026-12-06）。
+- 上面「S2-P1a 剩余债」前两条在 P1b 一并处置（它新建的 `:cli` 判据就建在这两把锁上）。
 
 **归 S3（含一条要问用户的 D 级）**
 - **N3**：UI **不**按 FR-204 字面给三值方向按钮——强制方向在目标函数上被 AUTO 弱支配

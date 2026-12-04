@@ -504,6 +504,12 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 > 并对单页也塞不下的情况直接报错（`solve_sheet()` 内部还留着"已改为缩放"的回退，实际到不了）。
 > 黄金基准 `G11.json` 走的是 `--golden` 专用告警分支（§9.5），CLI 默认路径行为未改。
 
+**实现形态（S2-P1a 定）**：`OneToOnePolicy.WARN` = 上述规格目标（`scale` 恒 1.0 + warning，`:core` 默认）；
+`THROW` = 原型 CLI 语义（1:1 真塞不下时抛 `one-to-one-does-not-fit`，`:cli` 显式选用以对齐 `nup.py` 的 exit 1）。
+G11 把 WARN 的 `scale` 钉在 1.0 ⇒ **WARN 那一半与基准共锁**（注入 ③ 实测 `{s2p0_gate, one_to_one_policy_split}`）。
+`THROW` 的 code 分类：关掉 1:1 能重解出候选 ⇒ `one-to-one-does-not-fit`；结构性无版面 ⇒ `no-layout`（都带 `cause`）。
+**已知缺口（记 P1b）**：混合尺寸时尾部单页走 `solveSheet`，同一用户可见条件报成 `no-layout`。
+
 ### 7.2 Warning 的最小契约（S1 定，S2 起可用）
 
 `warnings` 是数组；每条至少：
@@ -780,10 +786,13 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 7. `I7`：G4/G5 的 `landscape == true`。
 8. `G6`：三版 `minScale` 互不相同，且每版每 placement 的 `scale ≤ min(cellW/ew, cellH/eh)`、`fitsInCell == true`。
 9. `G11`：`oneToOne == true`、`warnings` 非空、且不存在 `scale ≠ 1.0` 的 placement（与 `verify.sh` 的 `one_to_one_case` 同一条）。
-10. **契约四件**（S2-P1a 起，`:core` 字面量断言，`verify.sh S2-P1a` 分支）：
+10. **契约 11 条**（S2-P1a 起，`:core` 字面量断言，`verify.sh S2-P1a` 分支；名字以 `EXPECTED_S2P1A` 为唯一来源）：
+    `s2p0_gate`、`api_failure_codes`、`one_to_one_policy_split`、`input_validation`、
+    `resolve_source_rect_literals`、`printer_max_literals`、`equivalent_font_size_literals`、
+    `custom_paper_literals`、`gate_source_set`、`internal_decl_check`、`core_main_purity_io`（+ `gate_contract`）。细目：
     `LayoutFailure` 的三个 code 各自可达（未知纸名 / 候选全灭 / 1:1 且 `Policy.THROW`）；
     `Policy.WARN` 与 `THROW` 在同一合成输入上必须分叉；`widthPt=0`、`rotate=45` 抛 `IllegalArgumentException`；
-    `resolveSourceRect` 的越界/退化输入返回 `null`；`checkPrinterMax` 的 A4 纵/横都通过、
+    `resolveSourceRect` 的越界/退化输入返回 `null`（`ink == null` 例外：不裁 → 返回 media 本身）；`checkPrinterMax` 的 A4 纵/横都通过、
     `250×250mm` 拒（min 边超 216mm）、`300×370mm` 拒（长边超 355.6mm）；
     `equivalentFontSize` 在手建 `Plan` 上等于 `bodyPt × minScale`。
 

@@ -35,7 +35,10 @@
 7. 无障碍与字号：可点控件 ≥48dp；预览图给 `contentDescription`；文本用 `maxLines` 而非写死高度（1.3× 字号不截断）。
 8. `themes.xml` 补 `statusBar`/`navigationBar` 色（`ui-plan` §3.1 顺带项，P5b 债）。
 
-## 4. 机械验证（`tools/verify.sh S6-P5c`，4 名 + `gate_contract` = 5 发射，零 skipped）
+## 4. 机械验证（`tools/verify.sh S6-P5c`，**5 名** + `gate_contract` = **6 发射**，零 skipped）
+
+> 第 5 名 `ui_insets_handled` 是 2026-12-08 宿主按用户真机反馈追加的（底部灰条 / 打印按钮贴屏幕底）：
+> `targetSdk = 36` ⇒ Android 15+ 强制 edge-to-edge，未处理导航区 inset 时系统刷对比度 scrim（实测底部主导色 `#979695`）。
 
 | # | 名称 | 判据 |
 |---|---|---|
@@ -43,7 +46,8 @@
 | 2 | `ui_paper_dropdown` | `ExposedDropdownMenuBox` 存在；`DropdownMenuItem` 的个数（源码里该块内 `DropdownMenuItem(` 计数）== **9**；纸名列表只在一处定义（`PAPERS`/`paperNames` 之类的单一声明，断言出现次数 ==1） |
 | 3 | `ui_trim_switch` | `Switch(` 存在于裁白边行；其 `onCheckedChange` 内写回 `trim`（断言该块内出现 `trim`）；且**不再有** `Checkbox(`（P5c 前的实现形态） |
 | 4 | `ui_critical_strings` | 同 S6-P5a 口径：四条契约文案逐字仍在 `strings.xml`；`debug-input` 与 `SelfTestReceiver` 引用仍在；打印按钮文案在 `bottomBar` 块内且不在滚动区（复用 P5b 的切片逻辑） |
-| 5 | `gate_contract` | 4 名 == 发射集合、无重复、detail ≥8 字、skipped 0 |
+| 5 | `ui_insets_handled` | ① `MainActivity.kt` 有 `enableEdgeToEdge()`；② `bottomBar` 切片内含 `navigationBarsPadding()` 或 `WindowInsets.navigationBars`；③ `Scaffold(` 切片内含 `contentWindowInsets` |
+| 6 | `gate_contract` | 5 名 == 发射集合、无重复、detail ≥8 字、skipped 0 |
 
 ### 4.1 注入格（先 commit → `cp` 备份 → 改 → 跑 → 原文记红集合 → `cp` 还原 + `cmp` → `--rerun-tasks :app:assembleDebug` → `git status` 空；**禁 `checkout/reset/stash`**）
 
@@ -52,10 +56,11 @@
 | a | 把档位选中态改回 `Button(onClick = { })` | `{ui_no_fake_selected_button}` |
 | b | 把纸名下拉摊回 `FlowRow` + 9 个 `OutlinedButton` | `{ui_paper_dropdown}` |
 | c | 把 `Switch` 换成 `Checkbox` | `{ui_trim_switch}` |
+| d | 删掉 `bottomBar` 里的 `.navigationBarsPadding()` | `{ui_insets_handled}` |
 
 ## 5. 硬验收
 
-1. `tools/verify.sh S6-P5c` 5 发射全绿、skipped 0；
+1. `tools/verify.sh S6-P5c` 6 发射全绿、skipped 0；
 2. `S6-P5b` 5 绿、`S6-P5a` 4 绿、`S5-P4` 9/9（真装真跑设备腿）；
 3. 人眼证据（**非判据**）：`tmp/ui-after/p5c-{light-idle,light-result,paper-open,dark-result}.png`。**截图前必须 `dumpsys window | grep mCurrentFocus` 断言前台是 `com.networkprint.app`**（P5b 的 idle 两张废在这上面）；报告给路径 + 每张的前台包名证据；
 4. 报告写：三条病各自修法、四判据 detail、三格注入红集合、选 `SegmentedButton` 还是 `FilterChip` 及理由。

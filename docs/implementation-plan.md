@@ -28,7 +28,7 @@
 | 语言 | **Kotlin**（全模块） | 唯一合理选择；原型是 Python，但目标平台是 Android |
 | JDK | **21**（Arch `jdk21-openjdk` 21.0.13） | AGP 9.x 要求 JDK 17+；21 是当前 LTS 甜点 |
 | Gradle | **wrapper 锁 8.14.2（S1-P0 r2 实钉，见 gradle/wrapper/gradle-wrapper.properties；系统里另装着 gradle 9.9.3，但 verify.sh 优先 ./gradlew，不参与 gate）**（Arch `gradle` 9.9.0 可作引导） | 版本以 wrapper 为准，不用系统 gradle 构建，避免 AGP/Gradle 兼容性漂移 |
-| AGP | **9.1.x** | 2026 年当前稳定线；**内置 Kotlin 支持**，不再需要单独 `kotlin-android` 插件 |
+| AGP | **8.13.2**（+ 独立 `org.jetbrains.kotlin.android` 2.4.21） | **S3-P2a 裁定**：AGP 9.1.0 的 module metadata 要求 Gradle 9（`createdBy.gradle.version=9.3.1`），而 wrapper 锁 8.14.2；能配 8.14.2 的最高线是 8.13.2。升 wrapper 到 9 是**独立决定（未做）**——它会连带改 `gradle_skeleton` 的判据口径，不许为了"版本好看"顺手升 |
 | Kotlin | **2.4.x**（Arch 仓库 2.4.21） | Compose 编译器与 Kotlin 同版本（自 2.0 起） |
 | Compose BOM | **2026.11.01**（Compose 1.13） | 需 Kotlin ≥2.2 与 `compileSdk 37.1` |
 | compileSdk / targetSdk | **37.1 / 36** | 自用侧载，不受 Play 的 targetSdk 截止日约束，但跟新 SDK 能少踩坑 |

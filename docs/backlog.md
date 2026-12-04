@@ -77,6 +77,7 @@
 | **S3-P2b** | C4 C5 | 手机上点打印 → 出纸；「选 PDF → 选版 → 点按钮 → 出纸」整链成立 | ≤5（**实打 6，超 1**）| ✅ done（2026-12-06，`verify.sh S3-P2b` 6 发射 5 绿 1 红，红=纸超额）|
 | **S4-P3** | B1 B4 B5 B6 | 12 张发票 → 3 张 A4 贴票 | ≤5 | S3 done |
 | **S5-P4** | D1–D5（作废）+ 多选 PDF/照片 + 发票模板 + dpi 提示 + 设备裁白边 | 手机多选 12 个文件 →「发票」→ 预览 → 系统打印服务 → 3 张 A4 | ≤3（实打 3）| ✅ done（2026-12-06，`verify.sh S5-P4` 9/9；D1–D5 自写 IPP/jmDNS 作废）|
+| **S6-P5a** | 应用图标（自适应 + monochrome + 5 档旧版回退；概念 A「纸 + 2×2 四块、左下强调色」） | 桌面/最近任务/深色桌面都是新图标 | 0（屏幕侧）| ✅ done（2026-12-05，`verify.sh S6-P5a` 4 发射全绿 skipped 0；`S5-P4` 回归 9/9；commit 3544773 + a38e5d3）|
 
 **待确认（不阻塞）**：Q12 已关闭（文件用共享目录 copy 到手机，不做 App 内传输）；
 EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
@@ -214,3 +215,7 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 **S5-P4 交付与债（2026-12-06）**
 - 交付：手机端多选 PDF+照片（JPG `/DCTDecode` 原字节、PNG/WebP `/FlateDecode` 无损）+「发票」模板（up4/a4/across/trim=true、显式参数优先）+ 照片 dpi 提示 + 设备侧裁白边；`verify.sh S5-P4` 9/9，交付样张 3 张（用户目视正常）。
 - 债：① HEIC 未在本机验证（分流已接 `heic/heif`，能不能解由机型决定，解不出走人话拒绝）；② 每版渲染 200 dpi 位图约 15 MB，未做流式/限页优化；③ `S3P2b-` 历史 label 已改成 `NetworkPrint-`（旧 job 仍留在 dumpsys 里，历史事实不改）；④ 设备 trim 与桌面 gs 两把尺差 0.003，只由 `device_trim_no_content_cut` 兜底。
+
+**S6-P5a 交付与债（2026-12-05）**
+- 交付：`mipmap-anydpi-v26` 自适应图标（foreground/background/**monochrome**）+ 纯 vector 前景 + 5 档 PNG 回退（48/72/96/144/192，圆版同）+ `tools/gen-icon.sh`（唯一 SVG 源 → 产物；宿主重渲 5 档与入库产物逐字节相同）+ manifest `icon`/`roundIcon` 两行；`verify.sh S6-P5a` 3 名 + `gate_contract`，两格注入均只红 `{ui_icon_set}`。
+- 债：① **深色桌面不翻墨是产品决定**（`#131413` 底 + `#1F2422` 墨实测对比 1.17:1，四块中三块糊掉 ⇒ 纸面在两种模式下都取 `#FBFAF8`，对比 ≈15:1）；将来若要深纸，**必须同时出 `drawable-night/ic_launcher_foreground.xml` 浅墨前景**，只改背景色不行。② 桌面/最近任务的**人眼证据未能机械取得**（Termux 前台、抽屉首页不含该图标），只剩 `aapt2 badging` 5 档非空 + 像素预览。③ 判据教训：裸词 `"monochrome" in txt` 会被注释假绿 ⇒ 已收紧为查 `<monochrome` 元素。

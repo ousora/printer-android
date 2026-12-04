@@ -337,6 +337,11 @@ fun normalizeRotate(r: Int): Int              // ((r % 360) + 360) % 360；∉ {
 实际交付 = 手机端多选 PDF+照片（JPG `/DCTDecode` 原字节、PNG/WebP `/FlateDecode` 无损）+「发票」模板（up4/a4/across/trim=true、显式参数优先）+ 照片 dpi 提示（<200 dpi 只提示不阻断）+ 设备侧裁白边（200dpi 墨迹盒 + 2pt 安全带 + 退化退回整页）。
 数字：`minScale 0.7158/0.7158/0.7224`（trim 后 3 版 A4 横、逐版 4 格）、混排 parity 431 字段 0 差异、`verify.sh S5-P4` 9/9 发射全绿、纸 3 张（交付样张，用户目视「打印出来了，正常」）。
 
+**S6-P5 界面打磨（进行中）**：
+- **S6-P5a 已交付（2026-12-05）**：应用图标（自适应 + monochrome 主题图标 + 5 档旧版回退），概念 A；`verify.sh S6-P5a` 4 发射全绿，0 纸。
+- **S6-P5b 待做**：设计 token（`ui/theme/`）+ `Scaffold`/`TopAppBar`/`bottomBar`（打印按钮离开滚动区）+ 文件卡/结果卡入卡片 + 文案抽 `strings.xml`（值逐字不变）。
+- **S6-P5c 待做**：档位/页序 segmented、纸名下拉、裁白边 ListItem、空态、内联提示条、无障碍与 1.3× 字号。范围见 `docs/ui-plan.md` §3–§4。
+
 ### P5 打磨（按需，无排期）
 
 分隔线/裁切标记、页码标注、对比度增强、版面模板库、更多纸张、~~8/16 页版~~（已移出）、~~装订边~~（已确认不需要）、

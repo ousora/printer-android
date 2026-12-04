@@ -641,6 +641,202 @@ object GoldenRunner {
         )
     }
 
+    // ==================== S2-P1a 契约字面量（brief §6.1–§6.4）====================
+    //
+    // 判据 2–8 的**实测值通道**。期望值不在这里（workflow.md §9.y）：`tools/verify.sh` 的 S2-P1a 分支
+    // 按 docs/layout-spec.md §0.1 / §1 第 3/6/8 条 / §7.2 + `tools/nup.py:157-163` 的公式手算持有。
+    // 这一段的数值一律 **raw double**（不走 r6）：§6.1–§6.4 的档是 1e-9 / 1e-12，量化到 6 位会把
+    // 1e-7 级的偏差藏起来。输入全是合成的，不读 tests/golden（效力 = 锁字面量行为，第四类）。
+
+    /**
+     * 抛错也是可断言的行为：把「抛了什么 + code + message」吐成 JSON，而不是让 runner 挂掉。
+     * `message` 也进产物：verify.sh 比的是**哪一句 `require` 炸的**，不是「有个 IllegalArgumentException」——
+     * 否则 `up=0` 会被 `chunked(0)` 的偶发 IAE 假装成绿（brief §8 ⑧ 的反面）。四个字段永远齐在。
+     */
+    private fun probe(id: String, block: () -> Unit): Map<String, Any?> =
+        try {
+            block()
+            linkedMapOf<String, Any?>(
+                "id" to id, "threw" to false, "exception" to null, "code" to null, "message" to null,
+            )
+        } catch (e: LayoutFailure) {
+            linkedMapOf<String, Any?>(
+                "id" to id, "threw" to true, "exception" to "LayoutFailure", "code" to e.code,
+                "message" to e.message,
+            )
+        } catch (e: IllegalArgumentException) {
+            // brief §7 第 2 条：调用方 bug 走 IllegalArgumentException，没有 code，不许被降级成 warning
+            linkedMapOf<String, Any?>(
+                "id" to id, "threw" to true, "exception" to "IllegalArgumentException", "code" to null,
+                "message" to e.message,
+            )
+        }
+
+    /** 墨迹盒按 `nup.py: gs_bboxes()` 的四元组 `(x0, y0, x1, y1)` 给（brief §6.1 的 ink 列同一形状）。 */
+    private fun inkRect(x0: Double, y0: Double, x1: Double, y1: Double): RectPt = RectPt(x0, y0, x1 - x0, y1 - y0)
+
+    private fun rectCase(id: String, media: RectPt, ink: RectPt?, insetPt: Double): Map<String, Any?> {
+        val got = resolveSourceRect(media, ink, insetPt)
+        return linkedMapOf<String, Any?>(
+            "id" to id,
+            "media" to listOf(media.x, media.y, media.w, media.h),
+            "ink" to (if (ink == null) null else listOf(ink.x, ink.y, ink.x + ink.w, ink.y + ink.h)),
+            "insetPt" to insetPt,
+            "rect" to (if (got == null) null else listOf(got.x, got.y, got.w, got.h)),
+        )
+    }
+
+    private fun printerMaxCase(id: String, wPt: Double, hPt: Double): Map<String, Any?> = linkedMapOf<String, Any?>(
+        "id" to id, "widthPt" to wPt, "heightPt" to hPt, "ok" to checkPrinterMax(wPt, hPt),
+    )
+
+    /** 手建 Plan（判据 7 不经过求解器：`equivalentFontSize` 是 [Plan] 自己的方法，layout-spec §11 第 10 条）。 */
+    private fun planWithScales(scales: List<Double>): Plan {
+        val sheets = scales.mapIndexed { i, s ->
+            val page = SourcePage(0, i, "eq-$i", 100.0, 100.0, 0.0, 0.0, 0)
+            val cell = RectPt(4.0, 4.0, 108.0, 108.0)
+            val (rect, ctm) = LayoutEngine.centeredInCell(page, cell, s, 0)
+            Sheet(
+                sheetIndex = i + 1, cols = 1, rows = 1, widthPt = 116.0, heightPt = 116.0,
+                cells = listOf(cell),
+                placements = listOf(Placement(page, 0, 0, s, 0, cell, rect, ctm)),
+            )
+        }
+        return Plan(sheets, emptyList())
+    }
+
+    private fun fontCase(id: String, plan: Plan, bodyPt: Double): Map<String, Any?> = linkedMapOf<String, Any?>(
+        "id" to id,
+        "bodyPt" to bodyPt,
+        "scales" to plan.sheets.flatMap { it.placements }.map { it.scale },
+        "fontSizePt" to plan.equivalentFontSize(bodyPt),
+    )
+
+    private fun contractExpectations(): Map<String, Any?> {
+        val oneA4 = synthPages(595.276, 841.890, 1)
+
+        // 判据 2 `api_failure_codes`：§7.2 闭集的四个可达性（输入尺寸全部合法，红只能来自 code）
+        val apiFailureCodes = listOf(
+            probe("unknown-paper") { LayoutEngine.plan(oneA4, LayoutSpec(paper = Paper.Named("a3"))) },
+            probe("empty-pages") { LayoutEngine.plan(emptyList(), LayoutSpec()) },
+            probe("margin-200mm") { LayoutEngine.plan(oneA4, LayoutSpec(marginMm = 200.0)) },
+            probe("one-to-one-throw") {
+                LayoutEngine.plan(oneA4, LayoutSpec(up = 4, oneToOne = true), OneToOnePolicy.THROW)
+            },
+        )
+
+        // 判据 3 `one_to_one_policy_split`：**同一份输入**跑两条策略（A4 纵页放 A4 的 up=4 版，1:1）。
+        // 两格都回显 `input`：verify.sh 逐字比两个 input 相等 ⇒ 「分叉来自策略，不是来自两份输入」是机械可验的。
+        val splitSpec = LayoutSpec(paper = Paper.Named("a4"), up = 4, oneToOne = true)
+        val splitInput = linkedMapOf<String, Any?>(
+            "paper" to paperLabel(splitSpec.paper),
+            "up" to splitSpec.up,
+            "oneToOne" to splitSpec.oneToOne,
+            "order" to splitSpec.order.name.lowercase(Locale.ROOT),
+            "orientation" to splitSpec.orientation.name.lowercase(Locale.ROOT),
+            "rotate" to splitSpec.rotate.name.lowercase(Locale.ROOT),
+            "allowUpscale" to splitSpec.allowUpscale,
+            "marginMm" to splitSpec.marginMm,
+            "gutterMm" to splitSpec.gutterMm,
+            "srcPages" to "1x595.276x841.89",
+        )
+        val policySplit = ArrayList<Map<String, Any?>>()
+        for (policy in listOf(OneToOnePolicy.WARN, OneToOnePolicy.THROW)) {
+            val label = policy.name.lowercase(Locale.ROOT)
+            policySplit += try {
+                val p = LayoutEngine.plan(oneA4, splitSpec, policy)
+                linkedMapOf<String, Any?>(
+                    "policy" to label, "threw" to false, "planProduced" to true, "input" to splitInput,
+                    "sheets" to p.sheets.size,
+                    "warningsSize" to p.warnings.size,
+                    "warningCodes" to p.warnings.map { it.code },
+                    "scales" to p.sheets.flatMap { s -> s.placements }.map { it.scale },
+                )
+            } catch (e: LayoutFailure) {
+                linkedMapOf<String, Any?>(
+                    "policy" to label, "threw" to true, "planProduced" to false, "input" to splitInput,
+                    "exception" to "LayoutFailure", "code" to e.code,
+                )
+            } catch (e: IllegalArgumentException) {
+                linkedMapOf<String, Any?>(
+                    "policy" to label, "threw" to true, "planProduced" to false, "input" to splitInput,
+                    "exception" to "IllegalArgumentException", "code" to null,
+                )
+            }
+        }
+
+        // 判据 4 `input_validation`：四格全部 IllegalArgumentException（brief §7 第 2 条：不是 LayoutFailure）
+        val inputValidation = listOf(
+            probe("widthPt=0") { LayoutEngine.plan(synthPages(0.0, 841.890, 1), LayoutSpec()) },
+            probe("rotate=45") {
+                LayoutEngine.plan(listOf(SourcePage(0, 0, "iv-rotate", 595.276, 841.890, 0.0, 0.0, 45)), LayoutSpec())
+            },
+            probe("up=0") { LayoutEngine.plan(oneA4, LayoutSpec(up = 0)) },
+            probe("marginMm=-1") { LayoutEngine.plan(oneA4, LayoutSpec(marginMm = -1.0)) },
+        )
+
+        // 判据 5 `resolve_source_rect_literals`（§1 第 3 条；期望值按 nup.py 的公式手算）
+        val a4Media = RectPt(0.0, 0.0, 595.276, 841.890)
+        val smallMedia = RectPt(0.0, 0.0, 595.0, 841.0)
+        val inset1mm = 1.0 * MM
+        val sourceRect = listOf(
+            rectCase("R1", a4Media, inkRect(10.0, 20.0, 110.0, 120.0), inset1mm),
+            rectCase("R2", a4Media, null, inset1mm),
+            rectCase("R3", a4Media, inkRect(10.0, 20.0, 10.0, 120.0), inset1mm),     // 退化：宽 0
+            rectCase("R4", a4Media, inkRect(1000.0, 1000.0, 1100.0, 1100.0), inset1mm),  // 完全在页外
+            rectCase("R5", smallMedia, inkRect(-1.0, 10.0, 100.0, 100.0), inset1mm),  // 超左边界 1pt < 2pt
+            rectCase("R6", smallMedia, inkRect(-3.0, 10.0, 100.0, 100.0), inset1mm),  // 超 3pt ≥ 2pt → null
+        )
+
+        // 判据 6 `printer_max_literals`（§0.1 的 PRINTER_MAX，方向无关、闭区间）
+        val printerMax = listOf(
+            printerMaxCase("P1", 595.276, 841.890),
+            printerMaxCase("P2", 841.890, 595.276),            // 横向 A4：方向无关的证据
+            printerMaxCase("P3", 216.0 * MM, 355.6 * MM),     // 边界，闭区间 → true
+            printerMaxCase("P4", 250.0 * MM, 250.0 * MM),     // min 边 250mm > 216mm → false
+            printerMaxCase("P5", 300.0 * MM, 370.0 * MM),     // 长边 370mm > 355.6mm → false
+        )
+
+        // 判据 7 `equivalent_font_size_literals`（FR-225：bodyPt × min(scale)；空版按 1.0）
+        val fontSize = listOf(
+            fontCase("F1", planWithScales(listOf(0.284)), 24.0),
+            fontCase("F2", planWithScales(listOf(1.0, 0.5)), 24.0),
+            fontCase("F3", Plan(emptyList(), emptyList()), 24.0),
+        )
+
+        // 判据 8 `custom_paper_literals`（FR-205b：100×150mm 自定义纸 + 100×100mm 源页）
+        val customSpec = LayoutSpec(paper = Paper.Custom(100.0, 150.0), up = 1, marginMm = 4.0, gutterMm = 0.0)
+        val customResolve = Papers.resolve(customSpec.paper)
+        val customSrcPt = 100.0 * MM
+        val customPlan = LayoutEngine.plan(synthPages(customSrcPt, customSrcPt, 1), customSpec)
+        val customSheet = customPlan.sheets.first()
+        val customPaper = linkedMapOf<String, Any?>(
+            "resolveWPt" to customResolve.first,
+            "resolveHPt" to customResolve.second,
+            "srcWPt" to customSrcPt,
+            "srcHPt" to customSrcPt,
+            "sheetWPt" to customSheet.widthPt,
+            "sheetHPt" to customSheet.heightPt,
+            "landscape" to customSheet.landscape,
+            "cellWPt" to customSheet.cellWPt,
+            "scale" to customSheet.placements.first().scale,
+            "zeroWidth" to probe("custom-zero-width") {
+                LayoutEngine.plan(oneA4, LayoutSpec(paper = Paper.Custom(0.0, 150.0)))
+            },
+        )
+
+        return linkedMapOf<String, Any?>(
+            "note" to "输入是合成值；期望字面量在 tools/verify.sh 的 S2-P1a 分支里按 layout-spec 手算持有（§9.y）。数值 raw double，不 r6 量化",
+            "apiFailureCodes" to apiFailureCodes,
+            "oneToOnePolicySplit" to policySplit,
+            "inputValidation" to inputValidation,
+            "sourceRect" to sourceRect,
+            "printerMax" to printerMax,
+            "fontSize" to fontSize,
+            "customPaper" to customPaper,
+        )
+    }
+
     fun run(fixturesDir: String, goldenDir: String): Pair<Map<String, Any?>, Boolean> {
         val cases = caseListFromManifest(goldenDir)
         val reports = ArrayList<CaseReport>()
@@ -676,6 +872,7 @@ object GoldenRunner {
             "caseDetails" to reports.map { it.toMap() },
             "r6Calibration" to r6Calibration(),
             "behaviourExpectations" to behaviourExpectations(),
+            "contractExpectations" to contractExpectations(),
         )
         return out to allOk
     }

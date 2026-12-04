@@ -1945,6 +1945,490 @@ PY
   exit $?
 fi
 
+# ================================================================ S2-P1a 分支（docs/briefs/S2-P1a.md §6）
+# 判据名就是契约：**10 条 + gate_contract**，逐字来自 brief §6 的表。期望值全部写死在本脚本的字面量里
+# （按 docs/layout-spec.md §0.1 / §1 第 3/6/8 条 / §7.2 + `tools/nup.py:157-163` 的公式手算），
+# 实测值来自 `:core:runGoldenRunner` 的 `contractExpectations`（合成输入，不读 tests/golden）——
+# runner 只报实测值，不许由它决定及格线（workflow.md §9.y）。
+# 判据 1 用**子进程**跑 `tools/verify.sh S2-P0`，不复制它的 22 条判据（brief §3：S2-P0 分支逐字不动）。
+# 数值档：brief §6.1/§6.4 = 1e-9，§6.3 = 1e-12（与 §2.1 的基准侧六档无关：这一层不碰基准）。
+if [ "$sprint" = "S2-P1a" ]; then
+  runner_json=tmp/s2p1a_runner.json
+  runner_log=tmp/s2p1a_runner.log
+  s2p0_out=tmp/S2-P1a.s2p0.gate.out
+  ENGINE_TIMEOUT=${ENGINE_TIMEOUT:-300}
+
+  # ---- 1) s2p0_gate（brief §6 #1）：子进程跑上游 gate，不复制判据
+  if ! command -v timeout > /dev/null 2>&1 || [ ! -x tools/verify.sh ]; then
+    add_check "s2p0_gate" "false" "缺 timeout 或 tools/verify.sh 不可执行：继承的 22 条判据无法判定（不许记绿）"
+  else
+    timeout "$ENGINE_TIMEOUT" tools/verify.sh S2-P0 > "$s2p0_out" 2>&1
+    s2p0_rc=$?
+    python3 - "$s2p0_rc" "$s2p0_out" <<'PY' >> "$checks_file"
+import json, sys
+
+rc_raw, log_path = sys.argv[1], sys.argv[2]
+rc = int(rc_raw) if rc_raw.lstrip("-").isdigit() else rc_raw
+
+
+def tail(n):
+    try:
+        return open(log_path, encoding="utf-8", errors="replace").read()[-n:].replace("\n", " ")
+    except Exception as e:
+        return f"（读不了 {log_path}：{e}）"
+
+
+doc = None
+try:
+    for line in reversed([l for l in open(log_path, encoding="utf-8").read().splitlines() if l.strip()]):
+        if line.lstrip().startswith("{"):
+            doc = json.loads(line)
+            break
+except Exception:
+    doc = None
+if doc is None:
+    print(json.dumps({"name": "s2p0_gate", "ok": False,
+                      "detail": f"子进程 tools/verify.sh S2-P0（exit {rc}）的 stdout 里没有末行 JSON：继承的判据无法判定；日志尾：{tail(300)}"},
+                     ensure_ascii=False))
+    raise SystemExit
+checks = doc.get("checks") or []
+red = [c.get("name") for c in checks if not c.get("ok")]
+ok = rc == 0 and doc.get("passed") is True and not red
+detail = (f"子进程 tools/verify.sh S2-P0：{len(checks) - len(red)}/{len(checks)} 绿（passed={doc.get('passed')}、exit {rc}），"
+          "判据未复制、未改上游一行代码" if ok else
+          f"子进程 tools/verify.sh S2-P0 红：exit {rc}、passed={doc.get('passed')}、{len(checks)} 条里红 {len(red)} 条；"
+          f"红名单 {red}（原文取自子进程末行 JSON 的 checks[].name）；日志尾：{tail(200)}")
+print(json.dumps({"name": "s2p0_gate", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "s2p0_gate" "S2-P1a §1 S2-P0 gate 继承块"
+  fi
+
+  # ---- 上游产物：跑一次 harness 拿 contractExpectations（判据 2–8 的实测值通道）
+  # 与 kotlin_engine_golden 同一套防缓存假绿纪律：--rerun-tasks + outputs.upToDateWhen { false } + 必须有一条真执行行。
+  rm -f "$runner_json"        # 上一轮的残留 JSON 会让「runner 没跑」看起来像跑过
+  runner_note=""
+  task_line=""
+  if [ ! -x ./gradlew ] || ! command -v timeout > /dev/null 2>&1; then
+    runner_note="缺 ./gradlew 或 timeout：不许无上限地跑 gradle，判据 2–8 一律记红"
+  else
+    timeout "$ENGINE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :core:runGoldenRunner \
+      --args="--fixtures tests/fixtures --golden tests/golden --json $runner_json" > "$runner_log" 2>&1
+    runner_rc=$?
+    task_line=$(grep -E '^> Task :core:runGoldenRunner( |$)' "$runner_log" 2> /dev/null | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1)
+    if [ "$runner_rc" -ne 0 ]; then
+      runner_note=":core:runGoldenRunner 失败（exit $runner_rc）：$(tail -c 240 "$runner_log" | tr '\n' ' ')"
+    elif [ -z "$task_line" ]; then
+      runner_note=":core:runGoldenRunner 没有一条非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED 的执行行（§9.y 的缓存假绿）"
+    fi
+  fi
+
+  # ---- 2..8) 七条契约字面量（brief §6 #2–#8）：一次 python 段产七条，guard_segment 兜底
+  python3 - "$runner_json" "$runner_note" "$task_line" <<'PY' >> "$checks_file"
+import json, sys
+
+runner_json, runner_note, task_line = sys.argv[1], sys.argv[2], sys.argv[3]
+
+CHECKS = ["api_failure_codes", "one_to_one_policy_split", "input_validation",
+          "resolve_source_rect_literals", "printer_max_literals",
+          "equivalent_font_size_literals", "custom_paper_literals"]
+MM = 72.0 / 25.4                      # layout-spec §0.1（与 core 的 MM 同式）
+T9, T12 = 1e-9, 1e-12                 # brief §6.1/§6.4 与 §6.3 的档
+INSET = 1.0 * MM                      # §6.1 的 inset = 1mm
+A4_MEDIA = [0.0, 0.0, 595.276, 841.890]      # §0.1 的 a4（写死，不从产物反查）
+
+
+def out(name, ok, detail):
+    print(json.dumps({"name": name, "ok": bool(ok), "detail": detail}, ensure_ascii=False))
+
+
+def close(a, b, tol):
+    return isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) <= tol
+
+
+def list_close(got, want, tol):
+    return isinstance(got, list) and len(got) == len(want) and all(close(g, w, tol) for g, w in zip(got, want))
+
+
+evidence = f"实测值来自 :core:runGoldenRunner（执行行：{task_line or '无'}）"
+
+try:
+    doc = json.load(open(runner_json, encoding="utf-8"))
+except Exception:
+    doc = None
+CE = doc.get("contractExpectations") if isinstance(doc, dict) else None
+if runner_note or not isinstance(CE, dict):
+    why = runner_note or f"读不到 {runner_json} 里的 contractExpectations 对象（runner 没产出这一键？）"
+    for name in CHECKS:
+        out(name, False, f"无法判定：{why} → 这一条不许记绿（workflow.md §9.t）")
+    raise SystemExit
+
+
+def by_id(key):
+    v = CE.get(key)
+    if not isinstance(v, list):
+        return None
+    return {r.get("id"): r for r in v if isinstance(r, dict)}
+
+
+# ---- #2 api_failure_codes：§7.2 闭集的四个可达性（输入尺寸全合法 ⇒ 红只能来自 code/异常类）
+want_codes = [("unknown-paper", "LayoutFailure", "unknown-paper"),
+              ("empty-pages", "LayoutFailure", "no-layout"),
+              ("margin-200mm", "LayoutFailure", "no-layout"),
+              ("one-to-one-throw", "LayoutFailure", "one-to-one-does-not-fit")]
+rows = by_id("apiFailureCodes")
+bad = []
+got_desc = []
+if rows is None:
+    bad.append("runner 没产出 apiFailureCodes 数组")
+else:
+    for cid, exc, code in want_codes:
+        r = rows.get(cid)
+        if r is None:
+            bad.append(f"缺格 {cid}")
+            continue
+        if not r.get("threw"):
+            bad.append(f"{cid}：没抛错（期望 {code}）")
+            continue
+        if r.get("exception") != exc:
+            bad.append(f"{cid}：异常类 {r.get('exception')!r} ≠ {exc}")
+        if r.get("code") != code:
+            bad.append(f"{cid}：code {r.get('code')!r} ≠ {code}")
+        got_desc.append(f"{cid}→{r.get('code')}")
+out("api_failure_codes", not bad,
+    (f"四个 code 各自可达：{' '.join(got_desc)}（闭集只有 no-layout / unknown-paper / one-to-one-does-not-fit；{evidence}）"
+     if not bad else "红：" + "；".join(bad)))
+
+# ---- #3 one_to_one_policy_split：同一份输入的两条策略必须分叉（WARN = §7.1/§9.5，THROW = §7.1 的 CLI 语义）
+want_input = {"paper": "a4", "up": 4, "oneToOne": True, "order": "across", "orientation": "auto",
+              "rotate": "none", "allowUpscale": False, "marginMm": 4.0, "gutterMm": 0.0,
+              "srcPages": "1x595.276x841.89"}
+rows = CE.get("oneToOnePolicySplit")
+bad = []
+parts = []
+if not isinstance(rows, list) or len(rows) != 2:
+    bad.append(f"oneToOnePolicySplit 不是两格（实到 {rows if not isinstance(rows, list) else len(rows)}）")
+else:
+    byp = {r.get("policy"): r for r in rows if isinstance(r, dict)}
+    if sorted(byp) != ["throw", "warn"]:
+        bad.append(f"策略格不齐：{sorted(byp)}")
+    inputs = [byp.get(p, {}).get("input") for p in ("warn", "throw")]
+    if inputs[0] != want_input or inputs[1] != want_input:
+        bad.append(f"两格必须用同一份输入且等于契约输入：{inputs} ≠ {want_input}")
+    w = byp.get("warn") or {}
+    if w.get("threw") or w.get("planProduced") is not True:
+        bad.append(f"WARN 必须产出 Plan（实到 threw={w.get('threw')}、planProduced={w.get('planProduced')}）")
+    if w.get("warningsSize") != 1:
+        bad.append(f"WARN 的 warnings.size 必须 == 1（实到 {w.get('warningsSize')}）")
+    if w.get("warningCodes") != ["one-to-one-does-not-fit"]:
+        bad.append(f"WARN 的 warning code 必须是 ['one-to-one-does-not-fit']（实到 {w.get('warningCodes')}）")
+    scales = w.get("scales")
+    if not (isinstance(scales, list) and scales and max(scales) == 1.0 and min(scales) == 1.0):
+        bad.append(f"WARN 的 scale 必须 max==1.0 且 min==1.0（不许静默缩放，实到 {scales}）")
+    parts.append(f"WARN→warnings={w.get('warningsSize')}、scale={scales}")
+    t = byp.get("throw") or {}
+    if not t.get("threw") or t.get("planProduced") is not False:
+        bad.append(f"THROW 必须不产出 Plan（实到 threw={t.get('threw')}、planProduced={t.get('planProduced')}）")
+    if t.get("exception") != "LayoutFailure" or t.get("code") != "one-to-one-does-not-fit":
+        bad.append(f"THROW 必须抛 LayoutFailure(one-to-one-does-not-fit)（实到 {t.get('exception')}/{t.get('code')}）")
+    parts.append(f"THROW→{t.get('code')}")
+out("one_to_one_policy_split", not bad,
+    (f"同一输入（{want_input['paper']}/up={want_input['up']}/oneToOne）两条路径分叉：{'；'.join(parts)}（{evidence}）"
+     if not bad else "红：" + "；".join(bad)))
+
+# ---- #4 input_validation：四格全部 IllegalArgumentException，且必须点名是哪一句 require 炸的
+want_iv = [("widthPt=0", "widthPt 必须是有限正数"),
+           ("rotate=45", "rotate 必须取"),
+           ("up=0", "up 必须 ≥ 1"),
+           ("marginMm=-1", "marginMm 必须是有限且 ≥ 0")]
+rows = by_id("inputValidation")
+bad = []
+parts = []
+if rows is None:
+    bad.append("runner 没产出 inputValidation 数组")
+else:
+    for cid, prefix in want_iv:
+        r = rows.get(cid)
+        if r is None:
+            bad.append(f"缺格 {cid}")
+            continue
+        if not r.get("threw"):
+            bad.append(f"{cid}：没抛错（期望 IllegalArgumentException）")
+            continue
+        if r.get("exception") != "IllegalArgumentException":
+            bad.append(f"{cid}：异常类 {r.get('exception')!r} ≠ IllegalArgumentException（brief §7 第 2 条：不许降级成 LayoutFailure/warning）")
+        msg = r.get("message") or ""
+        if not msg.startswith(prefix):
+            bad.append(f"{cid}：message {msg!r} 不是「{prefix}…」开头的 require 文案（偶发 IAE 不算证明）")
+        parts.append(f"{cid}→IAE")
+out("input_validation", not bad,
+    (f"四格全部 IllegalArgumentException，且 message 逐格对上 require 文案：{' '.join(parts)}（{evidence}）"
+     if not bad else "红：" + "；".join(bad)))
+
+# ---- #5 resolve_source_rect_literals：期望值按 nup.py:157-163 的公式手算（ink 用 (x0,y0,x1,y1) 形状）
+def want_rect(x0, y0, x1, y1):
+    return [x0 - INSET, y0 - INSET, (x1 - x0) + 2 * INSET, (y1 - y0) + 2 * INSET]
+
+
+want_sr = [("R1", A4_MEDIA, [10.0, 20.0, 110.0, 120.0], want_rect(10.0, 20.0, 110.0, 120.0)),
+           ("R2", A4_MEDIA, None, A4_MEDIA),
+           ("R3", A4_MEDIA, [10.0, 20.0, 10.0, 120.0], None),      # 退化：x1 == x0
+           ("R4", A4_MEDIA, [1000.0, 1000.0, 1100.0, 1100.0], None),
+           ("R5", [0.0, 0.0, 595.0, 841.0], [-1.0, 10.0, 100.0, 100.0], want_rect(-1.0, 10.0, 100.0, 100.0)),
+           ("R6", [0.0, 0.0, 595.0, 841.0], [-3.0, 10.0, 100.0, 100.0], None)]
+rows = by_id("sourceRect")
+bad = []
+parts = []
+if rows is None:
+    bad.append("runner 没产出 sourceRect 数组")
+else:
+    for cid, media, ink, want in want_sr:
+        r = rows.get(cid)
+        if r is None:
+            bad.append(f"缺格 {cid}")
+            continue
+        if not list_close(r.get("media"), media, T9):
+            bad.append(f"{cid}：media {r.get('media')} ≠ {media}")
+        if not (ink is None and r.get("ink") is None or list_close(r.get("ink"), ink, T9)):
+            bad.append(f"{cid}：ink {r.get('ink')} ≠ {ink}")
+        if not close(r.get("insetPt"), INSET, T9):
+            bad.append(f"{cid}：insetPt {r.get('insetPt')} ≠ 1mm={INSET}")
+        got = r.get("rect")
+        if want is None:
+            if got is not None:
+                bad.append(f"{cid}：期望 null（退回 MediaBox），实到 {got}")
+        elif not list_close(got, want, T9):
+            bad.append(f"{cid}：rect {got} ≠ {want}")
+        parts.append(f"{cid}→{got if got is None else 'rect'}")
+out("resolve_source_rect_literals", not bad,
+    (f"六格逐字对上 nup.py 的公式/±2pt 越界保护（档 {T9}）：{' '.join(parts)}（R3 退化、R4 页外、R6 超 3pt 必须 null；{evidence}）"
+     if not bad else "红：" + "；".join(bad)))
+
+# ---- #6 printer_max_literals（§0.1 的 PRINTER_MAX：方向无关、闭区间）
+want_pm = [("P1", 595.276, 841.890, True), ("P2", 841.890, 595.276, True),
+           ("P3", 216.0 * MM, 355.6 * MM, True), ("P4", 250.0 * MM, 250.0 * MM, False),
+           ("P5", 300.0 * MM, 370.0 * MM, False)]
+rows = by_id("printerMax")
+bad = []
+parts = []
+if rows is None:
+    bad.append("runner 没产出 printerMax 数组")
+else:
+    for cid, w, h, want in want_pm:
+        r = rows.get(cid)
+        if r is None:
+            bad.append(f"缺格 {cid}")
+            continue
+        if not close(r.get("widthPt"), w, T9) or not close(r.get("heightPt"), h, T9):
+            bad.append(f"{cid}：输入回显 ({r.get('widthPt')}, {r.get('heightPt')}) ≠ ({w}, {h})")
+        if r.get("ok") is not want:
+            bad.append(f"{cid}：checkPrinterMax 实到 {r.get('ok')}，期望 {want}")
+        parts.append(f"{cid}={r.get('ok')}")
+out("printer_max_literals", not bad,
+    (f"五格全对（档 {T9}；P2 = 横向 A4 必须通过 = 方向无关的证据，P3 闭区间边界，P4 min 边 250mm>216mm，P5 长边 370mm>355.6mm）：{' '.join(parts)}（{evidence}）"
+     if not bad else "红：" + "；".join(bad)))
+
+# ---- #7 equivalent_font_size_literals（FR-225：bodyPt × min(scale)；空版按 1.0）
+want_fs = [("F1", [0.284], 24.0 * 0.284), ("F2", [1.0, 0.5], 24.0 * 0.5), ("F3", [], 24.0)]
+rows = by_id("fontSize")
+bad = []
+parts = []
+if rows is None:
+    bad.append("runner 没产出 fontSize 数组")
+else:
+    for cid, scales, want in want_fs:
+        r = rows.get(cid)
+        if r is None:
+            bad.append(f"缺格 {cid}")
+            continue
+        if not list_close(r.get("scales"), scales, T12):
+            bad.append(f"{cid}：scales 回显 {r.get('scales')} ≠ {scales}")
+        if not close(r.get("bodyPt"), 24.0, T12):
+            bad.append(f"{cid}：bodyPt 回显 {r.get('bodyPt')} ≠ 24.0")
+        if not close(r.get("fontSizePt"), want, T12):
+            bad.append(f"{cid}：equivalentFontSize {r.get('fontSizePt')} ≠ {want}")
+        parts.append(f"{cid}={r.get('fontSizePt')}")
+out("equivalent_font_size_literals", not bad,
+    (f"三格全对（档 {T12}，期望 = 表达式而非抄下来的小数）：{' '.join(parts)}（F3 空版必须 24.0 = min 按 1.0；{evidence}）"
+     if not bad else "红：" + "；".join(bad)))
+
+# ---- #8 custom_paper_literals（FR-205b：Paper.Custom(100,150) + 100×100mm 源页，up=1、margin 4mm、gutter 0）
+cell_want = 100 * MM - 2 * 4 * MM
+scale_want = (100 * MM - 2 * 4 * MM) / (100 * MM)
+c = CE.get("customPaper")
+bad = []
+if not isinstance(c, dict):
+    bad.append("runner 没产出 customPaper 对象")
+else:
+    checks8 = [("resolveWPt", c.get("resolveWPt"), 100 * MM), ("resolveHPt", c.get("resolveHPt"), 150 * MM),
+               ("srcWPt", c.get("srcWPt"), 100 * MM), ("srcHPt", c.get("srcHPt"), 100 * MM),
+               ("sheetWPt", c.get("sheetWPt"), 100 * MM), ("sheetHPt", c.get("sheetHPt"), 150 * MM),
+               ("cellWPt", c.get("cellWPt"), cell_want), ("scale", c.get("scale"), scale_want)]
+    for label, got, want in checks8:
+        if not close(got, want, T9):
+            bad.append(f"{label} 实到 {got}，期望 {want}")
+    if c.get("landscape") is not False:
+        bad.append(f"landscape 必须 false（AUTO 先纵向），实到 {c.get('landscape')}")
+    z = c.get("zeroWidth")
+    if not isinstance(z, dict) or not z.get("threw") or z.get("exception") != "IllegalArgumentException":
+        bad.append(f"Paper.Custom(0.0, 150.0) 必须 IllegalArgumentException，实到 {z}")
+    elif not (z.get("message") or "").startswith("Paper.Custom 的边长必须是有限正数"):
+        bad.append(f"zeroWidth 的 message {z.get('message')!r} 不是 resolve 的 require 文案")
+    if not bad:
+        detail8 = (f"Custom(100,150) → sheet ({c.get('sheetWPt')}, {c.get('sheetHPt')})、cellW {c.get('cellWPt')}、"
+                   f"scale {c.get('scale')}（档 {T9}，期望全是 ×MM 表达式：100·MM / 150·MM / 100·MM − 2·4·MM）；"
+                   f"Custom(0,150) → IllegalArgumentException（I1 不许把自定义纸塞成 A4；{evidence}）")
+    else:
+        detail8 = "红：" + "；".join(bad)
+out("custom_paper_literals", not bad, detail8)
+PY
+  guard_segment $? "api_failure_codes one_to_one_policy_split input_validation resolve_source_rect_literals printer_max_literals equivalent_font_size_literals custom_paper_literals" "S2-P1a §2–§8 契约字面量块（七条）"
+
+  # ---- 9) gate_source_set（brief §6 #9）：harness 不在 main、main 里没有 fun main(
+  python3 - <<'PY' >> "$checks_file"
+import json, os, subprocess
+
+MAIN_DIR = "core/src/main/kotlin"
+TEST_DIR = "core/src/test/kotlin/com/networkprint/core"
+want_main = {"LayoutModel.kt", "LayoutEngine.kt"}
+want_test = {"GoldenRunner.kt", "Json.kt"}
+
+
+def tracked(dir_):
+    out = subprocess.run(["git", "ls-files", dir_], capture_output=True, text=True).stdout.split()
+    return {p for p in out if p.endswith(".kt")}
+
+
+def on_disk(dir_):
+    found = set()
+    for dp, _d, fs in os.walk(dir_):
+        for f in fs:
+            if f.endswith(".kt"):
+                found.add(os.path.normpath(os.path.join(dp, f)))
+    return found
+
+
+def names(paths):
+    # 比的是**文件名集合**（包目录只有一层，但判据不应该把包路径拼进期望值）
+    return sorted(os.path.basename(p) for p in paths)
+
+
+# 两把锁一起看：**入库集合（git ls-files）+ 工作树集合**。只读 git ls-files 的话，`cp` 进来的未跟踪 harness
+# （brief §8 注入 ⑥；§9.x 不许用 git checkout 还原，所以工作树副本是真存在的）会被 gradle 编译进 main 却不被这里看见。
+main_paths = tracked(MAIN_DIR) | on_disk(MAIN_DIR)
+main_files = sorted(main_paths)
+main_all = names(main_paths)
+untracked_main = sorted(p for p in main_paths if p not in tracked(MAIN_DIR))
+problems = []
+if main_all != sorted(want_main):
+    problems.append(f"main 的 .kt = {main_all}（期望恰好 {sorted(want_main)}；{main_files}）")
+if untracked_main:
+    problems.append(f"main 里有未跟踪的 .kt：{untracked_main}（gradle 会编译它们，等于 harness 又回了 main）")
+main_fn_hits = []
+for path in main_files:
+    try:
+        if "fun main(" in open(path, encoding="utf-8").read():
+            main_fn_hits.append(os.path.basename(path))
+    except OSError as e:
+        problems.append(f"{path} 读不了：{e} → 无法断言 main 里没有 fun main(")
+if main_fn_hits:
+    problems.append(f"main 里出现 fun main(：{main_fn_hits}（A-8 把入口搬去 test，core_purity 才能断言 main 零 I/O）")
+test_paths = tracked(TEST_DIR) | on_disk(TEST_DIR)
+test_all = names(test_paths)
+for name in want_test:
+    if name not in test_all:
+        problems.append(f"{name} 不在 {TEST_DIR}（实到 {test_all}）")
+still_in_main = sorted(n for n in want_test if n in main_all)
+if still_in_main:
+    problems.append(f"harness 还在 main 里：{still_in_main}")
+print(json.dumps({"name": "gate_source_set", "ok": not problems,
+                  "detail": (f"main 的 .kt 恰好 {main_all}（入库 == 工作树，{main_files}）；{TEST_DIR} 里读到 {test_all}；main 零 fun main(" if not problems
+                             else "红：" + "；".join(problems))}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_source_set" "S2-P1a §9 源集位置块"
+
+  # ---- 10) internal_decl_check（brief §6 #10）：**只是文本声明检查**，编译级证明在 S2-P1b（:cli 真调用时）
+  python3 - <<'PY' >> "$checks_file"
+import json, re
+
+FILES = ["core/src/main/kotlin/com/networkprint/core/LayoutEngine.kt",
+         "core/src/main/kotlin/com/networkprint/core/LayoutModel.kt"]
+MUST_INTERNAL = ["solveSheet", "solveSheetForOneToOneGolden", "planGroups", "cellsFor",
+                 "physicalSlot", "gridPositions", "cellBox", "r6"]
+MUST_PUBLIC = ["plan", "layoutOptions", "paperSizes", "placeMatrix", "transformedBBox"]
+
+
+def decls(name):
+    # 只认声明行（`fun name(` / `val name =`），不认调用点
+    pat = re.compile(r"^\s*(?P<mod>internal|private|public)?\s*(fun|val)\s+" + re.escape(name) + r"\s*[<(=]", re.M)
+    hits = []
+    for path in FILES:
+        for m in pat.finditer(open(path, encoding="utf-8").read()):
+            hits.append((path.split("/")[-1], m.group("mod")))
+    return hits
+
+
+missing_internal, absent = [], []
+for name in MUST_INTERNAL:
+    hits = decls(name)
+    if not hits:
+        absent.append(name)
+    elif any(mod != "internal" for _f, mod in hits):
+        missing_internal.append(f"{name}({[m or '默认 public' for _f, m in hits]})")
+too_internal = []
+for name in MUST_PUBLIC:
+    for f, mod in decls(name):
+        if mod == "internal":
+            too_internal.append(f"{f}:{name}")
+ok = not (absent or missing_internal or too_internal)
+if ok:
+    detail = (f"声明检查（**只是文本声明**：编译级证明在 S2-P1b，:cli 真调用时）：{len(MUST_INTERNAL)} 个名字全带 internal、"
+              f"{len(MUST_PUBLIC)} 个入口都不带（r6 只降不改名，brief §7 第 4 条）；今天 :cli 无源码，这一条不证明可见性")
+else:
+    detail = (f"声明检查红：缺声明 {absent}；没带 internal {missing_internal}；入口被降级 internal {too_internal}"
+              "（注意：这一条只是文本声明检查，编译级证明在 S2-P1b）")
+print(json.dumps({"name": "internal_decl_check", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "internal_decl_check" "S2-P1a §10 internal 声明块"
+
+  # ---- 11) gate_contract（brief §6 末行 + workflow.md §9.t）：10 条名字集合相等、无重名、detail 均 ≥8 字
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S2P1A = {
+    "s2p0_gate", "api_failure_codes", "one_to_one_policy_split", "input_validation",
+    "resolve_source_rect_literals", "printer_max_literals", "equivalent_font_size_literals",
+    "custom_paper_literals", "gate_source_set", "internal_decl_check",
+}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S2P1A) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S2P1A))
+dupes = sorted({n for n in names if names.count(n) > 1})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S2P1A)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）→ 没有判据被静默丢弃/改名/空转")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S2P1A)} 条，实到 {len(names)} 条。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（§9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S2-P1a §11 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
 # 未知 sprint：不许"没实现就当过"
 if [ "$sprint" != "S1-P0" ]; then
   add_check "sprint_id" "false" "verify.sh 目前只实现 S1-P0 的判据（收到 $sprint）"

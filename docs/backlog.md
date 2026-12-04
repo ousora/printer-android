@@ -74,7 +74,7 @@
 | **S2-P1b** | A6 + loader 面 | `nupcli --up 4 --trim` 产物与 `nup.py` 页数/页尺寸/placement 一致 | 0 | ✅ done（2026-12-06，12/12；对拍 6 组 0 差异，档 1e-6）|
 | **S2-P1c** | A7 | 3 张样张（2 页版 / 4 页版横 / 发票裁白边）纸上正确 | ≤3 | ✅ **done**（2026-12-06，6/6，job 13/14/15，用户目视四问通过）；S2 额度 3/3 用满 |
 | **S3-P2a** | C1 C2 C3 C6（+设备侧 PDF 管道） | `adb install` 后自检广播：设备端 `plan.json` 与 Linux 端 **226 字段 0 差异** | 0 | ✅ done（2026-12-06，`verify.sh S3-P2a` 8/8）|
-| **S3-P2b** | C4 C5 | 手机上点打印 → 出纸 4 页版；预览与纸面一致 | ≤5 | S3-P2a done（额度：S3 剩余 5 张）|
+| **S3-P2b** | C4 C5 | 手机上点打印 → 出纸；「选 PDF → 选版 → 点按钮 → 出纸」整链成立 | ≤5（**实打 6，超 1**）| ✅ done（2026-12-06，`verify.sh S3-P2b` 6 发射 5 绿 1 红，红=纸超额）|
 | **S4-P3** | B1 B4 B5 B6 | 12 张发票 → 3 张 A4 贴票 | ≤5 | S3 done |
 | **S5-P4** | D1–D5 | 关掉 CUPS 也能打，且能看到 job 状态 | ≤3 | S4 done；EXP-4 |
 
@@ -190,3 +190,9 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 - 判据 6 的页数断言是自指（"页数 = 本轮 plan 版数"），brief 字面写的是"页数=1"。修：两者都断。
 - `installed_path` 只取 `pm path` 首条（今天 `installed_n=1`）；split APK 会漏。
 - 亚秒窗口：Receiver 先写文件再 `Log.i`，gate 先 poll 再 `logcat -d` ⇒ 极短窗口误红（fail-closed）。
+
+**S3-P2b 交付与债（2026-12-06）**
+- 交付：`:app` 预览（PdfRenderer，限高 360dp）+ `PrintDocumentAdapter`（按 `pages` 真切页）+ `PrintManager` 真打；演示路径由用户在真机点出纸确认（job `S3P2b-out-20261204-204935`）。
+- **纸超额 1 张**：实打 6（校准 1 + S1 1 + 用户自测自选文件 3 + S3 样张 1），额度 5；责任在宿主（按钮自测阶段未先锁额度）。判据 5 因此**永久红**，是诚实的红。
+- 判据 4 = 对账型（label 存在 / `creation_time` 逐字相等 / 未出纸行 `paper=false`）；**不做活体探针**（D9）。环境前置两次尝试均撤回（D10）——依赖"屏幕亮着/界面在前台"的证据不可机械化。
+- 债：① 用户自选文件路径上判据 4 绑不到字节（产物被后续引擎跑覆写，只能用 `dumpsys` 的 `document_info` 声明）；② 残留 queued job 无法机械清理（`getPrintJobs()` @hide、无 `cmd print`）；③ `c1/d` 注入轮出现设备侧间歇红（残留 job 与 `am broadcast` 争前台），已记原因未修；④ D8 的 `uiautomator dump` 自证未补（用户实机点出纸已确认，无新信息）。

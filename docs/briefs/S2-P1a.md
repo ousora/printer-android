@@ -73,7 +73,7 @@
 
 ## 6. 机械验证（`tools/verify.sh S2-P1a`）
 
-判据名是契约：**10 条 + `gate_contract`**，缺名/多名/重复名/空 detail 记红（§9.t）。输出契约与 §6 相同（绿 detail ≤160 字，
+判据名是契约：**11 条 + `gate_contract`**，缺名/多名/重复名/空 detail 记红（§9.t）。输出契约与 §6 相同（绿 detail ≤160 字，
 红不截断，全量落 `tmp/verify.S2-P1a.json`，stdout ≤8192 字节）。期望值（下面每个数字）**写进 verify.sh 的字面量**，
 runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 
@@ -89,7 +89,8 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 | 8 | `custom_paper_literals` | `Paper.Custom(100,150)` + 1 页 100×100mm、a4? 不，纸=该自定义、up=1、margin 4mm、gutter 0：sheet 尺寸与 scale 见 §6.4（档 1e-9） |
 | 9 | `gate_source_set` | `git ls-files core/src/main` 的 `.kt` 集合**恰好** = `LayoutModel.kt`, `LayoutEngine.kt`；main 里没有 `fun main(`；`GoldenRunner.kt` 与 `Json.kt` 在 `core/src/test/kotlin/`。**已认可收紧**：实现同时看工作树孴 `git ls-files`（§9.x 的 `cp` 注入副本未跟踪，只看 ls-files 会漏）|
 | 10 | `internal_decl_check` | 文本声明检查：`LayoutEngine.kt`/`LayoutModel.kt` 里 `solveSheet`/`solveSheetForOneToOneGolden`/`planGroups`/`cellsFor`/`physicalSlot`/`gridPositions`/`cellBox`/`r6` 都带 `internal` 修饰，`plan(`/`layoutOptions(`/`paperSizes(`/`placeMatrix(`/`transformedBBox(` 不带。**detail 必须写明这只是声明检查**；编译级证明在 S2-P1b（`:cli` 真调用时） |
-| — | `gate_contract` | 10 条名字集合相等、无重名、detail 均 ≥8 字 |
+| 11 | `core_main_purity_io` | **main 零 I/O**（fix r1 §B-1 发现 `core_purity` 的 import 白名单含 `java.io`，对 harness 回迁不咬）：`core/src/main/kotlin/**/*.kt` 的 import **不得出现** `java.io.` / `java.nio.`，源码里不得出现 `File(` / `readText(` / `writeText(` / `ProcessBuilder` / `Runtime.getRuntime`；detail 必须列出实际扫的文件名与 import 清单。**本判据属 S2-P1a，不改 S2-P0 分支的 `core_purity`** |
+| — | `gate_contract` | 11 条名字集合相等、无重名、detail 均 ≥8 字 |
 
 ### 6.1 `resolve_source_rect_literals`（`MM = 72.0/25.4`，期望值按原型公式手算）
 
@@ -139,6 +140,11 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 3. **gate 位置用 test source set**，不新建 `core/src/gate/kotlin`（decisions C7/N2 行已写理由）。
 4. **`r6` 只降 `internal`，不改名**。
 5. `Border`/`LabelMode` 不实现（S3 打印作业属性）。`reverse`/`trim` 字段保留，但本段不消费（loader 面是 S2-P1b）。
+6. **契约段不得被基准段连坐**（fix r1 §B-3 发现）：判据 2–8 必须能读 `:core:runGoldenRunner` 写出的 `contract` 段，**即使它的退出码非 0**
+   （JSON 在 `exitProcess(1)` 之前已写完）。只有 JSON 不存在 / `contract` 段不可解析时才记「无法判定」。
+   理由：G11 把 WARN 的 `scale` 钉在 1.0，所以 WARN 那半被 `kotlin_engine_golden` 共锁——那是事实，但不该让
+   `one_to_one_policy_split` 失去自己的诊断文字。`THROW` 那半不受影响（基准里没有 THROW）。
+7. **`core_purity` 一个字不动**（S2-P0 分支）：main 零 I/O 改由新判据 11 在 S2-P1a 分支承担。
 
 ## 8. 硬验收（逐格给命令与原文；缺一格即未完成）
 
@@ -149,12 +155,13 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 |---|---|---|
 | ① | 把 `checkPrinterMax` 改成 `max(w,h) ≤ 216·MM` | `{printer_max_literals}`（P2 的 A4 横必须红）；S2-P0 gate 仍绿 |
 | ② | 删掉 `resolveSourceRect` 的越界判断（永远返回 rect） | `{resolve_source_rect_literals}`；S2-P0 gate 仍绿（证明 19 条基准盖不到它） |
-| ③ | WARN 路径改回“静默缩放”（不强制 1.0） | `{one_to_one_policy_split}`；**S2-P0 的 `one_to_one_case` 不会红**（它只读基准）⇒ 证明新判据不是重复 |
+| ③ | WARN 路径改回“静默缩放”（不强制 1.0） | `{s2p0_gate, one_to_one_policy_split}`（**2026-12-06 fix r1 实测后修正**：G11 把 WARN 的 scale 钉在 1.0 ⇒ `kotlin_engine_golden` 也红，但它包在 `s2p0_gate` 子进程里；`one_to_one_case` 不红——它只读基准。修正后判据 2–8 不再被基准红连坐，`one_to_one_policy_split` 的 detail 必须直接说“WARN 的 scale 必须全 1.0”）|
 | ④ | 删掉 `plan()` 的 `require` 四格 | `{input_validation}`；`kotlin_engine_golden` 仍绿（19 条基准里没有非法尺寸） |
 | ⑤ | `equivalentFontSize` 改成 `bodyPt × max(scale)`；再单独把空版改成 `0.0` | 第一次 `{equivalent_font_size_literals}`；第二次也 `{equivalent_font_size_literals}`（F3 那格咬人） |
-| ⑥ | 把 `GoldenRunner.kt` 移回 `core/src/main/kotlin` | `{gate_source_set, core_purity}` **两条同时红**（import 白名单与文件位置两个锁都看着这个事实） |
+| ⑥ | 把整个 harness（`GoldenRunner.kt` + `Json.kt`）移回 `core/src/main/kotlin`，能编译后再跑 | `{s2p0_gate, gate_source_set, core_main_purity_io}`（前两条是 fix r1 实测的 ⑥b；第三条是 fix r2 新增的 IO 判据）。**只移 `GoldenRunner.kt` 而把 `Json.kt` 留在 test 是编译断裂，不计入期望**——fix r1 §B-2 实测 9 红，那是“没编译成”不是“位置错了” |
 | ⑦ | 把 `solveSheet` 的 `internal` 删掉 | `{internal_decl_check}` |
 | ⑧ | `verify.sh` 的 `EXPECTED_S2P1A` 删一个名字 | `{gate_contract}`（§9.t：判据蒸发必须能被看见） |
+| ⑧b | 删掉整个 `add_check "equivalent_font_size_literals" …` 块（连同契约值断言） | `{gate_contract}`，且 detail 必须说“缺名”，与 ⑧ 的“多名”分开 |
 
 ## 9. 报告要求
 

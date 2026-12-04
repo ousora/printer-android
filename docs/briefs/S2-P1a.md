@@ -163,7 +163,7 @@ runner 只报实测值——不许由 runner 决定及格线（§9.y）。
 | ⑦ | 把 `solveSheet` 的 `internal` 删掉 | `{internal_decl_check}` |
 | ⑧ | `verify.sh` 的 `EXPECTED_S2P1A` 删一个名字 | `{gate_contract}`（§9.t：判据蒸发必须能被看见） |
 | ⑧b | 删掉整个 `add_check "equivalent_font_size_literals" …` 块（连同契约值断言） | `{gate_contract}`，且 detail 必须说“缺名”，与 ⑧ 的“多名”分开 |
-| ⑨ | `plan(` 前加 `private`（review r2 第 1 条） | `{internal_decl_check}`（旧实现会漏） |
+| ⑨ | 给 `MUST_PUBLIC` 里的入口加 `private`——**用 `transformedBBox`**（test 源集不调用，main 仍能编译） | `{internal_decl_check}`（旧实现只挡 internal，会漏）。**注**：对 `plan(` 本身加 `private` 会先撞 test 源集编译断裂（实测 9 红，含 8 条连坐），与 ⑥ 同类，不计入期望 |
 | ⑩ | 在 main 里写一行 `val x = java.io.File("/tmp/x")`（无 import，review r2 第 2 条） | `{core_main_purity_io}`（旧实现会漏） |
 
 ## 9. 报告要求

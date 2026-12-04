@@ -1,4 +1,11 @@
 <resources>
-    <!-- 应用图标纸面底色（深色模式；= ui-plan §3.1 background token 的深色值）。 -->
-    <color name="ic_launcher_background">#131413</color>
+    <!-- 应用图标纸面底色（深色模式）。
+         **故意与 values/colors.xml 同值**：2026-12-05 评审实测，深底 #131413 配墨色 #1F2422
+         的 WCAG 对比只有 ≈1.17:1（亮度比 ≈2.4）——四块里三块几乎糊成一片，图标在深色桌面上等于消失。
+         修法选了「纸就是纸」：图标底色不随夜间模式翻墨，两种模式下都是近白纸面 + 深墨块（对比 ≈15:1）。
+         若将来真要深色纸面，必须同时出 `drawable-night/ic_launcher_foreground.xml`（浅墨前景），
+         只改这一个颜色不行——自适应图标的前景层是单份 drawable，白天墨色会被原样搬到深底上。
+         文件保留（不删）的理由：tools/verify.sh 的 ui_icon_set 要求 values-night 变体存在，
+         且删掉等于悄悄放宽判据；这里用「同值 + 说明」把设计决定写进资源本身。 -->
+    <color name="ic_launcher_background">#FBFAF8</color>
 </resources>

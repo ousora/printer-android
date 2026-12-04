@@ -2948,7 +2948,7 @@ PY
   # 放进 Form XObject（brief §2 B-1 要求保矢量、不重编码），页流本身只剩 q/cm/Do/Q（C2 实测 106 B）。
   # 只比页流会让合法的 2 页版判红，所以两个数字都写进 detail，不藏。
   python3 - "$par_dir" <<'PY' >> "$checks_file"
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 
 par_dir = sys.argv[1]
 NUPCLI = "cli/build/install/nupcli/bin/nupcli"
@@ -2972,13 +2972,16 @@ except Exception as e:
 def stream_bytes(page):
     cont = page.get("/Contents")
     if cont is None:
-        return 0
+        return 0, 0, b""
     items = cont if isinstance(cont, ArrayObject) else [cont]
     page_bytes = 0
+    raw = b""
     for it in items:
         o = it.get_object() if hasattr(it, "get_object") else it
         try:
-            page_bytes += len(o.get_data())
+            data = o.get_data()
+            page_bytes += len(data)
+            raw += data
         except Exception:
             pass
     form_bytes = 0
@@ -2995,7 +2998,22 @@ def stream_bytes(page):
                     form_bytes += len(o.get_data())
                 except Exception:
                     pass
-    return page_bytes, form_bytes
+    return page_bytes, form_bytes, raw
+
+
+# 内容流里的 `a b c d e f cm`：PDFBox 的 cs.transform 写的就是 plan ctm 的六元组（float32）。
+# 这一层是判据 6 对「拼版几何真的进了 PDF」的断言 —— 注入格 c（impose() 把 ctm 的 e/f 置 0）必须被它抓到。
+CM_RE = re.compile(rb"([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+([-+0-9.eE]+)[ \t\n]+cm")
+
+
+def cm_tuples(raw):
+    out = []
+    for m in CM_RE.finditer(raw):
+        try:
+            out.append([float(g) for g in m.groups()])
+        except ValueError:
+            pass
+    return out
 
 
 problems, evidence = [], []
@@ -3028,15 +3046,24 @@ for label, args in GROUPS:
         w, h = float(pg.mediabox.width), float(pg.mediabox.height)
         if abs(w - sh["widthPt"]) > 1e-3 or abs(h - sh["heightPt"]) > 1e-3:
             problems.append(f"{label} 第 {i + 1} 页 MediaBox ({w}, {h}) ≠ plan ({sh['widthPt']}, {sh['heightPt']})（档 1e-3）")
-        pb, fb = stream_bytes(pg)
+        pb, fb, raw = stream_bytes(pg)
         if pb <= 0:
             problems.append(f"{label} 第 {i + 1} 页没有内容流")
         if pb + fb < 200:
             problems.append(f"{label} 第 {i + 1} 页内容流 {pb} B + form {fb} B < 200 B（看起来是空版）")
-        evidence.append(f"{label} p{i + 1}: MediaBox {w}x{h} 页流 {pb} B + form 流 {fb} B")
+        cms = cm_tuples(raw)
+        want = [pl["ctm"] for pl in sh.get("placements") or []]
+        if len(cms) != len(want):
+            problems.append(f"{label} 第 {i + 1} 页内容流里 {len(cms)} 个 cm，plan 的 placement 是 {len(want)} 个")
+        for j, (got_c, want_c) in enumerate(zip(cms, want)):
+            dev = max([abs(g - w) for g, w in zip(got_c, want_c)] or [0.0])
+            if dev > 1e-4:      # 内容流是 float32、plan 是 r6 双精度 ⇒ 1e-4 是量化下限不是宽容差
+                problems.append(f"{label} 第 {i + 1} 页第 {j + 1} 个 cm {got_c} ≠ plan ctm {want_c}（最大偏离 {dev:.6g}）")
+        evidence.append(f"{label} p{i + 1}: MediaBox {w}x{h} 页流 {pb} B + form 流 {fb} B cm×{len(cms)}")
 print(json.dumps({"name": "cli_pdf_output", "ok": not problems,
                   "detail": ("红：" + "；".join(problems)) if problems else
-                            f"5 组产物自洽（页数 / MediaBox ±1e-3 / 内容流 ≥200 B 按「页流 + Form XObject 流」计）：{'；'.join(evidence)}"
+                            f"{len(evidence)} 页产物自洽（页数 / MediaBox ±1e-3 / 内容流 ≥200 B 按「页流 + Form XObject 流」计 / "
+                            f"内容流里的 a b c d e f cm = plan ctm，档 1e-4）：{'；'.join(evidence)}"
                             "。口径说明：PDFBox 的保矢量拼版把源页内容放进 Form XObject，页流只剩 q/cm/Do/Q —— 只比页流会把合法的 2 页版判红，故两个数字都列出来"},
                  ensure_ascii=False))
 PY

@@ -42,10 +42,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.networkprint.core.Papers
+import com.networkprint.app.pdf.ImageKind
+import com.networkprint.app.pdf.imageKindOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 /**
  * `:app` 的唯一 Activity（brief §2 D-1 + S3-P2b §2 E-1/E-2/E-3）：
@@ -189,14 +192,19 @@ private fun NetworkPrintScreen(state: UiState) {
     ) {
         Text("NetworkPrint —— N-up 拼版（S5-P4：多选 PDF + 照片、发票模板、预览 + 系统打印）", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(
-            // S5-P4 A1：SAF 接受 application/pdf + image/jpeg（PNG 不在这张名单里，见下面那行人话）
-            onClick = { picker.launch(arrayOf("application/pdf", "image/jpeg")) },
+            // S5-P4 A1（2026-12-06 更正后的口径）：SAF 收 application/pdf + image/*——JPG 走原字节直嵌，
+            // PNG / WebP / HEIC 走 BitmapFactory + 无损重嵌（手机解不出来的那份才被拦）
+            onClick = { picker.launch(arrayOf("application/pdf", "image/*")) },
         ) {
-            Text(if (state.inputLabels.isEmpty()) "选文件（可多选：PDF + JPG 照片）" else "已选：${state.inputLabels}")
+            Text(if (state.inputLabels.isEmpty()) "选文件（可多选：PDF + 照片 JPG/PNG/WebP）" else "已选：${state.inputLabels}")
         }
-        // 裁定 H5：PNG 走**明确拒绝**，不静默忽略也不转码。这一行是入口处的说明；
-        // 真送进来一个 .png（例如 debug-input）会被 loader 拦成 rc=2，原文见页内的失败文案。
-        Text("只支持 PDF 与 JPG 照片；PNG 本轮不支持（手机上没有 PNG 的产出腿，请先转成 JPG）", color = MaterialTheme.colorScheme.error)
+        // 裁定 H5（新口径）：JPG 不重编码；PNG/WebP 无损重嵌；只有手机解不出来的格式才明确拒绝、给人话，
+        // 不静默跳过、不悄悄转码。真送进来一个解不出的文件会被 loader 拦成 rc=2，原文见页内的失败文案。
+        Text(
+            "这一轮收 PDF、JPG、PNG、WebP（HEIC 看机型）：JPG 原字节直嵌，PNG/WebP 无损重嵌（不转码）；" +
+                "手机解不出来的会明确报错，不会静默跳过那一张",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         val inputs = state.inputs
         if (inputs.isEmpty()) {
@@ -390,9 +398,11 @@ private fun queryDisplayName(context: Context, uri: Uri): String? =
 
 /** 没有 displayName 时按 mime 补一个扩展名：loader 的图片腿 / PDF 腿分流看的就是扩展名（S5-P4 A1）。 */
 private fun fallbackName(context: Context, uri: Uri): String {
-    val ext = when (context.contentResolver.getType(uri)) {
-        "image/jpeg" -> "jpg"
-        else -> "pdf"
+    val mime = context.contentResolver.getType(uri)
+    val ext = when (imageKindOf(mime.orEmpty().substringAfterLast('/', ""))) {
+        ImageKind.JPEG -> "jpg"
+        ImageKind.BITMAP -> mime?.substringAfterLast('/', "")?.lowercase(Locale.ROOT) ?: "bin"
+        null -> if (mime == "application/pdf") "pdf" else "bin"
     }
     return "picked.$ext"
 }

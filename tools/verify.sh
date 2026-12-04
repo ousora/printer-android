@@ -4116,14 +4116,24 @@ if os.path.isfile(print_log):
             printed[f[0]] = f          # label pdf plan_sha job gate_line
 
 rows = []
+
+
+def ledger_shaped(cols):
+    """台账行的形状（宿主裁定 2026-12-06，S5-P4 判据 1 那一轮）：日期列以 2026 开头、列数 ≥6、且有 job 标识。
+    上游 ff2e4ad 在 docs/paper-budget.md 里加的「构成与归属」汇总表不是真打记录，不该被本判据数进来。"""
+    return len(cols) >= 6 and cols[0].startswith("2026") and re.search(r"\d+", cols[1]) is not None
+
+
 for lineno, line in enumerate(open(budget, encoding="utf-8"), 1):
     if line.lstrip().startswith("|") and "S2-P1c" in line:
         cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not ledger_shaped(cols):
+            continue
         rows.append((lineno, cols, line))
 
 problems, evidence = [], []
 if len(rows) != MAX_ROWS:
-    problems.append(f"docs/paper-budget.md 里含「S2-P1c」的表行 {len(rows)} 行，要求恰好 {MAX_ROWS} 行（>{MAX_ROWS} = 超预算）")
+    problems.append(f"docs/paper-budget.md 的台账里含「S2-P1c」的行 {len(rows)} 行，要求恰好 {MAX_ROWS} 行（>{MAX_ROWS} = 超预算；只数台账形状的行：日期列以 2026 开头 + 列数 ≥6 + 有 job 标识）")
 total = 0
 for lineno, cols, _ in rows:
     job = cols[1] if len(cols) > 1 else ""
@@ -5843,9 +5853,20 @@ def read_tsv(path, min_cols):
 records = read_tsv(log_path, 7)
 samples = {r[0]: r for r in read_tsv(list_path, 5)}
 rows = []
+
+
+def ledger_shaped(cols):
+    """台账行的形状（宿主裁定 2026-12-06，S5-P4 判据 1 那一轮）：日期列以 2026 开头、列数 ≥6、且有 job 标识；
+    只数真打记录，不数 ff2e4ad 加的「构成与归属」汇总表（与 S2-P1c 判据 5、S5-P4 判据 1 同一把尺）。"""
+    return len(cols) >= 6 and cols[0].startswith("2026") and re.search(r"\d+", cols[1]) is not None
+
+
 for lineno, line in enumerate(open(budget, encoding="utf-8"), 1):
     if line.lstrip().startswith("|") and "S3-P2b" in line:
-        rows.append((lineno, [c.strip() for c in line.strip().strip("|").split("|")], line))
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not ledger_shaped(cols):
+            continue
+        rows.append((lineno, cols, line))
 
 problems, evidence = [], []
 total = 0
@@ -6597,9 +6618,9 @@ PY
   exit $?
 fi
 # ================================================================ S5-P4 分支（docs/briefs/S5-P4.md §6）
-# 5 名判据 + gate_contract（名字进 EXPECTED_S5P4）= 6 条发射：
+# 6 名判据 + gate_contract（名字进 EXPECTED_S5P4）= 7 条发射（brief §6 于 2026-12-06 加了一条）：
 #   1 s4p3_gate  2 device_image_passthrough  3 device_mixed_parity  4 device_preset_button  5 photo_dpi_hint
-#   + gate_contract（第 6 条发射）
+#   6 device_image_other_formats  + gate_contract（第 7 条发射）
 # **零调用 add_skipped**（brief §6 抬头：设备不在 = 红）；每条判据后跟 guard_segment（§9.t：判据蒸发必须可见）。
 # 顺序不是随意的：判据 2–5 全部依赖本分支自己现跑的 prep（样本、APK、launcher、装机 + 新鲜度）。
 # prep 没成就把 prep_note 交给判据 2–5 ⇒ 它们记红而不是 skipped（与 S3-P2a 的 installs_ok 闸门同一条口径）。
@@ -6621,6 +6642,14 @@ fi
 #  · 判据 3 的桌面参照必须**本轮现建**：prep 里的 `:cli:installDist` + launcher 新鲜度闸门（S2-P1b 的 F1 口径），
 #    不引用 S4-P3 的旧产物字节。参数两侧逐字相同（--up 4 --paper a4 --order across --margin 4，**不带 --trim**：
 #    设备侧不裁白边，D3-A/H4）。
+#  · 判据 2 只管 JPEG 那条字节腿（判据 6 管其它格式），且**不比图片 srcLabel 的顺序**：顺序是判据 3 的契约。
+#    为什么写在这一行：注入格 b（混排顺序反转）的期望红集合按 brief §6.1 是单名 {device_mixed_parity}，
+#    判据 2 若也断言顺序就会连带红 ⇒ 捕手不干净。判据 2 比的是「集合 + 字节 + 尺寸 + 无 /Matrix」。
+#  · 判据 6（2026-12-06 宿主更正后的新口径）：PNG 不许被拒绝，走 BitmapFactory + LosslessFactory 的 `/FlateDecode`；
+#    「无损」按**像素**读，不按字节：从产物里抠出那条图像流（zlib 解压 + 必要时按 /DecodeParms 的 /Predictor 15
+#    重建行），与**同一张源 PNG 自己解出的 RGB 样本**逐字节比。两边都在本机算（纯 stdlib zlib，不引 PIL/numpy），
+#    参照解法在写判据的这一步用 ffmpeg 的 rawvideo 输出对过（tmp/S5-P4/png/，报告 §2）。HEIC 那一格 brief 写「可选」：
+#    本机没有造 HEIC 的工具 ⇒ 不做，在报告 §6 登记为债；顺手加了一格无损 WebP（A1 点名的格式）。
 #  · 判据 5 从 logcat 取原文（brief §6 #5 允许 uiautomator 或 logcat；选 logcat 的理由 = S3-P2b D10 撤回过
 #    「依赖屏幕亮着/前台」那条路）。每轮广播前 `logcat -c`，读到的行只能来自本轮（S3-P2a 的 F2 口径）。
 #    期望值来自**本轮 pull 回来的 plan.json**：dpi = round(72/scale)，且只对图片格出提示（PDF 格必须零条）。
@@ -6886,7 +6915,7 @@ print(json.dumps({"name": "s4p3_gate", "ok": ok, "detail": detail}, ensure_ascii
 PY
   guard_segment $? "s4p3_gate" "S5-P4 §1 子 gate 继承块"
 
-  # ---- 2) device_image_passthrough（brief §6 #2）：4 张 JPG 直嵌 + 产物无 /Matrix + PNG 明确拒绝（H5）
+  # ---- 2) device_image_passthrough（brief §6 #2）：4 张 JPG 逐字节直嵌 + 产物无 /Matrix（PNG 那一格搬到判据 6）
   if [ -n "$prep_note" ]; then
     add_check "device_image_passthrough" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红（本分支零 skipped，brief §6 抬头）：$prep_note"
   else
@@ -6919,21 +6948,11 @@ PY
     WANT_RC=0; WANT_FILES=1
     run_round img --es input "$input_list" --ei up 4 --es paper a4 --es order across --es margin 4
     img_note="$round_note"
-    # PNG 那一格（裁定 H5 的另一半）：现场造一张真 PNG（gs 的 png16m 设备），push 上去，期望 rc=2 + 人话原文 + 无产物
-    gs -q -dBATCH -dNOPAUSE -sDEVICE=png16m -r72 -o "$dir/png-probe.png" "$samples_dir/inv-01.pdf" > "$dir/png-probe.log" 2>&1
-    png_note="PNG 样本造不出来（gs png16m，日志 $dir/png-probe.log）"
-    if [ -s "$dir/png-probe.png" ]; then
-      timeout 120 adb -s "$device" push "$dir/png-probe.png" "$dev_in/png-probe.png" > /dev/null 2>&1
-      WANT_RC=2; WANT_FILES=0
-      run_round png --es input "$dev_in/png-probe.png"
-      png_note=""
-      grep -q "本轮只支持 JPG 照片" "$dir/logcat.png.txt" 2>/dev/null || png_note="logcat 里没有 PNG 的拒绝原文"
-    fi
-    python3 - "$dir/out.img.pdf" "$dir/plan.img.json" "$samples_dir" "$push_note" "$img_note" "$fresh_note" "$png_note" "$RECT_TOL" <<'PY' >> "$checks_file"
+    python3 - "$dir/out.img.pdf" "$dir/plan.img.json" "$samples_dir" "$push_note" "$img_note" "$fresh_note" "$RECT_TOL" <<'PY' >> "$checks_file"
 import glob, json, os, re, sys
 from pypdf import PdfReader
 
-out_pdf, plan_p, samples_dir, push_note, round_note, fresh_note, png_note, rect_tol = sys.argv[1:9]
+out_pdf, plan_p, samples_dir, push_note, round_note, fresh_note, rect_tol = sys.argv[1:8]
 RECT_TOL = float(rect_tol)
 problems, evidence = [], []
 
@@ -6980,8 +6999,9 @@ if not problems and plan is not None:
     sheets = plan.get("sheets") or []
     labels = [pl.get("srcLabel") for s in sheets for pl in (s.get("placements") or [])]
     want = [n + " p1" for n in sorted(sources)]
-    if labels != want:
-        problems.append(f"设备 plan 的 srcLabel {labels} ≠ 四个图片输入 {want}")
+    # 只比**集合**：顺序是判据 3（device_mixed_parity）的契约，写在这里会让注入格 b 的红集合不干净
+    if sorted(labels) != want:
+        problems.append(f"设备 plan 的 srcLabel 集合 {sorted(labels)} ≠ 四个图片输入 {want}")
     reader = PdfReader(out_pdf)
     if len(reader.pages) != len(sheets):
         problems.append(f"产物 {len(reader.pages)} 页 ≠ plan 的 {len(sheets)} 版")
@@ -7043,11 +7063,6 @@ if not problems and plan is not None:
     if pdf_bytes < src_bytes:
         problems.append(f"产物 {pdf_bytes} B < 源字节合计 {src_bytes} B（直嵌不可能比源更小）")
     evidence.append(f"产物 {pdf_bytes} B / 源字节合计 {src_bytes} B / Form XObject {forms} 个 / 全份 /Matrix 0 处")
-
-if png_note:
-    problems.append("PNG 那一格：" + png_note)
-else:
-    evidence.append("PNG 输入那一格 rc=2 且 logcat 有「本轮只支持 JPG 照片」原文、没有产物（裁定 H5：明确拒绝，不静默、不转码）")
 
 detail = (
     f"4 张 JPEG 全部逐字节直嵌：" + "；".join(evidence) +
@@ -7393,12 +7408,238 @@ PY
     guard_segment $? "photo_dpi_hint" "S5-P4 §5 照片 dpi 提示腿"
   fi
 
-  # ---- 6) gate_contract（brief §6 #6）：EXPECTED_S5P4 恰 5 名且与发射集合相等；skipped 在本分支算红
+  # ---- 6) device_image_other_formats（brief §6 #6，2026-12-06 更正）：PNG 不许被拒绝 ⇒ BitmapFactory + /FlateDecode 无损重嵌
+  if [ -n "$prep_note" ]; then
+    add_check "device_image_other_formats" "false" "prep 没成立 ⇒ 不跑设备腿、直接记红：$prep_note"
+  else
+    other_note=""
+    push_other_note=""
+    # 样本本轮现造：gs 的 png16m = 24-bit RGB、非隔行（判据的像素解码只接这种形状）
+    gs -q -dBATCH -dNOPAUSE -sDEVICE=png16m -r72 -dLastPage=1 -o "$dir/png-probe.png" "$samples_dir/inv-01.pdf" > "$dir/png-probe.log" 2>&1
+    if [ ! -s "$dir/png-probe.png" ]; then
+      other_note="PNG 样本造不出来（gs png16m，日志 $dir/png-probe.log）"
+    fi
+    if [ -z "$other_note" ]; then
+      timeout 120 adb -s "$device" push "$dir/png-probe.png" "$dev_in/png-probe.png" > "$dir/push.png-probe.txt" 2>&1
+      if [ $? -ne 0 ]; then
+        push_other_note="push png-probe.png 失败（见 $dir/push.png-probe.txt）"
+      else
+        lsize=$(wc -c < "$dir/png-probe.png" | tr -d ' \n')
+        lsha=$(sha256sum "$dir/png-probe.png" | awk '{print $1}')
+        dsize=$(timeout 60 adb -s "$device" shell stat -c "%s" "$dev_in/png-probe.png" 2>/dev/null | tr -d '\r\n ')
+        dsha=$(timeout 60 adb -s "$device" shell sha256sum "$dev_in/png-probe.png" 2>/dev/null | tr -d '\r' | awk 'NF{print $1; exit}')
+        if [ "$lsize" != "$dsize" ] || [ "$lsha" != "$dsha" ]; then
+          push_other_note="png-probe.png 设备上与本机不是同一份（size $lsize vs $dsize / sha $lsha vs $dsha）"
+        fi
+      fi
+    fi
+    png_note="$other_note"
+    if [ -z "$other_note" ]; then
+      WANT_RC=0; WANT_FILES=1        # 与判据 2 旧版相反：这一轮 PNG 必须成，rc=0 + 有产物
+      run_round png --es input "$dev_in/png-probe.png" --ei up 4 --es paper a4 --es order across --es margin 4
+      png_note="$round_note"
+    fi
+    # 附加格：无损 WebP（A1 点名的格式）。从同一张 PNG 无损转码 ⇒ 参照像素还是那张 PNG 解出的样本，
+    # 不在判据里引入第二个解码器。HEIC 那一格 brief 写「可选」：本机没有造 HEIC 的工具 ⇒ 不做（报告 §6 登记为债）。
+    webp_note="$other_note"
+    if [ -z "$other_note" ]; then
+      ffmpeg -hide_banner -loglevel error -y -i "$dir/png-probe.png" -c:v libwebp -lossless 1 "$dir/webp-probe.webp" > "$dir/webp-probe.log" 2>&1
+      if [ ! -s "$dir/webp-probe.webp" ]; then
+        webp_note="无损 WebP 样本造不出来（ffmpeg -c:v libwebp -lossless 1，日志 $dir/webp-probe.log）"
+      else
+        timeout 120 adb -s "$device" push "$dir/webp-probe.webp" "$dev_in/webp-probe.webp" > "$dir/push.webp-probe.txt" 2>&1
+        if [ $? -ne 0 ]; then
+          webp_note="push webp-probe.webp 失败（见 $dir/push.webp-probe.txt）"
+        else
+          WANT_RC=0; WANT_FILES=1
+          run_round webp --es input "$dev_in/webp-probe.webp" --ei up 4 --es paper a4 --es order across --es margin 4
+          webp_note="$round_note"
+        fi
+      fi
+    fi
+    python3 - "$dir/png-probe.png" "$dir/out.png.pdf" "$dir/plan.png.json" "$dir/logcat.png.txt" "$png_note" \
+              "$dir/out.webp.pdf" "$dir/plan.webp.json" "$dir/logcat.webp.txt" "$webp_note" \
+              "$push_other_note" "$fresh_note" <<'PY' >> "$checks_file"
+import json, os, re, struct, sys, zlib
+
+(
+    png_src, png_pdf, png_plan, png_log, png_note,
+    webp_pdf, webp_plan, webp_log, webp_note,
+    push_note, fresh_note,
+) = sys.argv[1:12]
+
+REJECT_TEXT = "手机解不出来"      # AppImageSource.bitmapDecodeRejectedText 的那一句（不许在这一轮出现）
+problems, evidence = [], []
+
+
+def unfilter(rows, stride, channels, height):
+    """PNG 预测器（0..4）逐行重建（Sub / Up / Average / Paeth）。"""
+    prev = bytearray(stride)
+    out = bytearray()
+    i = 0
+    for _ in range(height):
+        f = rows[i]; i += 1
+        line = bytearray(rows[i:i + stride]); i += stride
+        if f == 1:
+            for j in range(stride):
+                a = line[j - channels] if j >= channels else 0
+                line[j] = (line[j] + a) & 0xFF
+        elif f == 2:
+            for j in range(stride):
+                line[j] = (line[j] + prev[j]) & 0xFF
+        elif f == 3:
+            for j in range(stride):
+                a = line[j - channels] if j >= channels else 0
+                line[j] = (line[j] + ((a + prev[j]) >> 1)) & 0xFF
+        elif f == 4:
+            for j in range(stride):
+                a = line[j - channels] if j >= channels else 0
+                b, c = prev[j], prev[j - channels] if j >= channels else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[j] = (line[j] + (a if (pa <= pb and pa <= pc) else (b if pb <= pc else c))) & 0xFF
+        prev = line
+        out += line
+    return bytes(out)
+
+
+def png_rgb_samples(path):
+    """源 PNG 的 RGB 样本（纯 stdlib：zlib + 预测器）。只接 8-bit、非隔行、RGB(2)/RGBA(6)。"""
+    data = open(path, "rb").read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} 不是 PNG"
+    pos, idat, ihdr = 8, b"", None
+    while pos + 8 <= len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + ln]
+        if typ == b"IHDR":
+            w, h, bd, ct, comp, filt, inter = struct.unpack(">IIBBBBB", body[:13])
+            assert bd == 8 and ct in (2, 6) and inter == 0, f"样本形状不对（bd={bd} ct={ct} inter={inter}）"
+            ihdr = (w, h, ct)
+        elif typ == b"IDAT":
+            idat += body
+        pos += 12 + ln
+    assert ihdr, "PNG 里没有 IHDR"
+    w, h, ct = ihdr
+    channels = 4 if ct == 6 else 3
+    raw = zlib.decompress(idat)
+    samples = unfilter(raw, w * channels, channels, h)
+    if channels == 4:
+        samples = b"".join(samples[i:i + w * 3] for i in range(0, len(samples), w * 4))
+    return w, h, samples
+
+
+def pdf_image_xobjects(pdf_path):
+    """从 PDF 里抠出图像 XObject 的**原始流** + 字典（不走解码器缓存，字节自己解）。"""
+    b = open(pdf_path, "rb").read()
+    out = []
+    for m in re.finditer(rb"<<([^<>]{0,4000}?)>>\s*stream\r?\n", b, re.S):
+        d = m.group(1)
+        if not (b"/Subtype" in d and b"Image" in d):
+            continue
+        start = m.end()
+        end = b.find(b"endstream", start)
+        payload = b[start:end] if end > 0 else b""
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        elif payload.endswith(b"\n"):
+            payload = payload[:-1]
+        width = int(re.search(rb"/Width\s+(\d+)", d).group(1))
+        height = int(re.search(rb"/Height\s+(\d+)", d).group(1))
+        bpc = int(re.search(rb"/BitsPerComponent\s+(\d+)", d).group(1))
+        colors = 1 if b"/DeviceGray" in d else (4 if b"/CMYK" in d else 3)
+        flate, dct = b"/FlateDecode" in d, b"/DCTDecode" in d
+        predictor, smask = None, b"/SMask" in d
+        if flate:
+            raw = zlib.decompress(payload)
+            dp = re.search(rb"/DecodeParms\s*<<([^<>]*)>>", d)
+            if dp and b"/Predictor" in dp.group(1):
+                predictor = int(re.search(rb"/Predictor\s+(\d+)", dp.group(1)).group(1))
+                if predictor != 1:
+                    raw = unfilter(raw, width * colors * bpc // 8, colors * bpc // 8, height)
+        else:
+            raw = payload
+        out.append({"dict": d.decode("latin1", "ignore"), "width": width, "height": height, "bpc": bpc,
+                    "colors": colors, "flate": flate, "dct": dct, "predictor": predictor, "smask": smask,
+                    "samples": raw, "stream_len": len(payload)})
+    return b, out
+
+
+if push_note:
+    problems.append("push/核对失败：" + push_note)
+try:
+    ref_w, ref_h, ref_px = png_rgb_samples(png_src)
+except Exception as e:
+    problems.append(f"源 PNG 解不出参照样本（{png_src}）：{e}")
+    ref_w = ref_h = 0
+    ref_px = b""
+
+def round_failure(note):
+    """run_round 的 round_note 里，“设备自报 […]”那句是**证据**不是故障 ⇒ 当故障读之前剔掉它。"""
+    return note.split("设备自报 [")[0].strip()
+
+
+for tag, pdf_p, plan_p, log_p, note in (("PNG", png_pdf, png_plan, png_log, png_note), ("WebP", webp_pdf, webp_plan, webp_log, webp_note)):
+    bad = round_failure(note)
+    if bad:
+        problems.append(f"{tag} 那一格：{bad}")
+        continue
+    if not (os.path.isfile(pdf_p) and os.path.isfile(plan_p)):
+        problems.append(f"{tag} 那一格：没拉到本轮产物（{pdf_p} / {plan_p}）")
+        continue
+    log = open(log_p, encoding="utf-8", errors="replace").read()
+    if "selftest rc=0" not in log:
+        problems.append(f"{tag} 那一格：logcat 里没有 selftest rc=0（这轮不该失败）")
+    if REJECT_TEXT in log:
+        problems.append(f"{tag} 那一格：logcat 里出现了「{REJECT_TEXT}」——这一轮不许拒绝这个格式（裁定 H5 新口径）")
+    plan = json.load(open(plan_p, encoding="utf-8"))
+    sheets = plan.get("sheets") or []
+    labels = [pl.get("srcLabel") for s in sheets for pl in (s.get("placements") or [])]
+    raw_pdf, imgs = pdf_image_xobjects(pdf_p)
+    if len(imgs) != 1:
+        problems.append(f"{tag} 那一格：产物里图像 XObject {len(imgs)} 个（要 1 个）")
+        continue
+    if raw_pdf.count(b"/Matrix"):
+        problems.append(f"{tag} 那一格：产物里出现 /Matrix（brief §6 #2 的全份断言同样管这一轮）")
+    if raw_pdf.count(b"/Subtype /Form"):
+        problems.append(f"{tag} 那一格：产物里出现 Form XObject（这一轮只喂一张图片）")
+    im = imgs[0]
+    if not im["flate"] or im["dct"]:
+        problems.append(f"{tag} 那一格：/Filter 不是 /FlateDecode 单一（flate={im['flate']} dct={im['dct']}）⇒ 不是无损重嵌")
+    if (im["width"], im["height"]) != (ref_w, ref_h):
+        problems.append(f"{tag} 那一格：/Width /Height = {im['width']}/{im['height']} ≠ 源图解码后的 {ref_w}×{ref_h}")
+    if im["bpc"] != 8 or im["colors"] != 3:
+        problems.append(f"{tag} 那一格：BitsPerComponent/ColorSpace 形状不对（bpc={im['bpc']} colors={im['colors']}）")
+    if len(sheets) != 1 or len(labels) != 1:
+        problems.append(f"{tag} 那一格：plan 的版数 {len(sheets)} / placement 数 {len(labels)}（要 1 / 1）")
+    if im["samples"] != ref_px:
+        diff = sum(1 for x, y in zip(im["samples"], ref_px) if x != y)
+        problems.append(f"{tag} 那一格：解出来的像素与源图逐点不等（{len(im['samples'])} B vs {len(ref_px)} B，{diff} 个字节不同）⇒ 「无损」不成立")
+    evidence.append(
+        f"{tag} {ref_w}×{ref_h}px 流 {im['stream_len']} B（/FlateDecode{'，/Predictor ' + str(im['predictor']) if im['predictor'] else '，无预测器'}）"
+        f"解压 {len(im['samples'])} B == 源图 RGB 样本 {len(ref_px)} B（不同字节 0 个）"
+        + ("，带 /SMask（透明保留）" if im["smask"] else "，无 /SMask（源不透明）")
+    )
+
+detail = (
+    f"PNG 与无损 WebP 两格都是无损重嵌：" + "；".join(evidence) +
+    f"。参照样本 = 本机把同一张源 PNG（gs 的 png16m，本轮现造，设备上那份与本机逐字节同：见本轮绑定）自己解出来的 RGB 样本"
+    f"（纯 stdlib zlib + PNG 预测器重建；这份解法在写判据那一步与 ffmpeg 的 rawvideo 输出对过，报告 §2）。"
+    "口径：JPEG 比字节（判据 2），其它格式比**像素**（brief §7 H5 新口径）——PNG 不被拒绝、不转码、不重编码。"
+    "HEIC 那一格 brief 写「可选」：本机无 HEIC 编码工具 ⇒ 本轮不做（报告 §6 登记为债）。"
+    f"PNG 轮绑定：{png_note}；WebP 轮绑定：{webp_note}；新鲜度：{fresh_note}"
+    if not problems else "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
+)
+print(json.dumps({"name": "device_image_other_formats", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "device_image_other_formats" "S5-P4 §6 其它图片格式无损腿"
+  fi
+
+  # ---- 7) gate_contract（brief §6 #7）：EXPECTED_S5P4 恰 6 名且与发射集合相等；skipped 在本分支算红
   python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
 import json, sys
 
 EXPECTED_S5P4 = {
     "s4p3_gate", "device_image_passthrough", "device_mixed_parity", "device_preset_button", "photo_dpi_hint",
+    "device_image_other_formats",
 }
 MIN_DETAIL = 8
 try:
@@ -7415,10 +7656,11 @@ thin = sorted({str(c.get("name")) for c in checks
 ok = not (missing or extra or dupes or skipped or thin)
 if ok:
     detail = (f"期望 {len(EXPECTED_S5P4)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
-              f"发射总数 = {len(EXPECTED_S5P4)} + 1 = {len(names) + 1} 条（brief §6 抬头的「5 名 + gate_contract = 6 条发射」）；"
+              f"发射总数 = {len(EXPECTED_S5P4)} + 1 = {len(names) + 1} 条（brief §6 抬头的「6 名 + gate_contract = 7 条发射」）；"
               f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped，"
-              "brief §6 抬头：设备不在 = 红）。口径：这六条守的是「设备侧图片直嵌不重编码 + 12 文件混排与桌面逐字段一致 + "
-              "模板解析与显式优先 + 照片 dpi 提示只提示不阻断 + S4 那条链没被本轮改动打断」；纸面对不对由用户目视（brief §8 #7）")
+              "brief §6 抬头：设备不在 = 红）。口径：这七条守的是「JPEG 直嵌不重编码 + 其它格式无损重嵌（比像素） + "
+              "12 文件混排与桌面逐字段一致 + 模板解析与显式优先 + 照片 dpi 提示只提示不阻断 + S4 那条链没被本轮改动打断」；"
+              "纸面对不对由用户目视（brief §8 #7）")
 else:
     detail = (f"契约破了：应有 {len(EXPECTED_S5P4)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S5P4) + 1}，实到 {len(names) + 1}）。"
               + (f"缺名 {missing}；" if missing else "")

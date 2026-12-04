@@ -94,8 +94,9 @@ internal object AppPdfLoader {
      * 每个输入 → `List<SourcePage>`：设备侧 UI 没有 `--pages` / `--reverse`（brief §3「不做多文件合并 UI」），
      * 所以取每个文件的全部页、原顺序 —— 与 `nupcli` 不带这两个 flag 时的行为一致（判据 5 的前提）。
      *
-     * S5-P4 A1：按扩展名分流（与 `:pdfbox` 的 `PdfBoxLoader.load()` 同一条）——jpg/jpeg 走 [ImageSource]
-     * （原始字节 + `/DCTDecode`，像素尺寸当 pt），png 走 [PNG_REJECTED_TEXT]（裁定 H5：明确拒绝），
+     * S5-P4 A1：按扩展名分流（与 `:pdfbox` 的 `PdfBoxLoader.load()` 同一条）——jpg/jpeg 走 [ImageSource] 的
+     * [ImageKind.JPEG]（原始字节 + `/DCTDecode`，像素尺寸当 pt）；png/webp/heic/heif 走 [ImageKind.BITMAP]
+     * （`BitmapFactory` 读尺寸 + 无损重嵌，2026-12-06 宿主更正后的口径：手机解不出来的才拒绝，给人话）；
      * 其余走 `PDDocument.load`。输入顺序就是 `files` 的顺序，不排序（裁定 H2）。
      *
      * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法 / PNG 输入（用法错，rc=2）
@@ -124,9 +125,12 @@ internal object AppPdfLoader {
                 // S5-P4 A1 的分流点（照 :pdfbox：docIndex 两条腿共用一个序号 ⇒ 顺序不因混排而变）
                 val kind = imageKindOf(path)
                 if (kind != null) {
-                    require(kind != ImageKind.PNG) { PNG_REJECTED_TEXT + path }
-                    val (widthPx, heightPx) = jpegDims(file)
-                    images[docIndex] = ImageSource(docIndex, file, widthPx, heightPx)
+                    val (widthPx, heightPx) = when (kind) {
+                        ImageKind.JPEG -> jpegDims(file)
+                        // 解不出这个格式就在这里抛 IllegalArgumentException（rc=2 + 人话，裁定 H5）
+                        ImageKind.BITMAP -> bitmapDims(file)
+                    }
+                    images[docIndex] = ImageSource(docIndex, file, kind, widthPx, heightPx)
                     // srcLabel 与 PDF 腿同口径（`<文件名> p1`）：判据 3 的逐字段对拍比的就是这一串
                     sources += SourcePage(
                         docIndex = docIndex,

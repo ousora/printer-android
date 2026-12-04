@@ -20,6 +20,7 @@ Android 上的 N-up 拼版打印工具：选一批 PDF / 照片，拼成「一�
 - **裁白边**：设备侧 200 dpi 渲图求墨迹盒、四周留 2 pt 安全带；墨迹盒退化（太少/贴边/几乎整页/单页渲染失败）自动**退回整页**并报 `trim-inactive`，绝不静默切内容。
 - **1:1 模式不偷偷缩放**：塞不下就失败（`one-to-one-does-not-fit`），由你换纸或换档位。
 - **照片清晰度提示**：某格是照片且缩放后 < 200 dpi 时提示"原图 W×H，缩放后约 Z dpi"（只提醒不阻断）。
+- **界面**（S6）：自适应图标（含 Android 13+ 主题图标单色层）、纸墨配色深浅两套（**跟随系统深色模式**）、打印按钮常驻底部（不随滚动跑掉）、档位/页序用分段控件、9 种纸张收进下拉、edge-to-edge 正确避让系统栏。
 
 用法（含失败提示怎么读）：**`docs/usage.md`**。
 
@@ -37,7 +38,7 @@ nupcli --preset invoice --plan-json p.json tmp/inv-01.pdf … tmp/inv-12.jpg -o 
 ### 门禁（每段冲刺一条，机械验收）
 
 ```bash
-tools/verify.sh <sprint-id>     # S1-P0 · S2-P0 · S2-P1a · S2-P1b · S2-P1c · S3-P2a · S3-P2b · S4-P3 · S5-P4
+tools/verify.sh <sprint-id>     # S1-P0 · S2-P0 · S2-P1a · S2-P1b · S2-P1c · S3-P2a · S3-P2b · S4-P3 · S5-P4 · S6-P5a · S6-P5b · S6-P5c
 bash tools/wfcheck.sh           # 工作流文件自检
 bash tools/doc-budget.sh        # 文档固定块体积上限（防上下文膨胀）
 ```
@@ -46,7 +47,7 @@ bash tools/doc-budget.sh        # 文档固定块体积上限（防上下文膨�
 
 | gate | 结果 |
 |---|---|
-| `S1-P0` 24/24 · `S2-P0` 22/22 · `S2-P1a` 12/12 · `S2-P1b` 12/12 · `S2-P1c` 6/6 · `S3-P2a` 8/8 · `S4-P3` 6/6 · `S5-P4` 9/9 | 全绿 |
+| `S1-P0` 24/24 · `S2-P0` 22/22 · `S2-P1a` 12/12 · `S2-P1b` 12/12 · `S2-P1c` 6/6 · `S3-P2a` 8/8 · `S4-P3` 6/6 · `S5-P4` 9/9 · `S6-P5a` 4/4 · `S6-P5b` 5/5 · `S6-P5c` 8/8 | 全绿 |
 | `S3-P2b` | **5 绿 1 红**：`paper_log` 红（S3 实打 6 张 > 额度 5）。**这条红是诚实的**，不为变绿改上限或删台账 |
 
 ## 真机

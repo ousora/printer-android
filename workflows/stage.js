@@ -11,7 +11,7 @@
 //
 // 仍然只有 1 个 child（C2），模型仍是本地 llama.cpp（C3）。
 
-const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
+const LOCAL = "llama.cpp/qwen4-35b-a3b-ud-iq4_xs";
 // 报告必须写**绝对路径**：runs.run 的 output 传相对路径会被重定向到
 // subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
 const REPO = args.repo || "/home/colin/workspace/printer-android";

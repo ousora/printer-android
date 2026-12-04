@@ -9,7 +9,7 @@
 // 不做排队轮转（那只会让第二道撞限额）。
 // 只做只读评审/侦察，不写项目文件——并行写者需要 git worktree 隔离，见 workflow.md §0 C8 前置。
 
-const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
+const LOCAL = "llama.cpp/qwen4-35b-a3b-ud-iq4_xs";
 const CLOUD = "qwen-token-plan-individual-cn/qwen3.8-flash";
 
 const sprint = args.sprint;

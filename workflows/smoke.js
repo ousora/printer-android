@@ -28,7 +28,7 @@ emit("smoke: 派一个本地 scout 做最小真实调用（读 docs/workflow.md 
 const r = await runs.run("smoke.probe", {
   label: "工作流运行时冒烟探针",
   agent: "scout",
-  model: "llama.cpp/qwen3.8-flash-next-iq3_xxs",
+  model: "llama.cpp/qwen4-35b-a3b-ud-iq4_xs",
   output: OUT,
   outputMode: "file-only",
   timeoutMs: 300000,

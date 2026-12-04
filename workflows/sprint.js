@@ -13,7 +13,7 @@
 // 硬约束（用户策略）：一次一个 subagent（全程串行 await）；模型固定本地 llama.cpp；
 // 需要并行请改用 workflows/fanout.js（1 本地 + 1 云端），本脚本内不得出现 runs.all。
 
-const LOCAL = "llama.cpp/qwen3.8-flash-next-iq3_xxs";
+const LOCAL = "llama.cpp/qwen4-35b-a3b-ud-iq4_xs";
 // 报告必须写**绝对路径**：runs.run 的 output 传相对路径会被重定向到
 // subagent-artifacts/outputs/<runId>/ 里，仓库拿不到（2026-12-03 踩过）。
 const REPO = args.repo || "/home/colin/workspace/printer-android";

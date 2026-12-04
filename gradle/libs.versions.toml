@@ -7,11 +7,37 @@ kotlin = "2.4.21"
 junit = "5.11.4"
 # S2-P1b H10 / implementation-plan §1.2：桌面 PDFBox 走 2.0.x（3.x 的 Loader 重构 + java.awt 依赖断 Android）。
 pdfbox = "2.0.31"
+# S3-P2a 宿主裁定（docs/briefs/S3-P2a.md §7 H4 → implementation-plan §1.1）：AGP 9.1.x 的 module
+# metadata 要求 Gradle 9（createdBy.gradle.version=9.3.1），而 wrapper 锁 8.14.2 是门禁地基
+# （S1-P0 的 gradle_skeleton）⇒ 用能配 8.14.2 的最高线 8.13.2；升 wrapper 是独立决定（未做）。
+agp = "8.13.2"
+# Compose BOM：宿主裁定 B3（2026-12-06）——plan §1.1 的 2026.11.01（Compose 1.13）与 AGP 8.13.2 互斥
+# （AAR metadata 写「requires Android Gradle plugin 9.1.0 or higher」，checkDebugAarMetadata 当场 11 条红），
+# 实测最高可用线是 2026.06.01（Compose 1.11.4 / material3 1.4.0）。
+# BOM 只在下面 [libraries] 的 compose-* 里以 platform() 出现一次，compose-* 条目不写版本 = 单一版本源。
+composeBom = "2026.06.01"
+# S3-P2a 宿主裁定 B1（路线 2）：设备侧 PDF 实现 = TomRoush 移植（Central 上最高 2.0.27.0）。
+# 实测它的 978 个类全在 com.tom_roush/**（org/apache/** 0 个）⇒ 不能与 :pdfbox 共用同一份源码，
+# `:app` 因此自带一份 com.tom_roush.* 的 loader/imposer（app/src/main/kotlin/com/networkprint/app/pdf/）。
+pdfboxAndroid = "2.0.27.0"
+androidxActivity = "1.12.4"
 
 [libraries]
 junit-jupiter-api = { module = "org.junit.jupiter:junit-jupiter-api", version.ref = "junit" }
 junit-jupiter-engine = { module = "org.junit.jupiter:junit-jupiter-engine", version.ref = "junit" }
 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
+pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfboxAndroid" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+# 版本由 compose-bom 决定（platform 导入），这里不写 version.ref：写了就是第二处版本来源。
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+# com.android.application 的 plugin marker 只在 Google Maven 上（dl.google.com/android/maven2，
+# Maven Central 与 Gradle Plugin Portal 都是 404）⇒ settings.gradle.kts 的 pluginManagement 必须有 google()。
+android-application = { id = "com.android.application", version.ref = "agp" }
+# Kotlin 2.x 起 Compose 编译器搬进独立插件（Kotlin 与 Compose 编译器同版本 = 复用 kotlin）。
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

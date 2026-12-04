@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- debug 构建类型专属清单（AGP 只把它合并进 debug 变体）：
+     D-3 的自检广播因此**不会出现在 release 的清单里**（brief §7 H2）。
+     exported="false"：别的 App 不能发这个广播；它只对本进程 / adb 可达。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name="com.networkprint.app.SelfTestReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.networkprint.app.DEBUG_SELFTEST" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

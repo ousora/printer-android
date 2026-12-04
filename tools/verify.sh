@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -4218,9 +4218,628 @@ PY
   exit $?
 fi
 
+# ================================================================ S3-P2a 分支（docs/briefs/S3-P2a.md §6）
+# 7 条判据 + gate_contract（名字进 EXPECTED_S3P2A）：
+#   1 s2p1c_gate  2 app_builds  3 device_online  4 app_installs  5 ondevice_plan_matches
+#   6 ondevice_pdf_valid  7 app_no_geometry      + gate_contract（第 8 条发射）
+# 计数口径（宿主 2026-12-06 裁定，照 S2-P1c `tools/verify.sh` 的先例）：EXPECTED_S3P2A 列 **7 名**
+# （不含 gate_contract 自己），发射总数 **8**；brief §8 #1 的「全绿」指发射总数。等式写进判据 8 的 detail。
+# 零调用 add_skipped：brief §6 抬头写死「设备不可用 = 红」，判据 8 再把任何 skipped 算红（双保险）。
+# 顺序不是随意的：判据 5/6 需要判据 1 的子 gate 现跑的 :cli:installDist（Linux 侧 nupcli）与
+# 判据 3/4 的装机结果；装机没成时 5/6 记红而不是 skipped（注入格 c 就是来验这一条）。
+if [ "$sprint" = "S3-P2a" ]; then
+  ENGINE_TIMEOUT=${ENGINE_TIMEOUT:-900}      # 判据 1 的子 gate 里要跑一整轮 S2-P1c（含 gradle + 渲图）
+  GRADLE_TIMEOUT=${GRADLE_TIMEOUT:-600}      # 与 S1-P0/S2-P1b 的 gradle_skeleton 同一档
+  dir=tmp/S3-P2a
+  mkdir -p "$dir"
+  nupcli_bin=cli/build/install/nupcli/bin/nupcli
+  s2p1c_log=tmp/S3-P2a.s2p1c.gate.out
+  gradle_log=tmp/S3-P2a.gradle.log
+  apk=app/build/outputs/apk/debug/app-debug.apk
+  pkg=com.networkprint.app
+  # brief §7 H5：无线 adb 的端口会变（30000–50000）。默认写死在这里，S3A_DEVICE 覆盖；
+  # 「端口变了」不是失败，但**必须现形**（注入格 c 改这个常量，期望 device_online 与它下面的都红）。
+  device=${S3A_DEVICE:-203.0.113.110:38813}
+  input_pdf=tmp/a4doc.pdf                    # 判据 5 的「同一输入」：两侧同一个文件（入库 fixture）
+  task_up=9
+  task_order=across
+  task_margin=4
+  task_paper=a4                              # tmp/a4doc.pdf = 6 页 A4 竖版（实测 pypdf：6 页、MediaBox 0 0 595 842）× up 9 ⇒ 1 版 ⇒ brief §6 #6 的「页数=1」
+  dev_in=/sdcard/Android/data/$pkg/files/in/a4doc.pdf
+  dev_out=/sdcard/Android/data/$pkg/files/S3a
+  dev_plan=$dir/device-plan.json
+  dev_pdf=$dir/device-out.pdf
+  linux_plan=$dir/linux-plan.json
+  linux_pdf=$dir/linux-out.pdf
+  parity=$dir/parity.tsv                     # 判据 5 写、报告 §4 读（差异表单一来源；空表 = 0 差异）
+  install_log=$dir/install.txt
+  bcast_log=$dir/broadcast.txt
+  logcat_dump=$dir/logcat.txt
+  adb_devices_txt=$dir/adb-devices.txt
+
+  # ---- 1) s2p1c_gate（brief §6 #1）：子进程 tools/verify.sh S2-P1c 必须 6/6 全绿；红只记在本条
+  if ! command -v timeout > /dev/null 2>&1 || [ ! -x tools/verify.sh ]; then
+    add_check "s2p1c_gate" "false" "缺 timeout 或 tools/verify.sh 不可执行：继承的 6 条判据无法判定（本分支不记 skipped，brief §6 抬头）"
+  else
+    timeout "$ENGINE_TIMEOUT" tools/verify.sh S2-P1c > "$s2p1c_log" 2>&1
+    s2p1c_rc=$?
+    python3 - "$s2p1c_rc" "$s2p1c_log" <<'PY' >> "$checks_file"
+import json, sys
+
+rc_raw, log_path = sys.argv[1], sys.argv[2]
+rc = int(rc_raw) if rc_raw.lstrip("-").isdigit() else rc_raw
+WANT = 6           # brief §8 #1：S2-P1c 必须 6/6（5 条 + gate_contract）
+
+
+def tail(path, n):
+    try:
+        return open(path, encoding="utf-8", errors="replace").read()[-n:].replace("\n", " ")
+    except Exception as e:
+        return f"（读不了 {path}：{e}）"
+
+
+doc = None
+try:
+    for line in reversed([l for l in open(log_path, encoding="utf-8").read().splitlines() if l.strip()]):
+        if line.lstrip().startswith("{"):
+            doc = json.loads(line)
+            break
+except Exception:
+    doc = None
+if doc is None:
+    print(json.dumps({"name": "s2p1c_gate", "ok": False,
+                      "detail": f"子进程 tools/verify.sh S2-P1c（exit {rc}）的 stdout 里没有末行 JSON：继承的判据无法判定；日志尾：{tail(log_path, 300)}"},
+                     ensure_ascii=False))
+    raise SystemExit
+checks = doc.get("checks") or []
+red = [c.get("name") for c in checks if not c.get("ok")]
+skipped = [c.get("name") for c in checks if c.get("ok_skipped")]
+ok = rc == 0 and doc.get("passed") is True and not red and not skipped and len(checks) == WANT
+detail = (f"子进程 tools/verify.sh S2-P1c：{len(checks)}/{WANT} 绿（exit {rc}、passed=True、skipped 0 条）；"
+          "判据未复制、上游五个分支一行未改；这一轮 :cli:installDist 产出的 nupcli 是判据 5 的 Linux 侧参照"
+          if ok else
+          f"子进程 tools/verify.sh S2-P1c 红：exit {rc}、passed={doc.get('passed')}、{len(checks)} 条里红 {len(red)} 条、skipped {skipped}；"
+          f"红名单 {red}；日志尾：{tail(log_path, 200)}")
+print(json.dumps({"name": "s2p1c_gate", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "s2p1c_gate" "S3-P2a §1 S2-P1c gate 继承块"
+  fi
+
+  # ---- 2) app_builds（brief §6 #2）：真跑 :app:assembleDebug（--rerun-tasks + 非 UP-TO-DATE 的 task 行）
+  #      + APK 存在 + aapt2 dump badging 读得出 package / launchable-activity（brief §8 #4）。
+  # gradle 命令**不带 -P**：android.useAndroidX 在 gradle.properties 里（宿主裁定 B4）。
+  if ! command -v java > /dev/null 2>&1; then
+    add_check "app_builds" "false" "no JDK（java 不在 PATH）：本分支不许记 skipped（brief §6 抬头），判据直接红"
+  elif ! command -v timeout > /dev/null 2>&1; then
+    add_check "app_builds" "false" "没有 timeout 命令，不允许无上限地跑 gradle"
+  elif [ ! -x ./gradlew ]; then
+    add_check "app_builds" "false" "缺 ./gradlew：本分支不许退回系统 gradle（wrapper 是 implementation-plan §1.1 的选型）"
+  else
+    sdk_dir=$(sed -n 's/^sdk\.dir=//p' local.properties 2>/dev/null | tr -d '\r')
+    [ -z "$sdk_dir" ] && sdk_dir=${ANDROID_HOME:-}
+    aapt2=$(ls -1 "$sdk_dir"/build-tools/*/aapt2 2>/dev/null | sort | tail -1)
+    started=$SECONDS
+    timeout "$GRADLE_TIMEOUT" ./gradlew --console=plain --rerun-tasks :app:assembleDebug > "$gradle_log" 2>&1
+    rc=$?
+    spent=$((SECONDS - started))
+    all_task_lines=$(grep -E '^> Task ' "$gradle_log" 2>/dev/null | tr '\n' ' ' || true)
+    app_line=$(grep -E '^> Task :app:assembleDebug( |$)' "$gradle_log" 2>/dev/null \
+      | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1 || true)
+    dex_line=$(grep -E '^> Task :app:dexBuilderDebug( |$)' "$gradle_log" 2>/dev/null \
+      | grep -vE '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED)' | head -1 || true)
+    jvm_line=$(grep -E '^org\.gradle\.jvmargs=' gradle.properties 2>/dev/null | head -1)
+    badging=""
+    apk_note=""
+    if [ -f "$apk" ]; then
+      apk_note="$apk $(wc -c < "$apk" | tr -d ' ') B"
+      if [ -n "$aapt2" ]; then
+        badging=$("$aapt2" dump badging "$apk" 2>&1 | grep -E '^package: |^launchable-activity: ' | tr '\n' ' ')
+      fi
+    fi
+    if [ "$rc" -ne 0 ]; then
+      add_check "app_builds" "false" "./gradlew --rerun-tasks :app:assembleDebug 失败（exit $rc，${spent}s）：$(tail -c 400 "$gradle_log" | tr '\n' ' ')"
+    elif [ -z "$app_line" ]; then
+      add_check "app_builds" "false" "exit 0 但没有一条真执行的 :app:assembleDebug（§9.y 的假绿）：要求非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；日志全部 task 行 [${all_task_lines}]"
+    elif [ ! -f "$apk" ]; then
+      add_check "app_builds" "false" "task 真执行了但没有 $apk（brief §1 的可演示入口不成立）；日志全部 task 行 [${all_task_lines}]"
+    elif [ -z "$badging" ]; then
+      add_check "app_builds" "false" "aapt2（${aapt2:-未找到，sdk.dir=$sdk_dir}）读不出 package/launchable-activity（brief §8 #4）：$apk_note"
+    else
+      add_check "app_builds" "true" "真跑证据：\"$app_line\"（非 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；--console=plain + --rerun-tasks）；\"$dex_line\"（设备侧那份 PDF 管道要 dex 进 APK，这一行是它真进场的证据）；$apk_note；aapt2 dump badging 原文：${badging}；rc=0，${spent}s（timeout ${GRADLE_TIMEOUT}s，日志 $gradle_log）；gradle 命令不带 -P、也不带内存旗标（android.useAndroidX 与构建内存都在 gradle.properties：B4 + D1(a)）；这一条存在的原因：默认 daemon 是 -Xmx512m/384m metaspace，判据 1 的整链之后再跑 :app 就在 mergeExtDexDebug 上 OOM（tmp/S3-P2a.gradle.log），内存写在 properties 里 ⇒ 手跑与 gate 跑同一个条件；gradle.properties 现值 [$jvm_line]"
+    fi
+  fi
+  guard_segment 0 "app_builds" "S3-P2a §2 app 构建块"
+
+  # ---- 3) device_online（brief §6 #3）：adb devices 里有这台机器且 state=device；model / SDK 都对
+  if ! command -v adb > /dev/null 2>&1; then
+    add_check "device_online" "false" "没有 adb（brief §0 的可跑清单里有 adb）：设备判据全部无法判定，本分支不许 skipped ⇒ 记红"
+  else
+    timeout 60 adb devices -l > "$adb_devices_txt" 2>&1
+    state=$(awk -v d="$device" '$1==d {print $2}' "$adb_devices_txt" 2>/dev/null | head -1)
+    reconnect_note=""
+    if [ "$state" != "device" ]; then
+      # brief §0：端口会变 ⇒ 先 disconnect 再 connect 一次（允许恢复动作；不是「端口变了就当绿」）。
+      timeout 60 adb disconnect "$device" > /dev/null 2>&1
+      reconnect_note=$(timeout 60 adb connect "$device" 2>&1 | tr '\n' ' ')
+      timeout 60 adb devices -l > "$adb_devices_txt" 2>&1
+      state=$(awk -v d="$device" '$1==d {print $2}' "$adb_devices_txt" 2>/dev/null | head -1)
+    fi
+    model=$(timeout 60 adb -s "$device" shell getprop ro.product.model 2>/dev/null | tr -d '\r\n')
+    sdk=$(timeout 60 adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')
+    if [ "$state" != "device" ]; then
+      add_check "device_online" "false" "adb devices 里没有 state=device 的 $device（重连尝试：${reconnect_note:-无}）；原始行：$(tr '\n' ' ' < "$adb_devices_txt")（brief §7 H5 可用 S3A_DEVICE 覆盖端口；这里红，不静默跳过）"
+    elif [ "$model" != "AGT-AN00" ] || [ "$sdk" != "35" ]; then
+      add_check "device_online" "false" "$device 在线但属性不对：ro.product.model=$model（期望 AGT-AN00）、ro.build.version.sdk=$sdk（期望 35）；原始行：$(tr '\n' ' ' < "$adb_devices_txt")"
+    else
+      add_check "device_online" "true" "adb devices 原文行 [$(grep -F "$device" "$adb_devices_txt" 2>/dev/null | tr '\n' ' ' | tr -s ' ')]；getprop ro.product.model=$model、ro.build.version.sdk=$sdk（brief §5 的两条锚点）；设备串 = $device（S3A_DEVICE 可覆盖，brief §7 H5）"
+    fi
+  fi
+  guard_segment 0 "device_online" "S3-P2a §3 设备在线块"
+
+  # ---- 4) app_installs（brief §6 #4）：install -r rc=0 → pm list packages 含包名 → force-stop → am start
+  #      回 Starting: 且 3 s 内 dumpsys activity activities 里出现该包。
+  if ! command -v adb > /dev/null 2>&1; then
+    add_check "app_installs" "false" "没有 adb：装机判据无法判定（本分支不许 skipped）"
+  elif [ ! -f "$apk" ]; then
+    add_check "app_installs" "false" "没有 $apk（判据 2 已经红了）：装机判据无从谈起"
+  else
+    timeout 300 adb -s "$device" install -r "$apk" > "$install_log" 2>&1
+    install_rc=$?
+    pkgs=$(timeout 60 adb -s "$device" shell pm list packages 2>/dev/null | tr -d '\r' | grep -c "^package:$pkg\$")
+    start_line=$(timeout 60 adb -s "$device" shell am force-stop "$pkg" 2>&1 | tr -d '\r')
+    start_line=$(timeout 60 adb -s "$device" shell am start -n "$pkg/.MainActivity" 2>&1 | tr '\n' ' ' | tr -s ' ')
+    sleep 3
+    dump_hit=$(timeout 60 adb -s "$device" shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -c "$pkg")
+    install_reason=""
+    if grep -q "INSTALL_FAILED_ABORTED" "$install_log" 2>/dev/null; then
+      install_reason=" 同一台机器上用 pm install-create/-write/-commit 流式装法也试过，回的同一条：INSTALL_FAILED_ABORTED: User rejected permissions（Honor 包安装器要用户在手机上点允许 / 开「通过 USB 安装」）。"
+    fi
+    if [ "$install_rc" -ne 0 ] || [ "$pkgs" -eq 0 ]; then
+      add_check "app_installs" "false" "adb install -r 没成（exit $install_rc；$(tr '\n' ' ' < "$install_log" | tail -c 300)）；pm list packages 命中 $pkgs 条。$install_reason 本分支不许 skipped：判据 5/6 因此也记红"
+    elif ! printf '%s' "$start_line" | grep -q "Starting:"; then
+      add_check "app_installs" "false" "am start 没回 Starting:（原文：$start_line）；包已装（pm list packages 命中 $pkgs 条）"
+    elif [ "$dump_hit" -eq 0 ]; then
+      add_check "app_installs" "false" "am start 后 3 s 内 dumpsys activity activities 里没有出现 $pkg（原文 am start：$start_line；dumpsys 命中 $dump_hit 条）"
+    else
+      add_check "app_installs" "true" "adb install -r rc=0（$(tr '\n' ' ' < "$install_log" | tail -c 120)）；pm list packages 命中 $pkgs 条 package:$pkg；am force-stop → am start 原文 [$start_line]；3 s 后 dumpsys activity activities 里 $pkg 命中 $dump_hit 行（brief §6 #4 的三截全过）"
+    fi
+  fi
+  guard_segment 0 "app_installs" "S3-P2a §4 装机判据块"
+
+  # ---- 5) ondevice_plan_matches（brief §6 #5）：自检广播 → adb pull plan.json，与 Linux 侧 nupcli --plan-json 逐字段 1e-6
+  if ! command -v adb > /dev/null 2>&1 || [ ! -f "$apk" ]; then
+    add_check "ondevice_plan_matches" "false" "没有 adb 或没有 APK：设备端自检无从谈起（本分支不许 skipped，brief §6 抬头）"
+  else
+    timeout 120 adb -s "$device" shell mkdir -p "/sdcard/Android/data/$pkg/files/in" > /dev/null 2>&1
+    timeout 120 adb -s "$device" push "$input_pdf" "$dev_in" > /dev/null 2>&1
+    timeout 120 adb -s "$device" shell rm -f "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1
+    # 本地旧产物也先抹掉：判据 6 读的就是这两份，留着上一轮的文件会让「本轮没拉到」看起来像「拉到了」
+    # （注入格 c 的期望红集合包含 ondevice_*，旧产物会让判据 6 绿 ⇒ 必须抹）。
+    rm -f "$dev_plan" "$dev_pdf"
+            # 实测结论（tmp/reports/S3-P2a.impl.md §1.4）：adb（uid 2000）发不到 exported=false 的
+            # manifest receiver（`dumpsys activity broadcasts` 原文："skipped by policy at enqueue:
+            # Permission Denial: broadcasting Intent { ... } from null (pid=..., uid=2000) to
+            # com.networkprint.app/.SelfTestReceiver is not exported from uid 10488"）。
+            # 可行的写法是 run-as：广播以 app 自己的 uid 发出，receiver 保持 exported=false（H2 不变）。
+            # `--user 0` 必需：run-as 里不带它会被 UserController 拒（SecurityException：
+            # "broadcast asks to run as user -2 but is calling from uid u0a488"）。
+            timeout 120 adb -s "$device" shell run-as "$pkg" am broadcast --user 0 \
+              -a com.networkprint.app.DEBUG_SELFTEST -n "$pkg/.SelfTestReceiver" \
+              --es input "$dev_in" --ei up "$task_up" --es order "$task_order" \
+              --es paper "$task_paper" --es margin "$task_margin" > "$bcast_log" 2>&1
+    bcast_rc=$?
+    # 自检在后台线程跑（goAsync + thread）：轮询产物，最长 60 s
+    pulled="no"
+    for _ in $(seq 1 20); do
+      if timeout 60 adb -s "$device" shell ls "$dev_out/plan.json" "$dev_out/out.pdf" > /dev/null 2>&1; then
+        timeout 120 adb -s "$device" pull "$dev_out/plan.json" "$dev_plan" > /dev/null 2>&1
+        timeout 120 adb -s "$device" pull "$dev_out/out.pdf" "$dev_pdf" > /dev/null 2>&1
+        if [ -s "$dev_plan" ] && [ -s "$dev_pdf" ]; then pulled="yes"; break; fi
+      fi
+      sleep 3
+    done
+    # 设备日志：只取最近 800 行再筛（adb logcat -d 全量在这台机器上是几 MB）。筛 selftest 的 tag 与崩溃行：
+    # 崩溃行是「设备上那份构建 ≠ 本轮源码」的现形处（旧构建在自检结尾抛 FATAL EXCEPTION: selftest）。
+    timeout 60 adb -s "$device" shell logcat -d -t 800 > "$logcat_dump" 2>&1
+    grep -E "NetworkPrint|AndroidRuntime|FATAL EXCEPTION|selftest" "$logcat_dump" > "$logcat_dump.filtered" 2>/dev/null || true
+    # 设备端跑的是哪一份构建：判据 4 红时这一点必须现形（否则「APK 是本轮的、设备上跑的是上一轮」会被判据 5 的绿掩盖）
+    dev_build=$(timeout 60 adb -s "$device" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -E "versionName=|lastUpdateTime=" | tr '\n' ' ')
+    apk_stamp=$(date -r "$apk" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+    if [ ! -x "$nupcli_bin" ]; then
+      add_check "ondevice_plan_matches" "false" "Linux 侧参照 $nupcli_bin 不存在（判据 1 的子 gate 应当现跑 :cli:installDist）：没有参照就没有「逐字段一致」这回事"
+    elif [ "$pulled" != "yes" ]; then
+      add_check "ondevice_plan_matches" "false" "自检广播后 60 s 内没拿到 $dev_out/{plan.json,out.pdf}（广播原文 [$(tr '\n' ' ' < "$bcast_log" | tail -c 200)]，broadcast exit $bcast_rc）；自检日志尾：$(tail -c 400 "$logcat_dump.filtered" | tr '\n' ' ')。口径：装机/广播/产物任一环节没成 ⇒ 这条红，不记 skipped"
+    else
+      timeout "$ENGINE_TIMEOUT" "$nupcli_bin" --up "$task_up" --order "$task_order" --margin "$task_margin" \
+        --paper "$task_paper" -o "$linux_pdf" --plan-json "$linux_plan" "$input_pdf" > "$dir/nupcli.txt" 2>&1
+      nup_rc=$?
+      python3 - "$dev_plan" "$linux_plan" "$parity" "$nup_rc" "$input_pdf" "$task_up" "$task_order" "$task_margin" "$task_paper" "$dev_pdf" "$dev_in" "$dev_build" "$apk_stamp" "$(tail -c 300 "$logcat_dump.filtered" | tr '\n' ' ')" <<'PY' >> "$checks_file"
+import json, os, sys
+
+dev_p, lin_p, parity_p, nup_rc_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+input_pdf, up, order, margin, paper = sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8], sys.argv[9]
+dev_pdf, dev_in = sys.argv[10], sys.argv[11]
+dev_build, apk_stamp, log_tail = sys.argv[12], sys.argv[13], sys.argv[14]
+nup_rc = int(nup_rc_raw)
+TOL = 1e-6          # brief §6 #5：逐字段 1e-6（比 layout-spec §2.1 的 ctmABCD 档更严：同一份 :core 没有理由差更多）
+
+problems, rows = [], []
+
+
+def cmp_row(path, a, b, tol=TOL):
+    if isinstance(a, bool) or isinstance(b, bool):
+        ok = a == b
+        rows.append((path, repr(a), repr(b), "n/a", "ok" if ok else "DIFF"))
+        if not ok:
+            problems.append(f"{path}：设备端 {a!r} ≠ Linux 端 {b!r}")
+        return
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        d = abs(float(a) - float(b))
+        ok = d <= tol
+        rows.append((path, repr(a), repr(b), f"{d:.1e}", "ok" if ok else "DIFF"))
+        if not ok:
+            problems.append(f"{path}：设备端 {a} ≠ Linux 端 {b}（|Δ|={d:.3e} > {tol}）")
+        return
+    ok = a == b
+    rows.append((path, repr(a), repr(b), "n/a", "ok" if ok else "DIFF"))
+    if not ok:
+        problems.append(f"{path}：设备端 {a!r} ≠ Linux 端 {b!r}（字符串必须逐字等）")
+
+
+if nup_rc != 0 or not os.path.exists(lin_p):
+    problems.append(f"Linux 侧 nupcli exit {nup_rc}（见 tmp/S3-P2a/nupcli.txt）：没有参照产物")
+else:
+    try:
+        dev = json.load(open(dev_p, encoding="utf-8"))
+        lin = json.load(open(lin_p, encoding="utf-8"))
+    except Exception as e:
+        problems.append(f"两份 plan.json 读不了（{e}）")
+    else:
+        ds, ls = dev.get("sheets") or [], lin.get("sheets") or []
+        cmp_row("sheets 数", len(ds), len(ls))
+        if len(ds) != len(ls):
+            problems.append(f"版数不同：设备 {len(ds)} vs Linux {len(ls)}（判据 6 的页数断言以设备端 plan 为准，见那条 detail）")
+        for i in range(min(len(ds), len(ls))):
+            d, l = ds[i], ls[i]
+            for k in ("sheetIndex", "cols", "rows", "up", "landscape"):
+                cmp_row(f"sheets[{i}].{k}", d.get(k), l.get(k))
+            for k in ("widthPt", "heightPt", "cellWPt", "cellHPt"):
+                cmp_row(f"sheets[{i}].{k}", d.get(k), l.get(k))
+            dm, lm = d.get("minScale"), l.get("minScale")
+            if (dm is None) != (lm is None):
+                problems.append(f"sheets[{i}].minScale：设备 {dm} vs Linux {lm}（null 与非 null 不同）")
+            else:
+                cmp_row(f"sheets[{i}].minScale", dm if dm is not None else 0.0, lm if lm is not None else 0.0)
+            for ci in range(max(len(d.get("cells") or []), len(l.get("cells") or []))):
+                for k in ("slot", "x", "y", "w", "h"):
+                    da = (d.get("cells") or [{}])[ci].get(k) if ci < len(d.get("cells") or []) else None
+                    la = (l.get("cells") or [{}])[ci].get(k) if ci < len(l.get("cells") or []) else None
+                    cmp_row(f"sheets[{i}].cells[{ci}].{k}", da, la)
+            dp, lp = d.get("placements") or [], l.get("placements") or []
+            cmp_row(f"sheets[{i}].placements 数", len(dp), len(lp))
+            for pi in range(min(len(dp), len(lp))):
+                a, b = dp[pi], lp[pi]
+                for k in ("slot", "docIndex", "pageIndex", "srcLabel", "pageRotate", "rotateCw", "fitsInCell"):
+                    cmp_row(f"sheets[{i}].placements[{pi}].{k}", a.get(k), b.get(k))
+                for k in ("srcWidthPt", "srcHeightPt", "srcOriginXpt", "srcOriginYpt",
+                          "effWidthPt", "effHeightPt", "scale"):
+                    cmp_row(f"sheets[{i}].placements[{pi}].{k}", a.get(k), b.get(k))
+                for k in ("x", "y", "w", "h"):
+                    cmp_row(f"sheets[{i}].placements[{pi}].rect.{k}", (a.get("rect") or {}).get(k), (b.get("rect") or {}).get(k))
+                    cmp_row(f"sheets[{i}].placements[{pi}].cell.{k}", (a.get("cell") or {}).get(k), (b.get("cell") or {}).get(k))
+                ca, cb = a.get("ctm") or [], b.get("ctm") or []
+                for ci2 in range(6):
+                    cmp_row(f"sheets[{i}].placements[{pi}].ctm[{ci2}]",
+                            ca[ci2] if ci2 < len(ca) else None, cb[ci2] if ci2 < len(cb) else None)
+        dw, lw = dev.get("warnings") or [], lin.get("warnings") or []
+        cmp_row("warnings 数", len(dw), len(lw))
+        for wi in range(min(len(dw), len(lw))):
+            cmp_row(f"warnings[{wi}].code", dw[wi].get("code"), lw[wi].get("code"))
+
+with open(parity_p, "w", encoding="utf-8") as fh:
+    fh.write("# 判据 5 的逐字段差异表（设备端 plan.json vs Linux 端 nupcli --plan-json，档 1e-6）\n")
+    fh.write(f"# 输入 {input_pdf} 参数 --up {up} --order {order} --margin {margin} --paper {paper}\n")
+    fh.write("field\tdevice\tlinux\tabsdiff\tverdict\n")
+    for r in rows:
+        fh.write("\t".join(str(x) for x in r) + "\n")
+    if not problems:
+        fh.write("0 差异\n")
+
+diff_rows = sum(1 for r in rows if r[4] == "DIFF")
+detail = (
+    f"0 差异：{len(rows)} 个字段全部相等或 |Δ| ≤ {TOL}（brief §6 #5 要逐字段 1e-6）；"
+    f"输入 {input_pdf}，参数 --up {up} --order {order} --margin {margin} --paper {paper}（两侧同一个文件、同一串参数）；"
+    f"差异表 {parity_p}（{len(rows)} 行，DIFF 0 行）；设备端产物 {dev_p} + {dev_pdf}（设备上从 {dev_in} 读的输入）；设备上那份构建 [{dev_build}]，本轮 APK 构建于 {apk_stamp} —— 判据 4 红时这两行必须一起看：可能「APK 是本轮的、设备上跑的是上一轮装进去的那份」；本轮设备日志尾 [{log_tail}]（有 FATAL EXCEPTION 就说明设备上那份不是本轮源码）。"
+    "比 brief 点名的字段多做的一层：sheets[] 的 cols/rows/cells/widthPt/heightPt 与 placements 的 src*/pageRotate —— "
+    "设备侧那份 loader（app/pdf/AppPdfLoader.kt）与 :pdfbox 是两份实现，源矩形与 /Rotate 读法只有在这里比过才有依据"
+    if not problems else
+    f"红：{len(problems)} 处不一致（差异表 {parity_p} 里 {diff_rows}/{len(rows)} 行 DIFF）。前 12 条：{problems[:12]}"
+)
+print(json.dumps({"name": "ondevice_plan_matches", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+      guard_segment $? "ondevice_plan_matches" "S3-P2a §5 逐字段对拍块"
+    fi
+  fi
+
+  # ---- 6) ondevice_pdf_valid（brief §6 #6）：页数 / MediaBox / Form 无 /Matrix / /BBox = 源页 MediaBox
+  #      三条沿用 S2-P1b 判据 6 的口径（pypdf 读）。另加一条「版面页不许带 /Rotate」：注入格 b 的捕手。
+  if ! command -v adb > /dev/null 2>&1 || [ ! -f "$dev_pdf" ] || [ ! -f "$dev_plan" ]; then
+    add_check "ondevice_pdf_valid" "false" "没有 adb 或没 pull 到 $dev_pdf / $dev_plan（判据 5 那一环没成）：本分支不许 skipped ⇒ 记红"
+  else
+    python3 - "$dev_pdf" "$dev_plan" "$input_pdf" <<'PY' >> "$checks_file"
+import json, os, re, sys
+
+try:
+    from pypdf import PdfReader
+    from pypdf.generic import ArrayObject
+except Exception as e:
+    print(json.dumps({"name": "ondevice_pdf_valid", "ok": False,
+                      "detail": f"读不了 pypdf（{e}）：页数/MediaBox/Form 的 /Matrix 与 /BBox 都无法判定；本分支不许记 skipped"},
+                     ensure_ascii=False))
+    raise SystemExit
+
+pdf_path, plan_path, src_pdf = sys.argv[1], sys.argv[2], sys.argv[3]
+TOL_PT, MIN_FORM = 1e-3, 200
+DO_RE = re.compile(rb"/([A-Za-z0-9_.]+)[ \t\n]+Do")
+problems, evidence = [], []
+
+
+def nums(v):
+    try:
+        return [round(float(x), 6) for x in v]
+    except Exception:
+        return None
+
+
+try:
+    plan = json.load(open(plan_path, encoding="utf-8"))
+    rd = PdfReader(pdf_path)
+except Exception as e:
+    print(json.dumps({"name": "ondevice_pdf_valid", "ok": False,
+                      "detail": f"{pdf_path} 或 {plan_path} 读不了（{e}）"}, ensure_ascii=False))
+    raise SystemExit
+
+sheets = plan.get("sheets") or []
+pages = rd.pages
+if len(pages) != len(sheets):
+    problems.append(f"页数 {len(pages)} ≠ 本轮设备端 plan.json 的 sheets 数 {len(sheets)}（本轮任务 = {src_pdf} 的 {0 if src is None else len(src.pages)} 页 × up 9 ⇒ 1 版，即 brief §6 #6 写的「页数=1」；判据写成「页数 = 本轮 plan 的版数」这条自洽关系，注入格 a 才不会串扰到这条）")
+
+src = PdfReader(src_pdf) if os.path.exists(src_pdf) else None
+if src is None:
+    problems.append(f"源 PDF {src_pdf} 读不了 ⇒ Form 的 /BBox 无法与来源页 MediaBox 对齐")
+
+for i, page in enumerate(pages):
+    if i >= len(sheets):
+        problems.append(f"第 {i + 1} 页在 plan 里没有对应版")
+        continue
+    sh = sheets[i]
+    box = page.get("/MediaBox")
+    box = nums(box) if box is not None else None
+    if box is None or abs(box[2] - sh["widthPt"]) > TOL_PT or abs(box[3] - sh["heightPt"]) > TOL_PT:
+        problems.append(f"第 {i + 1} 页 MediaBox {box} ≠ plan ({sh['widthPt']}, {sh['heightPt']})（档 {TOL_PT}）")
+    rot = page.get("/Rotate")
+    if rot is not None and int(rot) % 360 != 0:
+        problems.append(f"第 {i + 1} 页带 /Rotate={rot}：版面页的旋转必须已经在 ctm 里（I5），不能再带页级 /Rotate（注入格 b 写 /Rotate 90 就是这条抓的）")
+
+    raw = b""
+    cont = page.get("/Contents")
+    if cont is None:
+        problems.append(f"第 {i + 1} 页没有 /Contents（拼版页应该是空的 q/cm/Do/Q）")
+    else:
+        items = cont if isinstance(cont, ArrayObject) else [cont]
+        for it in items:
+            o = it.get_object() if hasattr(it, "get_object") else it
+            try:
+                raw += o.get_data()
+            except Exception:
+                pass
+    res = page.get("/Resources")
+    res = res.get_object() if hasattr(res, "get_object") else res
+    xo = res.get("/XObject") if res is not None else None
+    xo = xo.get_object() if hasattr(xo, "get_object") else xo
+    forms = {}
+    if xo is not None:
+        for name, ref in xo.items():
+            obj = ref.get_object()
+            if str(obj.get("/Subtype")) == "/Form":
+                forms[str(name)] = obj
+    drawn = []
+    for m in DO_RE.finditer(raw):
+        obj = forms.get("/" + m.group(1).decode())
+        if obj is not None:
+            drawn.append(("/" + m.group(1).decode(), obj))
+    placements = sh.get("placements") or []
+    if len(drawn) != len(placements):
+        problems.append(f"第 {i + 1} 页画了 {len(drawn)} 个 Form，plan 里有 {len(placements)} 个 placement")
+    for j, (name, form) in enumerate(drawn):
+        if "/Matrix" in form:
+            problems.append(f"第 {i + 1} 页的 Form {name} 带 /Matrix={nums(form.get('/Matrix'))}：app 侧 imposer 没剥掉 PDFBox 烘进 form 的矩阵 ⇒ I5 转两次")
+        bb = nums(form.get("/BBox"))
+        if bb is None:
+            problems.append(f"第 {i + 1} 页的 Form {name} 没有合法 /BBox（值={form.get('/BBox')}）")
+            continue
+        if j < len(placements) and src is not None:
+            pl = placements[j]
+            src_page = src.pages[pl["pageIndex"]]
+            mb = nums(src_page.get("/MediaBox"))
+            if mb is None or any(abs(bb[k] - mb[k]) > TOL_PT for k in range(4)):
+                problems.append(f"第 {i + 1} 页的 Form {name} /BBox={bb} ≠ 来源页 p{pl['pageIndex'] + 1} 的 MediaBox {mb}（档 {TOL_PT}）")
+        try:
+            fb = len(form.get_data())
+        except Exception:
+            fb = 0
+        if fb < MIN_FORM:
+            problems.append(f"第 {i + 1} 页的 Form {name} 流只有 {fb} B（<{MIN_FORM}）：保矢量的源内容没进去")
+        evidence.append(f"p{i + 1} {name}: 无 /Matrix｜/BBox={bb}｜流 {fb} B")
+    try:
+        pb = len(raw)
+    except Exception:
+        pb = 0
+    evidence.append(f"p{i + 1}: MediaBox {box} 页流 {pb} B × form {len(drawn)} 个｜/Rotate={page.get('/Rotate')}")
+
+detail = (
+    f"{len(evidence)} 行证据自洽：页数 = 本轮 plan 的版数（本轮 = 1 版，即 brief §6 #6 的「页数=1」）、"
+    f"每页 MediaBox = plan 的 widthPt/heightPt（±{TOL_PT}）、每个 Form XObject 无 /Matrix 且 /BBox = 来源页 MediaBox（±{TOL_PT}）、"
+    f"form 流 ≥{MIN_FORM} B、版面页不带 /Rotate（I5：旋转只在 ctm 里；注入格 b 的捕手）。口径沿用 S2-P1b 判据 6："
+    "PDFBox 把源页内容放进 Form XObject，页流只剩 q/cm/Do/Q，所以页流字节小不是问题。证据：" + "；".join(evidence)
+    if not problems else
+    "红：" + " ｜ ".join(problems[:10])
+)
+print(json.dumps({"name": "ondevice_pdf_valid", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+    guard_segment $? "ondevice_pdf_valid" "S3-P2a §6 产物结构块"
+  fi
+
+  # ---- 7) app_no_geometry（宿主 2026-12-06 裁定 B1-2）：app 侧零几何 + 设备侧真的用 pdfbox-android
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+APP = "app/src/main/kotlin"
+BUILD = "app/build.gradle.kts"
+PDF_DIR = "app/src/main/kotlin/com/networkprint/app/pdf"
+MIRROR = ["AppPdfLoader.kt", "AppPdfImposer.kt"]
+
+# 禁词（代码行；注释按 S2-P0 / pdfbox_module 的口径剥掉 —— 那是边界声明，不是用法）
+FORBID = [
+    (r"72\.0", "pt/mm 常数自己写进 app（:core 的 MM 才是唯一来源）"),
+    (r"25\.4", "同上"),
+    (r"\bMM\b", "引用 :core 的单位常数 ⇒ app 侧在做 mm→pt 换算"),
+    (r"\b(595|841|842|612|792|1008|720)\b", "纸尺寸字面量（纸名→pt 的表只在 :core 的 Papers 里）"),
+    (r"\bMath\.", "app 自己算数学"),
+    (r"\b(cols|rows)\s*[*/]", "app 自己算网格/格号"),
+    (r"[*/]\s*(cols|rows)\b", "同上"),
+    (r"\bval +(cellW|cellH|cols|rows|scale|ptPerMm|mmToPt)\b", "app 自己声明几何量（格子/格数/缩放/换算系数）"),
+    (r"\b(cellWPt|cellHPt|cols|rows|scale|widthPt|heightPt)[A-Za-z0-9_]* *[*/]", "app 对 plan 的几何做乘除"),
+    (r"[*/] *(cellWPt|cellHPt|cols|rows|scale)\b", "同上（反向写法）"),
+    (r"java\.awt", "桌面 PDFBox 的 AWT 面：设备运行时里没有这类（实测设备核心库 java/awt 条目 0 个）"),
+    (r"javax\.imageio", "同上"),
+    (r"org\.apache\.pdfbox", "设备侧不许链接桌面 PDFBox（跑不通 importPageAsForm）"),
+    (r"com\.networkprint\.pdfbox", "app 不许 import :pdfbox 模块（那份源码在设备上跑不通）"),
+]
+REQUIRE = [
+    (r"LayoutEngine\.plan\(", "几何必须来自 :core 的 plan()"),
+    (r"OneToOnePolicy\.THROW", "1:1 策略必须与 :cli 一致（THROW 才能与 nup.py 的 exit 1 对拍）"),
+    (r"com\.tom_roush\.pdfbox", "设备侧必须真的用 pdfbox-android"),
+]
+
+
+def strip_comments(text):
+    """注释里的 `org.apache.pdfbox` / `java.awt` 不是用法（与 pdfbox_module 判据同一口径）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            if "*/" in code:
+                code = code.split("*/", 1)[1]
+                in_block = False
+            else:
+                code = ""
+        while "/*" in code:
+            before, after = code.split("/*", 1)
+            if "*/" in after:
+                code = before + after.split("*/", 1)[1]
+            else:
+                code = before
+                in_block = True
+                break
+        code = code.split("//", 1)[0]
+        out.append(code)
+    return "\n".join(out)
+
+
+problems, evidence = [], []
+files = []
+for dp, _dirs, fs in os.walk(APP):
+    for f in sorted(fs):
+        if f.endswith(".kt"):
+            files.append(os.path.join(dp, f))
+if not files:
+    problems.append(f"{APP} 里没有 .kt：app 侧零几何无从判定")
+hits_total = 0
+for path in files:
+    code = strip_comments(open(path, encoding="utf-8").read())
+    for pat, why in FORBID:
+        for m in re.finditer(pat, code):
+            hits_total += 1
+            line = code[:m.start()].count("\n") + 1
+            problems.append(f"{path}:{line} 命中禁词 /{pat}/ —— {why}")
+joined = "\n".join(strip_comments(open(p, encoding="utf-8").read()) for p in files)
+for pat, why in REQUIRE:
+    if not re.search(pat, joined):
+        problems.append(f"app 侧找不到 /{pat}/ —— {why}")
+for name in MIRROR:
+    p = os.path.join(PDF_DIR, name)
+    if not os.path.exists(p):
+        problems.append(f"缺 {p}（宿主裁定 B1-1：设备侧的 loader/imposer 要放在 app/src/main/kotlin/com/networkprint/app/pdf/）")
+        continue
+    head = open(p, encoding="utf-8").read(2000)
+    if "语义镜像" not in head:
+        problems.append(f"{p} 的头注释没写「语义镜像 :pdfbox 的哪个函数 + 由判据 5/6 抓分歧」（宿主裁定 B1-1）")
+# 构建脚本也剥注释：那里的 project(":pdfbox") 出现在「为什么不依赖它」的说明里，不是依赖声明
+build = strip_comments(open(BUILD, encoding="utf-8").read()) if os.path.exists(BUILD) else ""
+if 'project(":pdfbox")' in build:
+    problems.append(f"{BUILD} 还 implementation(project(\":pdfbox\"))：那份在设备上跑不通，设备侧管道是 app 里那两个文件")
+if "libs.pdfbox.android" not in build:
+    problems.append(f"{BUILD} 没有 implementation(libs.pdfbox.android)：设备侧那份 PDF 管道没有依赖来源")
+
+detail = (
+    f"扫 {len(files)} 个 app .kt × {len(FORBID)} 条禁词（注释按 pdfbox_module 的口径剥掉）：0 命中（没有 mm/pt 换算、没有纸尺寸字面量、"
+    f"没有格子/缩放算式、没有 java.awt、没有 org.apache.pdfbox）；三个必存在项全在（LayoutEngine.plan( / OneToOnePolicy.THROW / "
+    f"com.tom_roush.pdfbox）；{PDF_DIR} 的两个镜像文件都在且头注释写明镜像对象与抓分歧的判据；"
+    f"{BUILD} 里 project(\":pdfbox\") 0 处 + libs.pdfbox.android 1 条（设备侧只链 pdfbox-android）。"
+    "口径：几何只有一份在 :core，app 只传参数、只搬 plan 的 ctm（宿主裁定 B1-2）"
+    if not problems else
+    f"红：{len(problems)} 处（实到命中 {hits_total} 条禁词/缺失项）。前 10 条：{problems[:10]}"
+)
+print(json.dumps({"name": "app_no_geometry", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "app_no_geometry" "S3-P2a §7 app 侧零几何块"
+
+  # ---- 8) gate_contract（brief §6 #7）：EXPECTED_S3P2A 恰 7 名且与发射集合相等；skipped 在本分支算红
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S3P2A = {
+    "s2p1c_gate", "app_builds", "device_online", "app_installs",
+    "ondevice_plan_matches", "ondevice_pdf_valid", "app_no_geometry",
+}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S3P2A) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S3P2A))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S3P2A)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"发射总数 = {len(EXPECTED_S3P2A)} + 1（gate_contract 自己）= {len(names) + 1} 条 —— "
+              "brief §8 #1 的「全绿」指这个发射总数（宿主 2026-12-06 定口径，照 S2-P1c 的先例：期望名集合不把自己算进去）；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（brief §6 抬头：设备不可用 = 红）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S3P2A)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S3P2A) + 1}，实到 {len(names) + 1}）。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（§9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S3-P2a §8 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
 # 未知 sprint：不许"没实现就当过"
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

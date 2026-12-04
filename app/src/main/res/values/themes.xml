@@ -1,0 +1,5 @@
+<resources>
+    <!-- Compose 页面不需要 AppCompat；只要一个「没有系统 ActionBar」的主题，
+         否则内容会被压在系统标题栏下面。 -->
+    <style name="Theme.NetworkPrint" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

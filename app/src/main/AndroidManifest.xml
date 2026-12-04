@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 零 uses-permission：输入走 SAF（content://，复制进 app 自己的 cache），
+         产物落在 getExternalFilesDir（app 私有外部目录，不需要存储权限）。 -->
+    <application
+        android:label="NetworkPrint"
+        android:theme="@style/Theme.NetworkPrint">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- DEBUG_SELFTEST 的 <receiver> 只在 debug 变体里合并（src/debug/AndroidManifest.xml），
+             所以 release 的清单里没有它（brief §7 H2）。 -->
+    </application>
+</manifest>

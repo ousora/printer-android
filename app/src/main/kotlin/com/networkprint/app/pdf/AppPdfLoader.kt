@@ -1,0 +1,139 @@
+package com.networkprint.app.pdf
+
+import android.content.Context
+import com.networkprint.core.RectPt
+import com.networkprint.core.SourcePage
+import com.networkprint.core.Warning
+import com.networkprint.core.resolveSourceRect
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSNumber
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import java.io.File
+import java.io.IOException
+
+/**
+ * 一次加载的源文档（设备侧那份）。**语义镜像 `:pdfbox` 的 `SourceBundle` + `PdfBoxLoader.load()`**
+ * （`pdfbox/src/main/kotlin/com/networkprint/pdfbox/PdfBoxLoader.kt`）。
+ *
+ * 为什么是镜像而不是同一份源码 —— 宿主 2026-12-06 裁定 B1（路线 2）：
+ * `com.tom-roush:pdfbox-android:2.0.27.0` 的 978 个类**全部**在 `com.tom_roush 包下` 下，
+ * `org/apache 前缀` 前缀 0 个（实测 AAR 的 classes.jar）⇒ `:pdfbox` 那份 `import org.apache.pdfbox.*`
+ * 在它上面既编译不过也链接不上。桌面 `org.apache.pdfbox:pdfbox:2.0.31` 能被 D8 dex 进 APK，
+ * 但它的 `LayerUtility.importPageAsForm` 无条件调 `java.awt.geom.AffineTransform`
+ * （字节码 offset 92 `Matrix.createAffineTransform` / 155 `AffineTransform.translate`），
+ * 而设备运行时没有 `java.awt.*`（实测 `adb pull` AGT-AN00 的 `/apex/com.android.art/javalib/core-libart.jar`
+ * 与 `core-oj.jar`：`java/awt` 条目 0 个）。⇒ 两端各一份 PDF 管道，**几何仍只有一份（`:core`）**。
+ *
+ * 这份镜像与 `:pdfbox` 分不分歧，不靠注释保证，由判据机械抓：
+ *  · 判据 5 `ondevice_plan_matches`：设备端 `plan.json` 的 `placements[]`（`srcLabel/srcWidthPt/srcHeightPt/
+ *    srcOriginXpt/srcOriginYpt/pageRotate/effWidthPt/effHeightPt/scale/rotateCw/cell/rect/ctm/fitsInCell`）
+ *    与 Linux 端 `nupcli --plan-json` 逐字段 1e-6 ⇒ 本文件的 MediaBox 读法或 `/Rotate` 归一化一偏就红；
+ *  · 判据 6 `ondevice_pdf_valid`：`out.pdf` 的每个 Form XObject 无 `/Matrix`、`/BBox` = 来源页 MediaBox；
+ *  · 判据 7 `app_no_geometry`：本文件里不许出现 mm/pt 换算、纸尺寸、格子或缩放算式（几何只在 `:core`）。
+ *
+ * 与 `:pdfbox` **故意不同**的一条（写明白，不藏着）：裁白边。`:pdfbox` 的墨迹盒来自 ghostscript 的
+ * `%%BoundingBox:`（与原型同一把尺，layout-spec §1 第 3 条）；Android 上没有 `gs` 进程，也没有别的
+ * 「同一把尺」可换 ⇒ `trim=true` 在这里抛 IOException（brief §2 D-5 的人话文案），
+ * **不静默退回 MediaBox**（那会让裁白边看起来生效而其实没生效）。因此本文件不做 mm→pt 换算。
+ */
+internal class AppSourceBundle(
+    val sources: List<SourcePage>,
+    /** 设备侧没有裁白边 ⇒ 本段不产生 warning；字段形状仍与 `:pdfbox` 的 SourceBundle 一致（plan.json 的 warnings 腿）。 */
+    val warnings: List<Warning>,
+    private val documents: List<PDDocument>,
+) : AutoCloseable {
+
+    /** 按 [SourcePage.docIndex] 取回源文档（只有 [AppPdfImposer] 用得上）。 */
+    fun document(docIndex: Int): PDDocument = documents[docIndex]
+
+    override fun close() {
+        for (doc in documents) runCatching { doc.close() }
+    }
+}
+
+internal object AppPdfLoader {
+
+    /** 与 `:pdfbox` 的 `ROTATE_CW_VALUES` 同一条：layout-spec §1 第 2 条的合法 `/Rotate` 闭集。 */
+    private val ROTATE_CW_VALUES = setOf(0, 90, 180, 270)
+
+    /** 与 `:pdfbox` 的 `rawRotate()` 同一条：只看这一页的 `/Rotate`，不沿页树继承；不是数字就当场报错。 */
+    private fun rawRotate(page: PDPage, label: String): Int {
+        val base = page.cosObject.getItem(COSName.ROTATE) ?: return 0
+        if (base !is COSNumber) throw IllegalArgumentException("/Rotate 不是数字：$base（$label）")
+        return base.intValue()
+    }
+
+    /**
+     * 与 `:pdfbox` 的 `normalizeRotate()` 同一条：`((raw % 360) + 360) % 360`，归一化后仍不在闭集里
+     * （45°/100°…）就是文档非法 → [IllegalArgumentException]。
+     * 不用 `PDPage.getRotation()`：它对不是 90 倍数的 `/Rotate` 静默返回 0（`:pdfbox` 的注释是出处）。
+     */
+    fun normalizeRotate(raw: Int): Int {
+        val norm = ((raw % 360) + 360) % 360
+        require(norm in ROTATE_CW_VALUES) {
+            "/Rotate 归一化后仍不是 0/90/180/270：raw=$raw → $norm（layout-spec §1 第 2 条）"
+        }
+        return norm
+    }
+
+    /**
+     * PDF → `List<SourcePage>`：设备侧 UI 没有 `--pages` / `--reverse`（brief §3「不做多文件合并 UI」），
+     * 所以取每个文件的全部页、原顺序 —— 与 `nupcli` 不带这两个 flag 时的行为一致（判据 5 的前提）。
+     *
+     * @throws IllegalArgumentException 输入文件不存在 / `/Rotate` 非法（用法错，rc=2）
+     * @throws IOException 文件读不了或加密；或 `trim=true`（本机没有 ghostscript 这条路）
+     */
+    fun load(context: Context, files: List<String>, trim: Boolean): AppSourceBundle {
+        require(files.isNotEmpty()) { "至少一个输入文件" }
+        if (trim) {
+            throw IOException(
+                "裁白边在本机不可用：墨迹盒要 ghostscript 的 %%BoundingBox（与原型同一把尺），" +
+                    "Android 上没有 gs 进程；本段不换尺子、也不静默退回 MediaBox（归 S3-P2b）",
+            )
+        }
+        // pdfbox-android 的 cmap/字体资源在 APK 的 assets 里，不 init 就读不到（implementation-plan §2：
+        // 「Android 专有的（PDFBoxResourceLoader.init、临时目录）留在 :app」）。
+        if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
+
+        val documents = ArrayList<PDDocument>()
+        val sources = ArrayList<SourcePage>()
+        val warnings = ArrayList<Warning>()
+        try {
+            for ((docIndex, path) in files.withIndex()) {
+                val file = File(path)
+                if (!file.isFile) throw IllegalArgumentException("输入文件不存在：$path")
+                val doc = PDDocument.load(file)
+                documents += doc
+                for (i in 0 until doc.numberOfPages) {
+                    val page = doc.getPage(i)
+                    val label = "${file.name} p${i + 1}"
+                    val mediaBox = page.mediaBox
+                    // 与 nup.py:153 / :pdfbox 同口径：源矩形 = 页的 MediaBox（本段不裁白边 ⇒ 没有墨迹盒）
+                    val media = RectPt(
+                        mediaBox.lowerLeftX.toDouble(), mediaBox.lowerLeftY.toDouble(),
+                        mediaBox.width.toDouble(), mediaBox.height.toDouble(),
+                    )
+                    val rotate = normalizeRotate(rawRotate(page, label))
+                    // 出口走 :core 的 resolveSourceRect（同一份判定，app 侧不自己判越界）：无墨迹盒 ⇒ MediaBox。
+                    val rect = resolveSourceRect(media, null, 0.0) ?: media
+                    sources += SourcePage(
+                        docIndex = docIndex,
+                        pageIndex = i,
+                        srcLabel = label,
+                        widthPt = rect.w,
+                        heightPt = rect.h,
+                        originXpt = rect.x,
+                        originYpt = rect.y,
+                        rotate = rotate,
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            documents.forEach { runCatching { it.close() } }
+            throw e
+        }
+        return AppSourceBundle(sources, warnings, documents)
+    }
+}

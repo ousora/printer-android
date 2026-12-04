@@ -2640,8 +2640,8 @@ PY
       add_check "gradle_skeleton" "false" ":cli:installDist 退出 0 但没有 $nupcli_bin（brief §1 的可演示入口不成立）；日志全部 task 行 [${all_task_lines}]"
     else
       # F1（review.0 P1 第 1 条）：installDist 成功后把「产物的新鲜度」写成可机械断言的契约。
-      # max_src_mtime = core+pdfbox+cli 三个模块全部 .kt 的最新 mtime：判据 5–9 用它判断
-      # 「手上这份 launcher 是不是本次 build 出来的」，而不是凭「文件存在」就当本轮产物。
+      # max_src_mtime = core+pdfbox+cli 三个模块全部 .kt 的最新 mtime：那是「构建时看到的源码水位」，
+      # 判据 5–9 拿它与 launcher mtime 做交叉检查（真正的判据在 launcher_gate 里现场重算，见下面）。
       launcher_note=$(python3 - "$nupcli_bin" "$launcher_manifest" <<'PY'
 import hashlib, json, os, sys
 
@@ -2678,7 +2678,7 @@ PY
           ":cli:installDist 退出 0 但写不出 $launcher_manifest（exit $manifest_rc）：判据 5–9 的 launcher 新鲜度闸门没有本轮依据（F1），本分支不许记绿：$(tail -c 200 "$gradle_log" | tr '\n' ' ')"
       else
         add_check "gradle_skeleton" "true" \
-          "真跑证据（三行原文）：\"$core_line\" / \"$pdfbox_line\" / \"$cli_line\"（无 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；--console=plain + --rerun-tasks）；:cli:installDist 产出 $nupcli_bin；$launcher_note；判据 5–9 开头都重读这份 manifest 并复算 sha256/mtime（F1）；wrapper 优先、单条命令包 timeout ${GRADLE_TIMEOUT}s，rc=0，${spent}s；不含 :core:test（S2 的门禁是 runGoldenRunner，brief §8 Q3）；日志 $gradle_log"
+          "真跑证据（三行原文）：\"$core_line\" / \"$pdfbox_line\" / \"$cli_line\"（无 UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED；--console=plain + --rerun-tasks）；:cli:installDist 产出 $nupcli_bin；$launcher_note；判据 5–9 开头都重读这份 manifest 复算 sha256，并把新鲜度现场重算（三模块 .kt 最新 mtime vs launcher mtime）（F1）；wrapper 优先、单条命令包 timeout ${GRADLE_TIMEOUT}s，rc=0，${spent}s；不含 :core:test（S2 的门禁是 runGoldenRunner，brief §8 Q3）；日志 $gradle_log"
       fi
     fi
   fi
@@ -2834,11 +2834,14 @@ PROBE
     fi
   fi
 
-  # ---- 判据 5–9 共用的 launcher 新鲜度闸门（review.0 P1 第 1 条 / fix r1 F1）
+  # ---- 判据 5–9 共用的 launcher 新鲜度闸门（review.0 P1 第 1 条 / fix r1 F1 + 宿主裁定）
   # 三条断言，命中任何一条都**记红**并写明是哪一条（不是「无法判定」、也不 continue 到后面的对拍）：
   #   ① manifest 不在（判据 2 的 :cli:installDist 没成功 ⇒ 本轮没有产物依据）；
   #   ② sha256 不匹配（当前 $nupcli_bin 不是那次 installDist 产出的那份文件）；
-  #   ③ launcher mtime < max_src_mtime（产物之后源码被改过 ⇒ 旧 launcher 不得当新产物用）。
+  #   ③ mtime < max_src_mtime：两边数字都现场重算 —— manifest 里那个 max_src_mtime 是“构建时看到的源码水位”，
+  #      另加一份现场重算的 core+pdfbox+cli 全部 .kt 最新 mtime（否则判据 2 之后被改的源码看不见）。
+  # 为什么要现场重算：`--rerun-tasks :cli:installDist` 每轮都会重写 launcher（实测），所以「本轮重装前被
+  # touch 的源码」在闸门里看不见；只有现场重算能抦住「判据 2 绿了，然后源码又被改」这条路径。
   launcher_gate() { # stdout：空 = 绿；否则一条可直接拼进 detail 的红色原因
     if [ ! -f "$launcher_manifest" ]; then
       echo "launcher 非本轮产物：$launcher_manifest 不存在 ⇒ 判据 2 的 :cli:installDist 没成功，本轮没有记录过 launcher 的 sha256/mtime，旧 $nupcli_bin 不能当新产物用"
@@ -2867,9 +2870,28 @@ if sha != m.get("sha256"):
     print(f"launcher 非本轮产物：sha256 不匹配（当前 {bin_path} = {sha[:16]}…，判据 2 记下 = {str(m.get('sha256'))[:16]}…）⇒ 当前文件不是那次 installDist 产出的那份")
     raise SystemExit
 mtime = int(os.path.getmtime(bin_path))
-max_src = int(m.get("max_src_mtime", 0))
-if mtime < max_src:
-    print(f"launcher 非本轮产物：mtime < max_src_mtime（{bin_path} mtime={mtime} {stamp(mtime)} < {m.get('max_src_file')} mtime={max_src} {stamp(max_src)}）⇒ 产物之后源码被改过，本轮判据读的是旧 launcher")
+# 新鲜度一律**现场重算**（fix r1 裁定 2026-12-12）：manifest 只当“本轮装过”的凭据（sha256 必须对上），
+# max_src_mtime 是“构建时看到的源码水位”，与现场重算互为交叉检查：任一边的水位高于 launcher mtime 都记红。
+srcs = []
+for d in ("core/src/main", "pdfbox/src/main", "cli/src/main"):
+    for dp, _dirs, fs in os.walk(d):
+        for f in fs:
+            if f.endswith(".kt"):
+                p = os.path.join(dp, f)
+                srcs.append((int(os.path.getmtime(p)), p))
+if not srcs:
+    print(f"launcher 非本轮产物：core/pdfbox/cli 的 src/main 里没有任何 .kt ⇒ 无法重算 max_src_mtime（{bin_path}）")
+    raise SystemExit
+live_max, live_max_file = max(srcs)
+rec_max = int(m.get("max_src_mtime", 0))
+stamps = []
+if mtime < rec_max:
+    stamps.append(f"构建时水位：manifest 的 max_src_mtime={rec_max} {stamp(rec_max)}（{m.get('max_src_file')}）> launcher mtime={mtime} {stamp(mtime)}")
+if mtime < live_max:
+    stamps.append(f"现场重算：三模块 .kt 最新 mtime={live_max} {stamp(live_max)}（{live_max_file}）> launcher mtime={mtime} {stamp(mtime)} ⇒ 判据 2 的 :cli:installDist 之后源码又被改过")
+if stamps:
+    print("launcher 非本轮产物：mtime < max_src_mtime — " + "；".join(stamps)
+          + f"（三模块 .kt 共 {len(srcs)} 个；本轮判据读的是旧 launcher，不得当新产物用）")
     raise SystemExit
 PY
   }

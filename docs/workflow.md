@@ -486,3 +486,27 @@ open(p, "w").write(txt)         # 2) 最后一步才开写句柄
    这些**运行时**契约一次真实调用都没验过 —— 和 sprint.js 语法坏了还写着"validate 通过"是同一类病。
    现在由 `workflows/smoke.js` 堵：它派一个真 child，断言 6 项运行时契约。
 
+### 9.η workflow 脚本的 API 不靠猜（2026-12-06，smoke 三轮迭代各抓一个）
+
+`workflows/smoke.js` 真派一个 child 断言运行时契约。三轮的结果：
+
+| 轮 | 抓到 | 教训 |
+|---|---|---|
+| 1 | `runs.run` 的 key 必须匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`，**下划线开头整段起不来** | `sprint + ".recon"` 这种拼法要在**入口**校验 sprint 名，别等第一个 `runs.run` 炸（stage.js/sprint.js 已加守卫） |
+| 1 | 探针任务写了本仓库不存在的 `README.md` | 文档与现实脱节；child 没瞎猜也没造文件，而是**停下来问 supervisor** —— 上报链是通的 |
+| 2 | 断言 `r.outputPath` 失败 → 真实字段是 **`outputReference`**；且 `r.error` **不存在**，那条 `no_run_error` 是**永远为真的伪断言** | 伪断言比没断言更坏：它把"坏了"判成"正常"。**断言前先回传 `Object.keys(r)` 把字段名照出来** |
+| 3 | 6/6 全绿 | 运行时链路自此有真实调用背书 |
+
+**`runs.run` 返回的 14 个键**（v3 实测）：
+`key ok asyncDir agent runId output structuredOutput resolvedContext outputReference outputArtifactPath resumability continuation artifactPaths results`
+
+**调用侧三条**（都是我自己反复踩的）：
+1. `workflow` 是**顶层字段**，不是 `options.workflow` —— 我同一轮里踩了两次才成功。
+2. `args.round` 必须传**数字**：`args.round === undefined ? 0 : args.round` 之后按 truthy 分支，
+   传 `"1"` 会被当成 round>0 的修复轮 → 报告名变成 `.r1`，读不到上一段。
+3. **父级 `options.timeoutMs` 必须 > 子级 `CH` + 余量**，否则父级期限把子级压到剩余时间内
+   （§9.z 规则 1 的 workflow 版；stage.js 里 `CH = max(600000, timeoutMs - 300000)` 就是这个余量）。
+
+**`emit()` 的进度只在最终通知里回显**，父级拿不到中间态 —— 所以"看着它跑"是错觉，
+中途要看状态只能用 `subagent({action:"status", id})` 一次性查，不要轮询。
+

@@ -43,7 +43,13 @@ const r = await runs.run("smoke.probe", {
 const so = (r && r.structuredOutput) || {};
 const checks = {
   run_returned_object: !!(r && typeof r === "object"),
-  no_run_error: !(r && r.error),
+  // 2026-12-06 实测 run 返回的字段名（第一版回传的 run_keys 照出来的）：
+  //   key ok asyncDir agent runId output structuredOutput resolvedContext
+  //   outputReference outputArtifactPath resumability continuation artifactPaths results
+  // ⇒ 成功标志是 **r.ok**，没有 r.error 这个字段（第一版查的是不存在的键 = 永远为真）
+  run_ok_true: r && r.ok === true,
+  run_key_matches: r && r.key === "smoke.probe",
+  run_id_present: !!(r && r.runId),
   structured_output_present: !!r && !!r.structuredOutput,
   first_line_nonempty: typeof so.first_line === "string" && so.first_line.length > 0,
   child_ok_true: so.ok === true,

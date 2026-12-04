@@ -2,4 +2,9 @@
     <!-- 应用图标纸面底色（= ui-plan §3.1 的 background token，浅色）；深色变体在 values-night/colors.xml。
          自适应图标的 <background> 必须是颜色/纯色图层（brief S6-P5a §2）。 -->
     <color name="ic_launcher_background">#FBFAF8</color>
+
+    <!-- 页面纸面底色（S6-P5b brief §2.4）：= ui-plan §3.1 的 background token（浅色），
+         只给 themes.xml 的 android:windowBackground 用（避免 Compose 首帧前的一闪白/闪黑）；
+         深色变体在 values-night/colors.xml。 -->
+    <color name="paper_background">#FBFAF8</color>
 </resources>

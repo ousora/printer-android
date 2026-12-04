@@ -1,0 +1,11 @@
+<resources>
+    <!-- S6-P5b（brief §1/§2.3）：契约文案逐字搬进资源，代码只走 stringResource，值一个字不动。
+         前四条里的「打印（系统打印服务）」「选文件…」「发票（up=4 · A4 · →↓）」「预览（…）」
+         是 S6-P5a ui_critical_strings / 本 sprint ui_strings_verbatim 的逐字断言对象。 -->
+    <string name="app_title">NetworkPrint</string>
+    <string name="app_subtitle">PDF / 照片 → N-up 拼版</string>
+    <string name="file_pick_button">选文件（可多选：PDF + 照片 JPG/PNG/WebP）</string>
+    <string name="invoice_preset">发票（up=4 · A4 · →↓）</string>
+    <string name="print_button">打印（系统打印服务）</string>
+    <string name="preview_caption">预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）</string>
+</resources>

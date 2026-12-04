@@ -1,5 +1,9 @@
 <resources>
     <!-- Compose 页面不需要 AppCompat；只要一个「没有系统 ActionBar」的主题，
          否则内容会被压在系统标题栏下面。 -->
-    <style name="Theme.NetworkPrint" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <!-- S6-P5b brief §2.4：parent 不动，只加 windowBackground = 纸面色（两套见 colors.xml / values-night）；
+         避免 Compose 首帧前的一闪白/闪黑（ui-plan §3.1）。 -->
+    <style name="Theme.NetworkPrint" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_background</item>
+    </style>
 </resources>

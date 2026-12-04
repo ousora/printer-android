@@ -8,4 +8,9 @@
          文件保留（不删）的理由：tools/verify.sh 的 ui_icon_set 要求 values-night 变体存在，
          且删掉等于悄悄放宽判据；这里用「同值 + 说明」把设计决定写进资源本身。 -->
     <color name="ic_launcher_background">#FBFAF8</color>
+
+    <!-- 页面纸面底色（深色模式，S6-P5b brief §2.4）：= ui-plan §3.1 的 background token（深色）。
+         注意与上面的 ic_launcher_background 不同值：那个是图标纸面（裁定不翻墨），
+         这个只是 App 窗口底色，跟随夜间模式翻深。 -->
+    <color name="paper_background">#131413</color>
 </resources>

@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.networkprint.app.ui.theme.NetworkPrintTheme
 import com.networkprint.core.Papers
 import com.networkprint.app.pdf.ImageKind
 import com.networkprint.app.pdf.imageKindOf
@@ -65,7 +69,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             // `remember` 的初始化块里种一次（不在组合过程中写状态）：release 走不到这里（[debugInputPaths] 先挡）
             val state = remember { UiState().also { seedDebugInputs(it, debugInputs) } }
-            MaterialTheme { NetworkPrintScreen(state) }
+            // S6-P5b：换成品牌主题（ui/theme/，ui-plan §3.1）；不启用 dynamicColor。
+            NetworkPrintTheme { NetworkPrintScreen(state) }
         }
     }
 
@@ -183,179 +188,233 @@ private fun NetworkPrintScreen(state: UiState) {
             ?: "已送进系统打印服务（job=$job）：请在弹出的打印界面里点「打印」"
     }
 
-    // 整页可纵向滚动：参数面板（9 个纸名 + 档位）+ 预览图 + 打印按钮加起来超过GT80 屏高；
-    // 不滚的话「打印」按钮在屏幕外（实测 uiautomator dump 里只有 27 段文本、没有「打印（系统打印服务）」那一行）
-    // ⇒ brief §1「手点三次：选 PDF → 选 4 页版 → 打印」起不来。
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("NetworkPrint —— N-up 拼版（S5-P4：多选 PDF + 照片、发票模板、预览 + 系统打印）", style = MaterialTheme.typography.titleMedium)
-        OutlinedButton(
-            // S5-P4 A1（2026-12-06 更正后的口径）：SAF 收 application/pdf + image/*——JPG 走原字节直嵌，
-            // PNG / WebP / HEIC 走 BitmapFactory + 无损重嵌（手机解不出来的那份才被拦）
-            onClick = { picker.launch(arrayOf("application/pdf", "image/*")) },
-        ) {
-            Text(if (state.inputLabels.isEmpty()) "选文件（可多选：PDF + 照片 JPG/PNG/WebP）" else "已选：${state.inputLabels}")
-        }
-        // 裁定 H5（新口径）：JPG 不重编码；PNG/WebP 无损重嵌；只有手机解不出来的格式才明确拒绝、给人话，
-        // 不静默跳过、不悄悄转码。真送进来一个解不出的文件会被 loader 拦成 rc=2，原文见页内的失败文案。
-        Text(
-            "这一轮收 PDF、JPG、PNG、WebP（HEIC 看机型）：JPG 原字节直嵌，PNG/WebP 无损重嵌（不转码）；" +
-                "手机解不出来的会明确报错，不会静默跳过那一张",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        val inputs = state.inputs
-        if (inputs.isEmpty()) {
-            Text("还没选文件。选一个 PDF 之后，这里会出现「几版 / 每版几格 / 等效字号」与预览。")
-        } else {
-            Text("档位（FR-219 只有 1/2/4/6/9）")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LEGAL_UP.forEach { up ->
-                    if (state.params.up == up) {
-                        Button(onClick = { }) { Text("$up") }
-                    } else {
-                        OutlinedButton(onClick = { state.params = state.params.copy(up = up) }) { Text("$up") }
-                    }
-                }
-            }
-
-            // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 裁白边 = PRESETS["invoice"]）。
-            // 与桌面 `--preset invoice` 同一语义（trim=true，设备侧 trim 自 2026-12-06 §2b 可用）；
-            // 下面的裁白边复选框仍可手动取消。
-            // 模板之后的手动改动（上面的档位 / 下面的页序、纸张）仍然是**显式参数** ⇒ 压过模板（照 :cli 的 H4）。
-            val invoicePreset = PRESETS.getValue("invoice")
-            if (presetMatches(state.params, invoicePreset)) {
-                Button(onClick = { }) { Text("发票（up=4 · A4 · →↓）") }
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        state.params = state.params.copy(
-                            up = invoicePreset.up,
-                            paper = invoicePreset.paper,
-                            order = invoicePreset.order,
-                            trim = invoicePreset.trim,
-                        )
-                    },
-                ) { Text("发票（up=4 · A4 · →↓）") }
-            }
-
-            Text("页序")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ORDER_LABELS.forEach { (order, label) ->
-                    if (state.params.order == order) {
-                        Button(onClick = { }) { Text(label) }
-                    } else {
-                        OutlinedButton(onClick = { state.params = state.params.copy(order = order) }) { Text(label) }
-                    }
-                }
-            }
-
-            Text("纸张（layout-spec §0.1 的 9 个名字）")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Papers.byName.keys.sorted().forEach { name ->
-                    if (state.params.paper == name) {
-                        Button(onClick = { }) { Text(name) }
-                    } else {
-                        OutlinedButton(onClick = { state.params = state.params.copy(paper = name) }) { Text(name) }
-                    }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = state.marginText,
-                    onValueChange = { v ->
-                        state.marginText = v
-                        val mm = v.toDoubleOrNull()
-                        if (mm != null && mm >= 0.0) state.params = state.params.copy(marginMm = mm)
-                    },
-                    label = { Text("边距 mm") },
-                    singleLine = true,
-                    modifier = Modifier.width(180.dp),
+    // S6-P5b（ui-plan §3.2）：Scaffold 骨架 —— topBar 标题+副标题；打印按钮离开滚动区进 bottomBar
+    // （宿主裁定 D8 的「按钮在屏幕外」从「靠滚到底」变成「结构上够得到」）；
+    // 内容区仍是单个滚动容器（Column+verticalScroll），按 文件卡 / 版式卡 / 结果卡 / 预览卡 分卡；
+    // 预览限高 360.dp 保留作双保险。
+    Scaffold(
+        topBar = {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(stringResource(R.string.app_title), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    stringResource(R.string.app_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Column {
-                    // S5-P4 §2b A5（宿主 2026-12-06 裁定、用户批准）：裁白边在设备侧可用——PDF 页按 200dpi
-                    // 墨迹盒 + 2pt 安全带参与排版，图片不裁（整张即内容），墨迹盒退化时退回整页并报 trim-inactive。
-                    // 打开后 LaunchedEffect 的 key 变了就重跑一轮（与其它参数同一条防抖）。
-                    Switch(
-                        checked = state.params.trim,
-                        onCheckedChange = { state.params = state.params.copy(trim = it) },
-                    )
-                    Text(if (state.params.trim) "裁白边（PDF 页自动裁，照片不裁）" else "不裁白边")
-                }
             }
-            Text(TRIM_HINT_TEXT, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.marginText.toDoubleOrNull() == null || state.marginText.toDoubleOrNull()!! < 0.0) {
-                Text("边距要非负数字（mm）", color = MaterialTheme.colorScheme.error)
-            }
-
-            if (state.busy && (state.pickedUris.size > 1 || state.sourcePages > PROGRESS_PAGE_THRESHOLD)) {
-                // H5：只有多文件 / >10 页才显示进度（一闪而过的进度条反而像卡住）
-                Text("进度：已读入 ${state.copiedCount}/${state.pickedUris.size} 个文件 · 上一轮版面 ${state.sourcePages} 页")
-            }
-
-            // 参数一改就重算（H6）：key 变化会取消上一次没跑完的计算 ⇒ 只算最后一次改动；
-            // 改动后先等 DEBOUNCE_MS 再开算 = E-1 的防抖（边距逐字输入不会每敲一个字重算一遍）。
-            LaunchedEffect(inputs, state.params) {
-                state.busy = true
-                delay(DEBOUNCE_MS)
-                val result = withContext(Dispatchers.IO) { EngineRun.run(context, inputs, state.params) }
-                state.result = result
-                (result as? RunResult.Ok)?.plan?.let { plan ->
-                    state.sourcePages = plan.sheets.sumOf { it.placements.size }
-                }
-                // E-1 的预览腿：渲这一轮 out.pdf 的第 1 页（与打印送出去的同一份字节）
-                var bitmap: ImageBitmap? = null
-                var note: String? = null
-                if (result is RunResult.Ok) {
-                    val png = AppPreview.pngFile(context)
-                    val outcome = withContext(Dispatchers.IO) {
-                        runCatching {
-                            AppPreview.renderFirstPage(result.outPdfFile, png)
-                            BitmapFactory.decodeFile(png.path)
-                        }
-                    }
-                    bitmap = outcome.getOrNull()?.asImageBitmap()
-                    note = outcome.exceptionOrNull()?.let { "预览失败：${it.message}" }
-                        ?: if (outcome.isSuccess && bitmap == null) "预览失败：渲出来了但读不回位图（${png.path}）" else null
-                }
-                state.previewBitmap = bitmap
-                state.previewNote = note
-                state.busy = false
-            }
-
-            when (val result = state.result) {
-                null -> Text("计算中…")
-                is RunResult.Ok -> {
-                    ResultLine(result)
-                    state.previewNote?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    state.previewBitmap?.let {
-                        Text("预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）")
-                        // 宿主裁定 D8：预览限高。不限高的话 A4 预览在 GT80 上占 3/4 屏，把打印按钮顶到屏幕外
-                        Image(bitmap = it, contentDescription = "拼版预览", modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp))
-                        // S5-P4 A4：预览**下方**的照片 dpi 提示（只提示不阻断，裁定 H6）。
-                        // 与自检 logcat 那几行同一份 photoDpiHints 结果：两条腿读同一个算法。
-                        result.dpiHints.forEach { hint ->
-                            Text(hint.text())
-                        }
-                    }
-                }
-                is RunResult.Fail -> Text("失败：${result.text}", color = MaterialTheme.colorScheme.error)
-            }
-
-            // E-2 的打印按钮：PrintManager → 系统打印服务；界面上的「打印」由**用户**点（H3）
+        },
+        bottomBar = {
+            // E-2 的打印按钮：PrintManager → 系统打印服务；界面上的「打印」由**用户**点（H3）。
+            // 只在有版面结果时渲染（原滚动区里的同一道门槛），printNote 跟着进 bottomBar。
             if ((state.result as? RunResult.Ok) != null) {
-                Button(onClick = { state.printRequested = true }) { Text("打印（系统打印服务）") }
-                state.printNote?.let { Text(it) }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Button(onClick = { state.printRequested = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.print_button))
+                    }
+                    state.printNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(innerPadding).padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // ① 文件卡：选文件按钮（主操作）+ 一行格式说明
+            Card {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        // S5-P4 A1（2026-12-06 更正后的口径）：SAF 收 application/pdf + image/*——JPG 走原字节直嵌，
+                        // PNG / WebP / HEIC 走 BitmapFactory + 无损重嵌（手机解不出来的那份才被拦）
+                        onClick = { picker.launch(arrayOf("application/pdf", "image/*")) },
+                    ) {
+                        Text(if (state.inputLabels.isEmpty()) stringResource(R.string.file_pick_button) else "已选：${state.inputLabels}")
+                    }
+                    // 裁定 H5（新口径）：JPG 不重编码；PNG/WebP 无损重嵌；只有手机解不出来的格式才明确拒绝、给人话，
+                    // 不静默跳过、不悄悄转码。真送进来一个解不出的文件会被 loader 拦成 rc=2，原文见页内的失败文案。
+                    Text(
+                        "这一轮收 PDF、JPG、PNG、WebP（HEIC 看机型）：JPG 原字节直嵌，PNG/WebP 无损重嵌（不转码）；" +
+                            "手机解不出来的会明确报错，不会静默跳过那一张",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
-            // 宿主裁定 D8：底部留白 ⇒ 滚到底时按钮与提示不会被系统导航条/屏底磨掉
-            Spacer(modifier = Modifier.fillMaxWidth().height(28.dp))
-        }
+            val inputs = state.inputs
+            if (inputs.isEmpty()) {
+                Text("还没选文件。选一个 PDF 之后，这里会出现「几版 / 每版几格 / 等效字号」与预览。")
+            } else {
+                // ② 版式卡：档位 / 发票模板 / 页序 / 纸张 / 边距 / 裁白边（控件先不动，P5c 才换 segmented/chip）
+                Card {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("档位（FR-219 只有 1/2/4/6/9）")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LEGAL_UP.forEach { up ->
+                                if (state.params.up == up) {
+                                    Button(onClick = { }) { Text("$up") }
+                                } else {
+                                    OutlinedButton(onClick = { state.params = state.params.copy(up = up) }) { Text("$up") }
+                                }
+                            }
+                        }
 
-        state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 裁白边 = PRESETS["invoice"]）。
+                        // 与桌面 `--preset invoice` 同一语义（trim=true，设备侧 trim 自 2026-12-06 §2b 可用）；
+                        // 下面的裁白边复选框仍可手动取消。
+                        // 模板之后的手动改动（上面的档位 / 下面的页序、纸张）仍然是**显式参数** ⇒ 压过模板（照 :cli 的 H4）。
+                        val invoicePreset = PRESETS.getValue("invoice")
+                        if (presetMatches(state.params, invoicePreset)) {
+                            Button(onClick = { }) { Text(stringResource(R.string.invoice_preset)) }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    state.params = state.params.copy(
+                                        up = invoicePreset.up,
+                                        paper = invoicePreset.paper,
+                                        order = invoicePreset.order,
+                                        trim = invoicePreset.trim,
+                                    )
+                                },
+                            ) { Text(stringResource(R.string.invoice_preset)) }
+                        }
+
+                        Text("页序")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ORDER_LABELS.forEach { (order, label) ->
+                                if (state.params.order == order) {
+                                    Button(onClick = { }) { Text(label) }
+                                } else {
+                                    OutlinedButton(onClick = { state.params = state.params.copy(order = order) }) { Text(label) }
+                                }
+                            }
+                        }
+
+                        Text("纸张（layout-spec §0.1 的 9 个名字）")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Papers.byName.keys.sorted().forEach { name ->
+                                if (state.params.paper == name) {
+                                    Button(onClick = { }) { Text(name) }
+                                } else {
+                                    OutlinedButton(onClick = { state.params = state.params.copy(paper = name) }) { Text(name) }
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = state.marginText,
+                                onValueChange = { v ->
+                                    state.marginText = v
+                                    val mm = v.toDoubleOrNull()
+                                    if (mm != null && mm >= 0.0) state.params = state.params.copy(marginMm = mm)
+                                },
+                                label = { Text("边距 mm") },
+                                singleLine = true,
+                                modifier = Modifier.width(180.dp),
+                            )
+                            Column {
+                                // S5-P4 §2b A5（宿主 2026-12-06 裁定、用户批准）：裁白边在设备侧可用——PDF 页按 200dpi
+                                // 墨迹盒 + 2pt 安全带参与排版，图片不裁（整张即内容），墨迹盒退化时退回整页并报 trim-inactive。
+                                // 打开后 LaunchedEffect 的 key 变了就重跑一轮（与其它参数同一条防抖）。
+                                Switch(
+                                    checked = state.params.trim,
+                                    onCheckedChange = { state.params = state.params.copy(trim = it) },
+                                )
+                                Text(if (state.params.trim) "裁白边（PDF 页自动裁，照片不裁）" else "不裁白边")
+                            }
+                        }
+                        Text(TRIM_HINT_TEXT, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.marginText.toDoubleOrNull() == null || state.marginText.toDoubleOrNull()!! < 0.0) {
+                            Text("边距要非负数字（mm）", color = MaterialTheme.colorScheme.error)
+                        }
+
+                        if (state.busy && (state.pickedUris.size > 1 || state.sourcePages > PROGRESS_PAGE_THRESHOLD)) {
+                            // H5：只有多文件 / >10 页才显示进度（一闪而过的进度条反而像卡住）
+                            Text("进度：已读入 ${state.copiedCount}/${state.pickedUris.size} 个文件 · 上一轮版面 ${state.sourcePages} 页")
+                        }
+                    }
+                }
+
+                // 参数一改就重算（H6）：key 变化会取消上一次没跑完的计算 ⇒ 只算最后一次改动；
+                // 改动后先等 DEBOUNCE_MS 再开算 = E-1 的防抖（边距逐字输入不会每敲一个字重算一遍）。
+                // S6-P5b：这段原样搬（brief §1），只换了外层容器（从滚动区直接子级变成版式卡之后的同级）。
+                LaunchedEffect(inputs, state.params) {
+                    state.busy = true
+                    delay(DEBOUNCE_MS)
+                    val result = withContext(Dispatchers.IO) { EngineRun.run(context, inputs, state.params) }
+                    state.result = result
+                    (result as? RunResult.Ok)?.plan?.let { plan ->
+                        state.sourcePages = plan.sheets.sumOf { it.placements.size }
+                    }
+                    // E-1 的预览腿：渲这一轮 out.pdf 的第 1 页（与打印送出去的同一份字节）
+                    var bitmap: ImageBitmap? = null
+                    var note: String? = null
+                    if (result is RunResult.Ok) {
+                        val png = AppPreview.pngFile(context)
+                        val outcome = withContext(Dispatchers.IO) {
+                            runCatching {
+                                AppPreview.renderFirstPage(result.outPdfFile, png)
+                                BitmapFactory.decodeFile(png.path)
+                            }
+                        }
+                        bitmap = outcome.getOrNull()?.asImageBitmap()
+                        note = outcome.exceptionOrNull()?.let { "预览失败：${it.message}" }
+                            ?: if (outcome.isSuccess && bitmap == null) "预览失败：渲出来了但读不回位图（${png.path}）" else null
+                    }
+                    state.previewBitmap = bitmap
+                    state.previewNote = note
+                    state.busy = false
+                }
+
+                when (val result = state.result) {
+                    null -> Text("计算中…")
+                    is RunResult.Ok -> {
+                        // ⑤ 结果卡：版数/格数/等效字号 + 产物路径 + warning（ResultLine 内部）
+                        Card {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ResultLine(result)
+                                state.previewNote?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                        state.previewBitmap?.let {
+                            // ⑥ 预览卡：限高 360.dp 保留（宿主裁定 D8 的双保险）+ 照片 dpi 提示
+                            Card {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(stringResource(R.string.preview_caption))
+                                    Image(bitmap = it, contentDescription = "拼版预览", modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp))
+                                    // S5-P4 A4：预览**下方**的照片 dpi 提示（只提示不阻断，裁定 H6）。
+                                    // 与自检 logcat 那几行同一份 photoDpiHints 结果：两条腿读同一个算法。
+                                    result.dpiHints.forEach { hint ->
+                                        Text(hint.text())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is RunResult.Fail -> Text("失败：${result.text}", color = MaterialTheme.colorScheme.error)
+                }
+
+                // 宿主裁定 D8：底部留白 ⇒ 滚到底时内容不会被系统导航条/屏底磨掉（打印按钮已进 bottomBar，不靠这条）
+                Spacer(modifier = Modifier.fillMaxWidth().height(28.dp))
+            }
+
+            state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
     }
 }
 

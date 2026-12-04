@@ -24,7 +24,7 @@
 # **不许为了让脚本变绿而放宽。**
 set -uo pipefail
 
-usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a）" >&2; }
+usage() { echo "用法: tools/verify.sh <sprint-id>（当前支持 S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a / S6-P5b）" >&2; }
 
 sprint=${1:-}
 if [ -z "$sprint" ]; then usage; exit 2; fi
@@ -8383,8 +8383,368 @@ PY
   exit $?
 fi
 
+if [ "$sprint" = "S6-P5b" ]; then
+  dir=tmp/S6-P5b
+  mkdir -p "$dir"
+
+  # ---- 1) ui_theme_wired（brief §4 #1：三文件存在 + MainActivity 调用点 + light/dark 各 ≥8 token + 不启 dynamicColor）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+problems, evidence = [], []
+THEME_DIR = "app/src/main/kotlin/com/networkprint/app/ui/theme"
+theme_files = [f"{THEME_DIR}/{n}.kt" for n in ("Color", "Type", "Theme")]
+blobs = {}
+for p in theme_files:
+    if not os.path.isfile(p):
+        problems.append(f"{p} 不存在（brief §2.1 要求三个新文件）")
+    else:
+        blobs[p] = open(p, encoding="utf-8").read()
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+main_txt = open(main_p, encoding="utf-8").read() if os.path.isfile(main_p) else ""
+# trailing-lambda 写法 `NetworkPrintTheme { ... }` 不带括号，所以按「名字 + ( 或 {」查调用点
+if not re.search(r"NetworkPrintTheme\s*[({]", main_txt):
+    problems.append("MainActivity.kt 里没有 NetworkPrintTheme 调用点（主题没接上）")
+else:
+    evidence.append("MainActivity.kt 有 NetworkPrintTheme 调用点")
+joined = "\n".join(blobs.values())
+for fn in ("lightColorScheme", "darkColorScheme"):
+    if fn not in joined:
+        problems.append(f"theme 文件里没有 {fn}")
+def scheme_assign_count(name):
+    txt = blobs.get(f"{THEME_DIR}/Theme.kt", "")
+    i = txt.find(name + "(")
+    if i < 0:
+        return -1
+    depth, j = 0, i
+    while j < len(txt):
+        if txt[j] == "(":
+            depth += 1
+        elif txt[j] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    return len(re.findall(r"\b[a-zA-Z]\w*\s*=", txt[i:j + 1]))
+for name in ("lightColorScheme", "darkColorScheme"):
+    n = scheme_assign_count(name)
+    if n < 8:
+        problems.append(f"{name} 的 token 赋值只有 {n} 条（<8）")
+    else:
+        evidence.append(f"{name} {n} 条 token 赋值（≥8）")
+dyn = [p for p, t in list(blobs.items()) + [(main_p, main_txt)]
+       if "dynamicLightColorScheme" in t or "dynamicDarkColorScheme" in t]
+if dyn:
+    problems.append(f"出现 dynamicColor（ui-plan §3.1：关掉 dynamicColor，品牌一致性 > 跟随壁纸）：{dyn}")
+else:
+    evidence.append("dynamicLightColorScheme/dynamicDarkColorScheme 0 处")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：ui/theme/{Color,Type,Theme}.kt 三文件存在、MainActivity 用 NetworkPrintTheme、"
+    "light/dark 两套 scheme 各 ≥8 个命名 token、全链无 dynamicColor（brief §4 #1）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_theme_wired", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_theme_wired" "S6-P5b §1 主题 token 块"
+
+  # ---- 2) ui_print_button_in_bottom_bar（brief §4 #2：Scaffold.bottomBar 块内有打印按钮，滚动区不再有）
+  python3 - <<'PY' >> "$checks_file"
+import json, re
+
+def strip_comments(text):
+    """KDoc 里提到文案不算按钮本体（与 app_no_geometry 同一口径）；只剥注释，不动代码。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            if "*/" in code:
+                code = code.split("*/", 1)[1]
+                in_block = False
+            else:
+                code = ""
+        while "/*" in code:
+            before, after = code.split("/*", 1)
+            if "*/" in after:
+                code = before + after.split("*/", 1)[1]
+            else:
+                code = before
+                in_block = True
+                break
+        code = code.split("//", 1)[0]
+        out.append(code)
+    return "\n".join(out)
+
+problems, evidence = [], []
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+txt = strip_comments(open(main_p, encoding="utf-8").read())
+PRINT_REF = "R.string.print_button"
+PRINT_LITERAL = "打印（系统打印服务）"   # 资源名对应的文案只在 strings.xml，这里防的是按钮本体
+if "Scaffold(" not in txt:
+    problems.append("MainActivity.kt 里没有 Scaffold(")
+# 找具名实参 `bottomBar = {`（不是注释里顺嘴提的 bottomBar）
+i = txt.find("bottomBar = {")
+bottom_slice = ""
+if i >= 0:
+    k = txt.find("{", i)
+    if k >= 0:
+        depth, j = 0, k
+        while j < len(txt):
+            if txt[j] == "{":
+                depth += 1
+            elif txt[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        bottom_slice = txt[i:j + 1]
+if not bottom_slice:
+    problems.append("找不到 bottomBar 块（无法判定打印按钮位置）")
+else:
+    if PRINT_REF in bottom_slice or PRINT_LITERAL in bottom_slice:
+        evidence.append("bottomBar 块内有打印按钮（R.string.print_button）")
+    else:
+        problems.append("bottomBar 块内没有打印按钮（R.string.print_button / 文案字面量都不在）")
+outside = txt[:i] + txt[i + len(bottom_slice):] if bottom_slice else txt
+stray = [m.start() for m in re.finditer(re.escape(PRINT_REF), outside)] + \
+        [m.start() for m in re.finditer(re.escape(PRINT_LITERAL), outside)]
+if stray:
+    problems.append(f"bottomBar 之外还有 {len(stray)} 处打印按钮引用/文案（防双份/防漏搬，滚动区不许再有）")
+else:
+    evidence.append("bottomBar 之外 0 处打印按钮引用/文案")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：Scaffold( 存在；bottomBar 块（大括号配平切片）内含打印按钮；按钮之外的全文（含滚动区）"
+    "不再有 R.string.print_button 或「打印（系统打印服务）」字面量 —— D8 的「按钮在屏幕外」由结构解决（brief §4 #2）"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_print_button_in_bottom_bar", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_print_button_in_bottom_bar" "S6-P5b §2 打印按钮位置块"
+
+  # ---- 3) ui_strings_verbatim（brief §4 #3：四条契约文案逐字在 strings.xml + 代码无裸字面量 + debug-input/SelfTestReceiver 仍在）
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+def strip_comments(text):
+    """注释里提到文案不算裸字面量（与 app_no_geometry 同一口径）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            if "*/" in code:
+                code = code.split("*/", 1)[1]
+                in_block = False
+            else:
+                code = ""
+        while "/*" in code:
+            before, after = code.split("/*", 1)
+            if "*/" in after:
+                code = before + after.split("*/", 1)[1]
+            else:
+                code = before
+                in_block = True
+                break
+        code = code.split("//", 1)[0]
+        out.append(code)
+    return "\n".join(out)
+
+problems, evidence = [], []
+xml_p = "app/src/main/res/values/strings.xml"
+contracts = ["打印（系统打印服务）", "选文件", "发票（up=4 · A4 · →↓）",
+             "预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）"]
+xml_txt = open(xml_p, encoding="utf-8").read() if os.path.isfile(xml_p) else ""
+if not xml_txt:
+    problems.append(f"{xml_p} 不存在")
+for s in contracts:
+    if s not in xml_txt:
+        problems.append(f"strings.xml 里找不到逐字文案 {s!r}")
+# 代码里不再有裸字面量（剥注释后扫全部 app .kt）；「选文件」按完整按钮文案查（前缀短词在别的说明句里合法）
+bare = ["打印（系统打印服务）", "发票（up=4 · A4 · →↓）",
+        "预览（这一轮 out.pdf 的第 1 页；打印送出去的就是这份字节）",
+        "选文件（可多选：PDF + 照片 JPG/PNG/WebP）"]
+kt_code = []
+for dp, _dirs, fs in os.walk("app/src/main"):
+    for f in fs:
+        if f.endswith(".kt"):
+            p = os.path.join(dp, f)
+            kt_code.append((p, strip_comments(open(p, encoding="utf-8").read())))
+for s in bare:
+    hits = [p for p, t in kt_code if s in t]
+    if hits:
+        problems.append(f"代码里还有裸字面量 {s!r}（例 {hits[0]}）")
+main_txt = open("app/src/main/kotlin/com/networkprint/app/MainActivity.kt", encoding="utf-8").read()
+for ref in ("R.string.file_pick_button", "R.string.print_button", "R.string.invoice_preset", "R.string.preview_caption"):
+    if ref not in main_txt:
+        problems.append(f"MainActivity.kt 没有引用 {ref}")
+all_blob = "\n".join(t for _p, t in kt_code)
+all_blob += main_txt
+for s in ("debug-input", "SelfTestReceiver"):
+    if s not in all_blob:
+        problems.append(f"app 侧找不到 {s} 的引用（防 P5b 改 UI 时手抖删掉 D8/自检入口）")
+if not problems:
+    evidence.append("四条契约文案逐字在 strings.xml；4 个完整按钮/说明文案在 .kt 代码里 0 命中（走 stringResource）；"
+                    "debug-input / SelfTestReceiver 引用仍在")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：值逐字断言（brief §4 #3）——strings.xml 含四条契约文案原文，代码（剥注释后）无对应裸字面量，"
+    "MainActivity 走 stringResource；S6-P5a 的 ui_critical_strings 回归口径不变"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_strings_verbatim", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_strings_verbatim" "S6-P5b §3 契约文案块"
+
+  # ---- 4) app_no_geometry（宿主 2026-12-06 裁定 B1-2）：app 侧零几何 + 设备侧真的用 pdfbox-android
+  python3 - <<'PY' >> "$checks_file"
+import json, os, re
+
+APP = "app/src/main/kotlin"
+BUILD = "app/build.gradle.kts"
+PDF_DIR = "app/src/main/kotlin/com/networkprint/app/pdf"
+MIRROR = ["AppPdfLoader.kt", "AppPdfImposer.kt"]
+
+# 禁词（代码行；注释按 S2-P0 / pdfbox_module 的口径剥掉 —— 那是边界声明，不是用法）
+FORBID = [
+    (r"72\.0", "pt/mm 常数自己写进 app（:core 的 MM 才是唯一来源）"),
+    (r"25\.4", "同上"),
+    (r"\bMM\b", "引用 :core 的单位常数 ⇒ app 侧在做 mm→pt 换算"),
+    (r"\b(595|841|842|612|792|1008|720)\b", "纸尺寸字面量（纸名→pt 的表只在 :core 的 Papers 里）"),
+    (r"\bMath\.", "app 自己算数学"),
+    (r"\b(cols|rows)\s*[*/]", "app 自己算网格/格号"),
+    (r"[*/]\s*(cols|rows)\b", "同上"),
+    (r"\bval +(cellW|cellH|cols|rows|scale|ptPerMm|mmToPt)\b", "app 自己声明几何量（格子/格数/缩放/换算系数）"),
+    (r"\b(cellWPt|cellHPt|cols|rows|scale|widthPt|heightPt)[A-Za-z0-9_]* *[*/]", "app 对 plan 的几何做乘除"),
+    (r"[*/] *(cellWPt|cellHPt|cols|rows|scale)\b", "同上（反向写法）"),
+    (r"java\.awt", "桌面 PDFBox 的 AWT 面：设备运行时里没有这类（实测设备核心库 java/awt 条目 0 个）"),
+    (r"javax\.imageio", "同上"),
+    (r"org\.apache\.pdfbox", "设备侧不许链接桌面 PDFBox（跑不通 importPageAsForm）"),
+    (r"com\.networkprint\.pdfbox", "app 不许 import :pdfbox 模块（那份源码在设备上跑不通）"),
+]
+REQUIRE = [
+    (r"LayoutEngine\.plan\(", "几何必须来自 :core 的 plan()"),
+    (r"OneToOnePolicy\.THROW", "1:1 策略必须与 :cli 一致（THROW 才能与 nup.py 的 exit 1 对拍）"),
+    (r"com\.tom_roush\.pdfbox", "设备侧必须真的用 pdfbox-android"),
+]
+
+
+def strip_comments(text):
+    """注释里的 `org.apache.pdfbox` / `java.awt` 不是用法（与 pdfbox_module 判据同一口径）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            if "*/" in code:
+                code = code.split("*/", 1)[1]
+                in_block = False
+            else:
+                code = ""
+        while "/*" in code:
+            before, after = code.split("/*", 1)
+            if "*/" in after:
+                code = before + after.split("*/", 1)[1]
+            else:
+                code = before
+                in_block = True
+                break
+        code = code.split("//", 1)[0]
+        out.append(code)
+    return "\n".join(out)
+
+
+problems, evidence = [], []
+files = []
+for dp, _dirs, fs in os.walk(APP):
+    for f in sorted(fs):
+        if f.endswith(".kt"):
+            files.append(os.path.join(dp, f))
+if not files:
+    problems.append(f"{APP} 里没有 .kt：app 侧零几何无从判定")
+hits_total = 0
+for path in files:
+    code = strip_comments(open(path, encoding="utf-8").read())
+    for pat, why in FORBID:
+        for m in re.finditer(pat, code):
+            hits_total += 1
+            line = code[:m.start()].count("\n") + 1
+            problems.append(f"{path}:{line} 命中禁词 /{pat}/ —— {why}")
+joined = "\n".join(strip_comments(open(p, encoding="utf-8").read()) for p in files)
+for pat, why in REQUIRE:
+    if not re.search(pat, joined):
+        problems.append(f"app 侧找不到 /{pat}/ —— {why}")
+for name in MIRROR:
+    p = os.path.join(PDF_DIR, name)
+    if not os.path.exists(p):
+        problems.append(f"缺 {p}（宿主裁定 B1-1：设备侧的 loader/imposer 要放在 app/src/main/kotlin/com/networkprint/app/pdf/）")
+        continue
+    head = open(p, encoding="utf-8").read(2000)
+    if "语义镜像" not in head:
+        problems.append(f"{p} 的头注释没写「语义镜像 :pdfbox 的哪个函数 + 由判据 5/6 抓分歧」（宿主裁定 B1-1）")
+# 构建脚本也剥注释：那里的 project(":pdfbox") 出现在「为什么不依赖它」的说明里，不是依赖声明
+build = strip_comments(open(BUILD, encoding="utf-8").read()) if os.path.exists(BUILD) else ""
+if 'project(":pdfbox")' in build:
+    problems.append(f"{BUILD} 还 implementation(project(\":pdfbox\"))：那份在设备上跑不通，设备侧管道是 app 里那两个文件")
+if "libs.pdfbox.android" not in build:
+    problems.append(f"{BUILD} 没有 implementation(libs.pdfbox.android)：设备侧那份 PDF 管道没有依赖来源")
+
+detail = (
+    f"扫 {len(files)} 个 app .kt × {len(FORBID)} 条禁词（注释按 pdfbox_module 的口径剥掉）：0 命中（没有 mm/pt 换算、没有纸尺寸字面量、"
+    f"没有格子/缩放算式、没有 java.awt、没有 org.apache.pdfbox）；三个必存在项全在（LayoutEngine.plan( / OneToOnePolicy.THROW / "
+    f"com.tom_roush.pdfbox）；{PDF_DIR} 的两个镜像文件都在且头注释写明镜像对象与抓分歧的判据；"
+    f"{BUILD} 里 project(\":pdfbox\") 0 处 + libs.pdfbox.android 1 条（设备侧只链 pdfbox-android）。"
+    "口径：几何只有一份在 :core，app 只传参数、只搬 plan 的 ctm（宿主裁定 B1-2）"
+    if not problems else
+    f"红：{len(problems)} 处（实到命中 {hits_total} 条禁词/缺失项）。前 10 条：{problems[:10]}"
+)
+print(json.dumps({"name": "app_no_geometry", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "app_no_geometry" "S6-P5b §4 app 侧零几何块（与 S3-P2a 同一份禁词表/同一逻辑）"
+
+
+  # ---- 5) gate_contract（brief §4 #5）：EXPECTED_S6P5B 恰 4 名且 == 发射集合；skipped 算红
+  python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
+import json, sys
+
+EXPECTED_S6P5B = {"ui_theme_wired", "ui_print_button_in_bottom_bar", "ui_strings_verbatim", "app_no_geometry"}
+MIN_DETAIL = 8
+try:
+    checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+except Exception:
+    checks = []
+names = [c.get("name") for c in checks]
+missing = sorted(set(EXPECTED_S6P5B) - set(names))
+extra = sorted(set(names) - set(EXPECTED_S6P5B))
+dupes = sorted({n for n in names if names.count(n) > 1})
+skipped = sorted({str(c.get("name")) for c in checks if c.get("ok_skipped")})
+thin = sorted({str(c.get("name")) for c in checks
+               if not isinstance(c.get("detail"), str) or len(c.get("detail", "")) < MIN_DETAIL})
+ok = not (missing or extra or dupes or skipped or thin)
+if ok:
+    detail = (f"期望 {len(EXPECTED_S6P5B)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
+              f"发射总数 = {len(EXPECTED_S6P5B)} + 1 = {len(names) + 1} 条（brief §4 抬头：4 名 + gate_contract = 5 发射）；"
+              f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped）")
+else:
+    detail = (f"契约破了：应有 {len(EXPECTED_S6P5B)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S6P5B) + 1}，实到 {len(names) + 1}）。"
+              + (f"缺名 {missing}；" if missing else "")
+              + (f"多名 {extra}；" if extra else "")
+              + (f"重复名 {dupes}；" if dupes else "")
+              + (f"本分支不许 skipped，实到 {skipped}；" if skipped else "")
+              + (f"detail 空/过短的判据 {thin}；" if thin else "")
+              + "（workflow.md §9.t：判据蒸发必须能被看见）")
+print(json.dumps({"name": "gate_contract", "ok": ok, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "gate_contract" "S6-P5b §5 契约守卫自身"
+
+  emit_result "$sprint" "$checks_file"
+  exit $?
+fi
+
+
 if [ "$sprint" != "S1-P0" ]; then
-  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a（收到 $sprint，没有这一支）"
+  add_check "sprint_id" "false" "verify.sh 目前实现的判据分支：S1-P0 / S2-P0 / S2-P1a / S2-P1b / S2-P1c / S3-P2a / S3-P2b / S4-P3 / S5-P4 / S6-P5a / S6-P5b（收到 $sprint，没有这一支）"
   emit_result "$sprint" "$checks_file"    # 同样走唯一的输出组装点（审计第 1 条：不许有绕过路径）
   exit $?
 fi

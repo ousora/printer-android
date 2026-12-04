@@ -40,14 +40,15 @@ data class PrintParams(
 /**
  * S5-P4 A3：「发票」模板 = **参数预设**（语义镜像 `:cli` 的 `Main.PRESETS` + `applyPreset()`，S4-B6/FR-223）。
  *
- * 与桌面那份的**唯一差别** = `trim`：桌面 `invoice` 是 `trim=true`，设备侧是 `trim=false`
- * （设备侧 trim 要现场渲图求墨迹盒，模板保守地不替用户裁；S5-P4 §2b 的开关留给用户自己勾）。
+ * 桌面与设备**同一语义**：桌面 `invoice` 是 `trim=true`，设备侧也是 `trim=true`——设备侧 trim 自
+ * 2026-12-06（S5-P4 §2b：200dpi 墨迹盒 + 2pt 安全带 + 退化退回整页）可用，模板不再需要保守地关掉它；
+ * 用户仍可用裁白边复选框手动取消（显式参数赢，照 H4）。
  * 四个字段都是「用户给的数」，不含几何（B1-2）。
  */
 data class Preset(val up: Int, val paper: String, val order: PageOrder, val trim: Boolean)
 
-/** 设备侧的模板表（与 `:cli` 的 `PRESETS` 同名同项；只有 `trim` 那一项按 §2b 的保守口径留 false）。 */
-val PRESETS: Map<String, Preset> = mapOf("invoice" to Preset(up = 4, paper = "a4", order = PageOrder.ACROSS, trim = false))
+/** 设备侧的模板表（与 `:cli` 的 `PRESETS` 同名同项同值：四个字段逐字相等）。 */
+val PRESETS: Map<String, Preset> = mapOf("invoice" to Preset(up = 4, paper = "a4", order = PageOrder.ACROSS, trim = true))
 
 /** 模板能改的四个字段名（与 `:cli` 的 `explicitFlags` 同一套语义：显式给过的赢）。 */
 val PRESET_FIELDS = listOf("up", "paper", "trim", "order")

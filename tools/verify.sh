@@ -6636,7 +6636,8 @@ fi
 #  · 判据 4 读的是设备侧 `S3a/resolved.json`（解析后的实际值），**不是 plan.json**：那份字节被 S2-P1c 判据
 #    paper_log 的真打记录绑死（implementation-plan §3 行 322 写死了这条；S4-P3 的 `--resolved-json` 是先例）
 #    ⇒ 往 plan.json 加顶层键会把三条历史真打记录全部打成红。四个字段的内容与 brief 逐字一致。
-#    设备侧 `invoice` 的 trim = **false**（brief §2 A3 + 裁定 H4：手机上没有裁边尺；桌面那份是 true）。
+#    设备侧 `invoice` 的 trim = **true**（与桌面同一语义：设备侧 trim 自 2026-12-06 §2b 可用；
+#    显式 `--es trim false` 仍能压回模板，证明不是硬写）。
 #  · 判据 2 的「不重编码」取最硬的读法：内层流与源 JPEG **逐字节相等**；另核 `/Subtype=/Image`、
 #    `/Width /Height` == SOF、**产物里任何 XObject 都没有 `/Matrix`**（form 侧由 normalizeForm 保证，
 #    图片侧走 `cm … Do` ⇒ 判据不能写成「整份 PDF 没有 cm」，那是假红）。落位矩形与 plan.rect 的允许偏差
@@ -7228,14 +7229,17 @@ PY
     WANT_RC=0; WANT_FILES=1
     run_round preset --es input "$dev_in/inv-01.pdf,$dev_in/inv-04.pdf" --es preset invoice
     run_round preset2 --es input "$dev_in/inv-01.pdf,$dev_in/inv-04.pdf" --es up 2 --es preset invoice
+    run_round preset3 --es input "$dev_in/inv-01.pdf,$dev_in/inv-04.pdf" --es preset invoice --es trim false
     python3 - "$dir/resolved.preset.json" "$dir/plan.preset.json" "$dir/logcat.preset.txt" \
               "$dir/resolved.preset2.json" "$dir/plan.preset2.json" "$dir/logcat.preset2.txt" \
+              "$dir/resolved.preset3.json" "$dir/plan.preset3.json" "$dir/logcat.preset3.txt" \
               "$round_note" "$fresh_note" <<'PY' >> "$checks_file"
 import json, re, sys
 
-res1, plan1, log1, res2, plan2, log2, last_round_note, fresh_note = sys.argv[1:9]
-EXPECTED = {"up": 4, "paper": "a4", "trim": False, "order": "across"}       # brief §6 #4（设备侧 trim 恒 false，H4/D3-A）
-EXPECTED_EXPLICIT = {"up": 2, "paper": "a4", "trim": False, "order": "across"}
+res1, plan1, log1, res2, plan2, log2, res3, plan3, log3, last_round_note, fresh_note = sys.argv[1:12]
+EXPECTED = {"up": 4, "paper": "a4", "trim": True, "order": "across"}        # 桌面与设备同一语义（§2b 后 trim 可用）
+EXPECTED_EXPLICIT = {"up": 2, "paper": "a4", "trim": True, "order": "across"}
+EXPECTED_TRIMFALSE = {"up": 4, "paper": "a4", "trim": False, "order": "across"}  # 显式 --es trim false 压模板
 problems, evidence = [], []
 
 
@@ -7279,11 +7283,11 @@ def logline(path, needle, label, want=True):
 
 r1 = read_res(res1, "模板格")
 if r1 is not None and r1 != EXPECTED:
-    problems.append(f"模板格的 resolved.json 实到 {r1}，要 {EXPECTED}（设备侧 invoice 的 trim=false：手机上没有裁边尺，H4/D3-A）")
+    problems.append(f"模板格的 resolved.json 实到 {r1}，要 {EXPECTED}（桌面与设备同一语义：§2b 后设备侧 trim=true）")
 elif r1 is not None:
     evidence.append(f"模板格 resolved.json == {r1}")
 plan_up(plan1, "模板格", 4)
-logline(log1, "preset invoice: up=4 paper=a4 trim=false order=across", "模板格")
+logline(log1, "preset invoice: up=4 paper=a4 trim=true order=across", "模板格")
 
 r2 = read_res(res2, "冲突格")
 if r2 is not None and r2 != EXPECTED_EXPLICIT:
@@ -7293,13 +7297,23 @@ elif r2 is not None:
 plan_up(plan2, "冲突格", 2)
 logline(log2, "显式参数优先", "冲突格")
 
+r3 = read_res(res3, "显式 trim 格")
+if r3 is not None and r3 != EXPECTED_TRIMFALSE:
+    problems.append(f"显式 trim 格（--es preset invoice --es trim false）实到 {r3}，要 {EXPECTED_TRIMFALSE}（显式参数压模板：trim 不是硬写）")
+elif r3 is not None:
+    evidence.append(f"显式 trim 格 resolved.json == {r3}（显式 trim(false) 赢了模板的 true）")
+plan_up(plan3, "显式 trim 格", 4)
+logline(log3, "显式参数优先：trim(false)", "显式 trim 格")
+
 if problems:
     detail = "红：" + " ｜ ".join(problems) + f"；已核出的证据：{'；'.join(evidence)}"
 else:
-    detail = ("模板格与冲突格两格都过：" + "；".join(evidence) +
-              "。口径：设备侧 invoice 与桌面那份的唯一差别是 trim=false（H4/D3-A：手机上没有 ghostscript 那把裁边尺，UI 的裁白边开关照旧灰置）；"
+    detail = ("模板格、冲突格、显式 trim 格三格都过：" + "；".join(evidence) +
+              "。口径：设备侧 invoice 与桌面那份同一语义（trim=true，§2b 后设备侧裁白边可用）；"
               "四字段读的是 S3a/resolved.json（解析后的实际值），plan.json 一个字节没动（那份被 S2-P1c 判据 paper_log 绑死）；"
-              f"「显式」按 extras 里有没有这个 key 判（照 :cli 的 explicitFlags，位置无关）。本轮绑定：{last_round_note}；新鲜度：{fresh_note}")
+              "「显式」按 extras 里有没有这个 key 判（照 :cli 的 explicitFlags，位置无关）——`--es trim false` 把模板的 true 压回 false，"
+              "证明 trim 来自模板而不是 hard-code。"
+              f"本轮绑定：{last_round_note}；新鲜度：{fresh_note}")
 print(json.dumps({"name": "device_preset_button", "ok": not problems, "detail": detail}, ensure_ascii=False))
 PY
     guard_segment $? "device_preset_button" "S5-P4 §4 发票模板腿"

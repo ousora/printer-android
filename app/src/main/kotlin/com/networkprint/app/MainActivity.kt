@@ -221,12 +221,13 @@ private fun NetworkPrintScreen(state: UiState) {
                 }
             }
 
-            // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 不裁白边 = PRESETS["invoice"]）。
-            // 按钮上注明「不裁白边」（模板保守地不替用户裁；S5-P4 §2b 的裁白边开关由用户自己勾）。
+            // S5-P4 A3：「发票」模板按钮（一键 up=4 / a4 / 先横后竖 / 裁白边 = PRESETS["invoice"]）。
+            // 与桌面 `--preset invoice` 同一语义（trim=true，设备侧 trim 自 2026-12-06 §2b 可用）；
+            // 下面的裁白边复选框仍可手动取消。
             // 模板之后的手动改动（上面的档位 / 下面的页序、纸张）仍然是**显式参数** ⇒ 压过模板（照 :cli 的 H4）。
             val invoicePreset = PRESETS.getValue("invoice")
             if (presetMatches(state.params, invoicePreset)) {
-                Button(onClick = { }) { Text("发票（up=4 · A4 · →↓ · 不裁白边）") }
+                Button(onClick = { }) { Text("发票（up=4 · A4 · →↓）") }
             } else {
                 OutlinedButton(
                     onClick = {
@@ -237,7 +238,7 @@ private fun NetworkPrintScreen(state: UiState) {
                             trim = invoicePreset.trim,
                         )
                     },
-                ) { Text("发票（up=4 · A4 · →↓ · 不裁白边）") }
+                ) { Text("发票（up=4 · A4 · →↓）") }
             }
 
             Text("页序")

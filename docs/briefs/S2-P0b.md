@@ -78,16 +78,32 @@ review 的 C3 由此改为：**定义域限制落在 `:cli` 的 argparse 等价�
 
 | id | 命令 | 钉住什么（此前零覆盖的维度） | 必须断到的字段 |
 |---|---|---|---|
-| **G13** | `a4test.pdf --up 1 --allow-upscale` | `cap=+∞` 分支端到端（现在只有合成轨 `UP1-on`）| `scale > 1`；`sheets[0]` = A4 纵；I1 仍成立 |
+| **G13** | `a4test.pdf --up 1 --trim --allow-upscale` | `cap=+∞` 分支端到端（现在只有合成轨 `UP1-on`）；**与 G10 只差 `--allow-upscale` 一个 flag** | `scale == 1.037413`（高边限制 `819.212835/789.669291`）；`sheets[0]` = A4 纵 595.276×841.890；I1 仍成立；**G10↔G13 的 sheet 尺寸与 slot 映射必须相同**（钉住「唯一变量是 cap」） |
 | **G14** | `slides.pdf --up 9` | `up=9` 这个档位此前 12 条里一次没跑过（3×3 整除筛） | cols/rows = 3×3；`landscape==true`；scale 手算值 |
 | **G15** | `a4doc.pdf --pages 1-3 --up 3 --order down` | 奇质数档位 + down 序（R-1） | 候选只剩 1×3/3×1；`slot` 映射按 down 公式；末版满（3==up） |
 | **G16** | `a4doc.pdf --pages 1-4 --up 4 --margin 0` | `margin=0` 顶格退化：`2·margin` 漏乘只在 0 上暴露 | cell = sheet/up 精确；`cell.x/y` 从 0 起；I2 原点断言 |
 | **G17** | `a4doc.pdf --pages 1-4 --up 2 --reverse` | loader 页序面（§1.1，`:core` 之外但由同一条 CLI 链覆盖） | 页序与 G01 相反；`docIndex`/`pageIndex` 逐 placement |
 | **G18** | `inv.pdf --up 4 --orientation landscape --rotate auto --trim` | **trim × 强制方向 × 旋转**三者叠加（此前每维各自都缺） | sheet = 841.890×595.276；`ctm[4]/[5]` 非零；`eff*` 与 rotCw 一致 |
-| **G19** | `inv.pdf a4test.pdf slides.pdf --up 6` | **3 文档跨文档分块**（现在最多 2 doc） | `docIndex` 出现 0/1/2；分组按文档边界；每版独立求解（G06 裁定） |
+| **G19** | `inv.pdf a4test.pdf slides.pdf --up 6` | **3 文档合并**（现在最多 2 doc） | `docIndex` 集合 = {0,1,2}；9 页 / 2 版；**版间 `minScale` 不同**（0.298229 vs 0.353456）= 每版独立求解的端到端证据（G06 裁定的推广）。**不断「分组按文档边界」** —— 见 §5.1 |
 
 每条都要在 `GoldenRunner` 的 12→19 循环里跑并对齐（`kotlin_engine_golden` 自动扩面，
 **不许**把新用例排除在任何"只跑老 12 条"的分支里）。
+
+### 5.1 开工后更正（2026-12-06，由 impl worker 实测提出、宿主裁定）
+
+本段开工第一分钟 child 就报出 §5 两行与原型/规格冲突（全程在 `tmp/probe.v2/` 里探，未碰任何跟踪文件）。
+两处都是**我的 brief 写错**：
+
+1. **G13 原本漏 `--trim` ⇒ 钉不住它声称要钉的东西。** a4test 不 trim 时摆放矩形 = MediaBox 595.0×842.0，
+   up=1 纵 1×1、margin 4mm ⇒ cell 572.598835×819.212835 → scale = **0.962351 < 1**，
+   `cap=+∞` 在此**不 binding**，加不加 `--allow-upscale` 产物**完全相同**。
+   裁定：加 `--trim`（scale 1.037413 > 1）。修正反而让 G13/G10 构成只差一个 flag 的对照对，比原用例更强。
+   **副产品结论（只进文档不进代码）**：不 trim 时 A4 源页在 A4 纸上永远缩到 96.2%，`--allow-upscale`
+   对它完全无效 —— 这正是「FR-221 的 1:1 必须配 `--trim` 才有意义」的机制解释。
+2. **G19 的「分组按文档边界」不在规格里。** layout-spec §2.2 是 `group(i) = pages[i·up … (i+1)·up]`
+   纯按页序切片，已锚定的 G06 版 2 本身就跨文档。我把应用层的「一张发票别拆开」心智模型（FR-105 的
+   分组策略，属产品行为）漏写成了引擎几何断言。
+   裁定：删该断言，**不动分组代码（红线）**。若真需要「每票独占一版」，那是新 FR，进 backlog 当候选。
 
 ## 6. 锚点升版流程（**本段最危险的地方，逐步做**）
 

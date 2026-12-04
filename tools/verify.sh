@@ -9067,7 +9067,139 @@ print(json.dumps({"name": "ui_trim_switch", "ok": not problems, "detail": detail
 PY
   guard_segment $? "ui_trim_switch" "S6-P5c §3 裁白边开关块"
 
-  # ---- 4) ui_critical_strings（brief §4 #4：S6-P5a 口径 + P5b 的 bottomBar 切片逻辑）
+  # ---- 4) ui_insets_handled（宿主 D-1，2026-12-08 追加裁定：targetSdk 36 强制 edge-to-edge 的三处配套）
+  python3 - <<'PY' >> "$checks_file"
+import json
+
+def strip_comments(text):
+    """剥注释（字符串感知版，与本分支其它判据同一份）。"""
+    out, in_block = [], False
+    for line in text.splitlines():
+        code = line
+        if in_block:
+            j = code.find("*/")
+            if j >= 0:
+                code = code[j + 2:]
+                in_block = False
+            else:
+                out.append("")
+                continue
+        res, i, n = [], 0, len(code)
+        in_str, quote = False, ""
+        while i < n:
+            c = code[i]
+            if in_str:
+                if c == quote:
+                    in_str = False
+                res.append(c)
+                i += 1
+                continue
+            if c in ('"', "'"):
+                in_str, quote = True, c
+                res.append(c)
+                i += 1
+                continue
+            if code.startswith("//", i):
+                break
+            if code.startswith("/*", i):
+                j = code.find("*/", i + 2)
+                if j >= 0:
+                    i = j + 2
+                    continue
+                in_block = True
+                break
+            res.append(c)
+            i += 1
+        out.append("".join(res))
+    return "\n".join(out)
+
+def paren_slice(text, anchor):
+    """从 anchor（带左括号）起圆括号配平，并把紧跟的尾随 `{ ... }` content lambda 并进来。"""
+    i = text.find(anchor)
+    if i < 0:
+        return ""
+    k = text.find("(", i)
+    if k < 0:
+        return ""
+    depth, j = 0, k
+    while j < len(text):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    end = j + 1
+    m = text.find("{", end - 1)
+    if 0 <= m and (m == end or text[end:m].strip() == ""):
+        depth, q = 0, m
+        while q < len(text):
+            if text[q] == "{":
+                depth += 1
+            elif text[q] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = q + 1
+                    break
+            q += 1
+    return text[i:end]
+
+def brace_slice(text, anchor):
+    """从 anchor（如 `bottomBar = {`）的左花括号起配平切片（S6-P5b §2 同一口径）。"""
+    i = text.find(anchor)
+    if i < 0:
+        return ""
+    k = text.find("{", i)
+    if k < 0:
+        return ""
+    depth, j = 0, k
+    while j < len(text):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    return text[i:j + 1]
+
+problems, evidence = [], []
+main_p = "app/src/main/kotlin/com/networkprint/app/MainActivity.kt"
+txt = strip_comments(open(main_p, encoding="utf-8").read())
+# ① enableEdgeToEdge()
+if "enableEdgeToEdge()" not in txt:
+    problems.append("MainActivity.kt 没有 enableEdgeToEdge()（targetSdk 36 强制 edge-to-edge，app 不处理 = 系统刷 scrim 灰条）")
+else:
+    evidence.append("MainActivity 有 enableEdgeToEdge()")
+# ② bottomBar 切片内含 navigationBarsPadding() 或 WindowInsets.navigationBars
+bottom = brace_slice(txt, "bottomBar = {")
+if not bottom:
+    problems.append("找不到 bottomBar 块")
+elif "navigationBarsPadding()" in bottom or "WindowInsets.navigationBars" in bottom:
+    evidence.append("bottomBar 块内有 navigationBarsPadding()/WindowInsets.navigationBars")
+else:
+    problems.append("bottomBar 块内没有 navigationBarsPadding()/WindowInsets.navigationBars（按钮会被导航区盖住）")
+# ③ Scaffold( 切片内含 contentWindowInsets
+scaffold = paren_slice(txt, "Scaffold(")
+if not scaffold:
+    problems.append("找不到 Scaffold( 块")
+elif "contentWindowInsets" in scaffold:
+    evidence.append("Scaffold( 切片内有 contentWindowInsets")
+else:
+    problems.append("Scaffold( 切片内没有 contentWindowInsets（内容区 inset 策略未显式声明）")
+
+detail = (
+    "；".join(evidence) +
+    "。口径：宿主 D-1（2026-12-08 追加裁定）——①enableEdgeToEdge() 在 MainActivity；②bottomBar 花括号配平切片内"
+    "有 navigationBarsPadding()/WindowInsets.navigationBars；③Scaffold( 切片内有 contentWindowInsets"
+    if not problems else "红：" + " ｜ ".join(problems) + ("；已核出的证据：" + "；".join(evidence) if evidence else "")
+)
+print(json.dumps({"name": "ui_insets_handled", "ok": not problems, "detail": detail}, ensure_ascii=False))
+PY
+  guard_segment $? "ui_insets_handled" "S6-P5c §4 insets 块（宿主 D-1 追加）"
+
+  # ---- 5) ui_critical_strings（brief §4 #4：S6-P5a 口径 + P5b 的 bottomBar 切片逻辑）
   python3 - <<'PY' >> "$checks_file"
 import json, os, re
 
@@ -9189,11 +9321,11 @@ print(json.dumps({"name": "ui_critical_strings", "ok": not problems, "detail": d
 PY
   guard_segment $? "ui_critical_strings" "S6-P5c §4 契约文案回归块"
 
-  # ---- 5) gate_contract（brief §4 #5）：EXPECTED_S6P5C 恰 4 名且 == 发射集合；skipped 算红
+  # ---- 6) gate_contract（brief §4 #5 + 宿主追加第 5 条）：EXPECTED_S6P5C 恰 5 名且 == 发射集合；skipped 算红
   python3 - "$sprint" "$checks_file" <<'PY' >> "$checks_file"
 import json, sys
 
-EXPECTED_S6P5C = {"ui_no_fake_selected_button", "ui_paper_dropdown", "ui_trim_switch", "ui_critical_strings"}
+EXPECTED_S6P5C = {"ui_no_fake_selected_button", "ui_paper_dropdown", "ui_trim_switch", "ui_insets_handled", "ui_critical_strings"}
 MIN_DETAIL = 8
 try:
     checks = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
@@ -9209,7 +9341,7 @@ thin = sorted({str(c.get("name")) for c in checks
 ok = not (missing or extra or dupes or skipped or thin)
 if ok:
     detail = (f"期望 {len(EXPECTED_S6P5C)} 条、实到 {len(names)} 条（不含 gate_contract 自己），名字集合相等；"
-              f"发射总数 = {len(EXPECTED_S6P5C)} + 1 = {len(names) + 1} 条（brief §4 抬头：4 名 + gate_contract = 5 发射）；"
+              f"发射总数 = {len(EXPECTED_S6P5C)} + 1 = {len(names) + 1} 条（brief §4 抬头 + 宿主追加：5 名 + gate_contract = 6 发射）；"
               f"无重复名；{len(names)} 条 detail 均非空（≥{MIN_DETAIL} 字）；本分支 skipped 0 条（零调用 add_skipped）")
 else:
     detail = (f"契约破了：应有 {len(EXPECTED_S6P5C)} 条，实到 {len(names)} 条（发射总数应为 {len(EXPECTED_S6P5C) + 1}，实到 {len(names) + 1}）。"

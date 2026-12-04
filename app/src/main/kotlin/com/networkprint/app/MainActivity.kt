@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -16,10 +17,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,6 +76,11 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // D-1（宿主 2026-12-08 追加裁定）：targetSdk = 36 ⇒ Android 15+ 强制 edge-to-edge，
+        // 系统底部导航区没被 app 处理时会刷对比度 scrim（真机实测底部主导色 #979695）。
+        // enableEdgeToEdge 来自 androidx.activity（已是依赖，不加新库）；
+        // 配套：Scaffold 的 contentWindowInsets + bottomBar 的 navigationBarsPadding（见 NetworkPrintScreen）。
+        enableEdgeToEdge()
         val debugInputs = debugInputPaths()
         setContent {
             // `remember` 的初始化块里种一次（不在组合过程中写状态）：release 走不到这里（[debugInputPaths] 先挡）
@@ -200,6 +209,9 @@ private fun NetworkPrintScreen(state: UiState) {
     // 内容区仍是单个滚动容器（Column+verticalScroll），按 文件卡 / 版式卡 / 结果卡 / 预览卡 分卡；
     // 预览限高 360.dp 保留作双保险。
     Scaffold(
+        // D-1：显式声明内容区的窗口 inset 策略（safeDrawing：状态栏/导航栏都让位）；
+        // 导航区由 bottomBar 的 navigationBarsPadding 接住（判据 ui_insets_handled 咬这三处）。
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(stringResource(R.string.app_title), style = MaterialTheme.typography.titleLarge)
@@ -215,7 +227,13 @@ private fun NetworkPrintScreen(state: UiState) {
             // 只在有版面结果时渲染（原滚动区里的同一道门槛），printNote 跟着进 bottomBar。
             if ((state.result as? RunResult.Ok) != null) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    // D-1：navigationBarsPadding 把按钮顶出系统导航区（灰条消失）；
+                    // D-2：上 8dp / 下 12dp（原四周 16dp 的留白偏宽）。
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, top = 8.dp, end = 16.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Button(onClick = { state.printRequested = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -456,8 +474,9 @@ private fun NetworkPrintScreen(state: UiState) {
                     is RunResult.Fail -> Text("失败：${result.text}", color = MaterialTheme.colorScheme.error)
                 }
 
-                // 宿主裁定 D8：底部留白 ⇒ 滚到底时内容不会被系统导航条/屏底磨掉（打印按钮已进 bottomBar，不靠这条）
-                Spacer(modifier = Modifier.fillMaxWidth().height(28.dp))
+                // 宿主裁定 D8 的底部留白：打印按钮已在 bottomBar（D-1 后 nav inset 也由它接住），
+                // D-2：这里只留 8dp 收口，不再与 bottomBar 的 padding 叠加出大空白（原 28dp）。
+                Spacer(modifier = Modifier.fillMaxWidth().height(8.dp))
             }
 
             state.notice?.let {

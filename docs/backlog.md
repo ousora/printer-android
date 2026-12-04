@@ -88,7 +88,7 @@ EXP-4 需要 GT80 的 Android 小版本号（已知 Android 15）。
 
 ## S2-P0b 基准 v2（锚点升版，verify r2 的选题；纸张 0）
 
-加这些端到端用例**必然打穿** `golden_baseline_hash`（现值 `bdc49f87…`），所以单独成段：
+加这些端到端用例**必然打穿** `golden_baseline_hash`（v1 `bdc49f87…` → v2 `17a2d818…` → **v3 `8a0fdee9…`**，见 decisions 2026-12-06），所以单独成段：
 同一 commit 里改 `tools/verify.sh` 的写死常量 + `docs/decisions.md` 记升版理由 + 旧值留档。
 
 1. `--paper a4 --up 1 --allow-upscale`（`cap=+∞` 路径，scale>1）

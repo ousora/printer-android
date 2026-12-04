@@ -211,7 +211,7 @@ data class Plan(val sheets: List<Sheet>, val warnings: List<Warning>) {
 
 | 交付物 | 验收 |
 |---|---|
-| `:core` 的 `LayoutEngine`（`nup.py` 算法直译） | **12 个黄金用例全绿**（数值比对 1e-6，不比像素） |
+| `:core` 的 `LayoutEngine`（`nup.py` 算法直译） | **入库黄金用例全绿**（基准 v3 起 19 条，清单以 `tests/golden/manifest.txt` 为准；数值比对按 layout-spec §2.1 分档，不比像素） |
 | `:pdfbox` 共享源码：`PdfBoxImposer.impose(src: List<SourcePage>, plan: Plan, out: OutputStream)` | `:cli` 在桌面 PDFBox 上产出合法 PDF |
 | `:cli` 命令行 `nupcli --up 4 --trim --order across in.pdf out.pdf` | 与 `nup.py` 同参数产物：页数/页尺寸/placement 一致 |
 | 真机验证 3 张样张（2 页版 / 4 页版横 / 发票裁白边） | **纸上正确**：方向、页序、大小、无空白格 |

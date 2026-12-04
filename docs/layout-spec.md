@@ -267,7 +267,7 @@ for (sheetW, sheetH) in sizes:
 > `if orientation == LANDSCAPE and sheetH > sheetW: continue` 过滤。`paperW/paperH` 永远是
 > **纵向定义**，于是强制 `landscape` 时第二个 `continue` 把所有候选滤光 → 候选集恒空 →
 > 必然 `NoLayoutException`。`tools/nup.py` 同样坏（`--up 4 --orientation landscape` 实测报
-> 「无法为 4 页找到可用版面」rc=1，而 `--orientation portrait` rc=0）。因为 12 个基准的
+> 「无法为 4 页找到可用版面」rc=1，而 `--orientation portrait` rc=0）。因为入库 19 条基准的
 > `orientation` **全是 `auto`**，这个缺陷在端到端基准上完全不可见 —— 判据
 > `orientation_forced_literals` 就是为它加的。修正后语义：**强制方向选定尺寸，不再过滤**；
 > `auto` 的枚举序列不变 ⇒ 基准逐字节不变（这一条是 fix 轮的硬验收项）。
@@ -528,10 +528,10 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 ---
 
-## 8. 黄金用例 G1–G12
+## 8. 黄金用例 G1–G19
 
 约定：每个用例对应 `tests/golden/Gxx.json`（§9）。"实测期望"是 **2026-12-03 用现生成样本重跑得到的值**，
-不是从文档推导的。S2 的比对是**数值比对（1e-6 容差）**，不比像素。
+不是从文档推导的。基准 **v3** 起共 **19 条**，清单唯一权威是 `tests/golden/manifest.txt`（派生自 `tools/gen_golden.sh` 的 `^gen ` 行）。S2 的比对是
 
 ### G1 — 4 页 A4 纵，2 页版（页序 across）
 
@@ -627,6 +627,31 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 ---
 
+
+### G13–G19（基准 v2 新增、v3 换档）
+
+> 表里的数值取自**锚定的入库基准**（锚定值，不是从本节推导的）。手算推导与算式在 `tools/verify.sh` 的 `baseline_v2_literals` 与 `tools/calc_v2_literals.py`（两份独立实现互相对账）。
+> 覆盖账面（S2-P0b verify r1 注入实测）：端到端可观测 6 条、**独占绑定 3 条（G13/G16/G18）**、共担 2 条、引擎侧零覆盖 1 条（G17）。
+> 「格号→页序」= 把首版 placements **按 `slot` 升序**后读 `pageIndex`（`placements` 数组本身是**页序**，不是格序 —— 直接按数组序读会恒得 `[0,1,2,…]`，把 down 序的断言读成假绿）。
+
+| id | 命令 | 锚定实测 |
+
+|---|---|---|
+| **G13** | `--up 1 --trim --allow-upscale` | 1 版 · 首版 1×1 · 595.276×841.890 pt · landscape=False · minScale=1.037413 · 格号→页序=[0] |
+| ″ | **钉住** | `cap=+∞` 唯一端到端载体；与 **G10 只差 `--allow-upscale`**（1.0 vs 1.037413）⇒ 端到端 off/on 对照对 |
+| **G14** | `--up 9` | 1 版 · 首版 3×3 · 841.890×595.276 pt · landscape=True · minScale=0.284449 · 格号→页序=[0, 1, 2, 3] |
+| ″ | **钉住** | `up=9` 档位此前从未跑过；3×3 整除筛 + 自动切横 |
+| **G15** | `--up 6 --order down --pages 1-6` | 1 版 · 首版 3×2 · 841.890×595.276 pt · landscape=True · minScale=0.340023 · 格号→页序=[0, 2, 4, 1, 3, 5] |
+| ″ | **钉住** | `up=6 --order down`：6 页恰好满版、`2×3/3×2` 使 down 可观测、`cols∈{1,2,3,6}` 仍是整除筛。**基准 v2 曾用 `up=3`，因 §0.4 排除非规格档位已在 v3 换掉**；`up=3` 探针移入 `layout_options_sequence` 的 LO-3 合成轨 |
+| **G16** | `--up 4 --margin 0 --pages 1-4` | 1 版 · 首版 2×2 · 595.276×841.890 pt · landscape=False · minScale=0.499935 · 格号→页序=[0, 1, 2, 3] |
+| ″ | **钉住** | `margin=0` 顶格退化——`2·margin` 漏乘只在 0 上暴露 |
+| **G17** | `--up 2 --pages 1-4 --reverse` | 2 版 · 首版 2×1 · 841.890×595.276 pt · landscape=True · minScale=0.680046/0.680046 · 格号→页序=[3, 2] |
+| ″ | **钉住** | `--reverse`：**只锁原型 loader 面**，`:core` 端到端零覆盖（`LayoutSpec.reverse` 不被引擎读）。S2-P1 的 `:pdfbox` 消费它之前，这条不算引擎覆盖 |
+| **G18** | `--up 4 --rotate auto --orientation landscape --trim` | 1 版 · 首版 2×2 · 841.890×595.276 pt · landscape=True · minScale=0.712769 · 格号→页序=[0, 1, 2, 3] |
+| ″ | **钉住** | `trim × 强制横 × rotate` 三者叠加；`ctm[4]/[5]` 非零 |
+| **G19** | `a4test.pdf slides.pdf --up 6` | 2 版 · 首版 2×3 · 595.276×841.890 pt · landscape=False · minScale=0.298229/0.353456 · 格号→页序=[0, 1, 2, 3, 0, 0] · docIndex=[0, 1, 2] |
+| ″ | **钉住** | 3 文档合并（此前最多 2 doc）：`docIndex` 三个值 + **版间 minScale 不同** = 每版独立求解的端到端证据 |
+
 ## 9. 黄金基准 JSON schema（`tests/golden/Gxx.json`）
 
 ### 9.1 命名与生成
@@ -695,7 +720,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    - `one_to_one_case`（入库轨，读 `tests/golden/G11.json`）= **锁基准语义**：S2 的 Kotlin 必须复现“放不下 → 强制 1.0 + warning”；
    - `one_to_one_case@regen`（重生成轨，读 `tmp/golden.regen/G11.json`，由当前 `nup.py` 当场生成）= **锁引擎行为**：原型今天确实不静默缩放；
    - `golden_baseline_hash` = **锁基准未被编辑**：`cat tests/golden/G??.json | sha256sum` 必须等于 `tools/verify.sh` 里写死的常量
-     `bdc49f87…`（锚点提交 `714a942`，时间线早于该判据，workflow.md §9.y）。
+     `bdc49f87…`（锚点 v3 `8a0fdee9…`；v1 `bdc49f87…` = 提交 `714a942`。时间线早于该判据，workflow.md §9.y）。
    三件事不是一件事：脏引擎能当场把 `scale=0.9` 写进入库基准、并把“重跑一致”洗成自证一致（verify r2 §2.2 run6），
    只有常量锚点能拒绝这种“新基准”。
 4. `--golden` 与 `-o/--output` **互斥**：两者同时出现时 `argparse` 报错退出（exit 2）。
@@ -757,7 +782,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
 
 ## 12. 本规格的已知边界（别当成"已经证明"）
 
-1. `spec_sections` 机械检查只能证明 **I1–I7 / G1–G12 的标记存在**，不能证明规格无歧义；
+1. `spec_sections` 机械检查只能证明 **I1–I7 / G1–G19 的标记存在**，不能证明规格无歧义；
    规格完备性由 review 段的 verdict 兜。
 2. `golden_deterministic` 只证明**当前引擎逐字节复现入库基准**，不证明基准**正确**，也不证明基准**未被改过**
    （后者由 `golden_baseline_hash` 的常量锚点证明，§9.6）；基准正确性靠
@@ -781,7 +806,7 @@ A4 纵 2×2 的格子只给 29.8%（幻灯片），横向 2×2 给 42.7%——�
    “绿：1s”没有任何证据——review P1-1 补的就是这个通道。
 6. `Warning` 的 UI 呈现与 `no-layout` 的产生路径（`Plan` 失败还是异常）留给 S2 决定，本文只定 code/字段。
 7. `trim-inactive` 只是**登记**（§7.2）：原型 `nup.py: load_sources()` 的越界保护（`nup.py:157-163`）
-   只是**静默退回 MediaBox**，不发 code，12 个基准全不触发。本 sprint 不改版面行为（brief §3），
+   只是**静默退回 MediaBox**，不发 code，入库 19 条基准全不触发（G13/G18/G19 用了 trim 也不触发）。本 sprint 不改版面行为（brief §3），
    所以它今天没有判据。S2 在 Kotlin 端发这个 code 时，必须同时给一条能触发它的基准。
    输入侧同理：0 页与加密输入今天只有 `SystemExit`（§1 第 6/7 条），S1 不实现它们的失败契约。
 8. `rows = 1` 或 `cols = 1` 时 `across` 与 `down` 重合（§2.1），所以任何单行/单列档位都不得用来测页序——

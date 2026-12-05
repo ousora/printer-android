@@ -11,18 +11,18 @@
 
 | # | 约束 | 落实方式 |
 |---|---|---|
-| C1 | **每一步都由 subagent 执行**，主会话只做编排与决策 | `workflows/sprint.js` 里每个阶段都是一次 `runs.run` |
+| C1 | **每一步都由 subagent 执行**，主会话只做编排与决策 | `.pi/workflows/sprint.js` 里每个阶段都是一次 `runs.run` |
 | C2 | **一次只有一个 subagent**（WIP = 1） | 脚本全程串行 `await`，不使用 `runs.all` |
 | C3 | subagent 模型固定 **`llama.cpp/qwen3.8-flash-next-iq3_xxs`** | 每个 child 显式传 `model: LOCAL` |
-| C4 | 确需并行时，第二道只能用 `qwen-token-plan-individual-cn/qwen3.8-flash` | 并行只允许 `workflows/fanout.js`，严格 1 本地 + 1 云端 |
+| C4 | 确需并行时，第二道只能用 `qwen-token-plan-individual-cn/qwen3.8-flash` | 并行只允许 `.pi/workflows/fanout.js`，严格 1 本地 + 1 云端 |
 | C5 | 本地 llama.cpp 只有 1 个 slot；并行度上限 2 | `config.json` 的 `globalConcurrencyLimit` = 2 |
 | C6 | **配额/可用性失败时报告，不换模型** | child `ok:false` 立即返回，不自动降级重试 |
 | C7 | **不许自作主张派 subagent** | 启动权在主会话；child 一律不带 `subagent` 工具 |
 | C8 | **试纸预算**：child 不得自行送打真机 | brief 第 6/7 节预授权 + `docs/paper-budget.md` 台账 |
 | C9 | **上下文预算**：宿主跑在 256k 的 token plan 上，超限易 429 → 压缩自动触发，人工 `/compact` 只是兜底，**绝不因此打断 sprint** | `.pi/extensions/orchestrator-compact.ts`（200k 触发）+ `settings.json` `reserveTokens` 兜底 |
 | C9b | **无人值守优先**：流程里不许有"等用户按键"；child 要决策就问宿主，宿主按 §11 当场定并记 `docs/decisions.md` | brief 用预授权，不用中途请示 |
-| C10 | 报告只走**文件指针**：child 一律 `outputMode:"file-only"` | stage.js / sprint.js 内建 |
-| **C11** | **固定输入预算**：child 的 task ≤ 1.5 KB，**任何 task 不得要求整读 `workflow.md` / `implementation-plan.md`**（协议已在 task 里说清，细节用 `rg` 查指针） | `tools/doc-budget.sh` 机械判定；每 child 省 ~16k token |
+| C10 | 报告只走**文件指针**：child 一律 `outputMode:"file-only"` | sprint.js 内建 |
+| **C11** | **固定输入预算**：child 的 task ≤ 1.5 KB，**不得要求整读协议文档**（`profile.paths.protocolDocs`），细节用 `rg` 查指针 | `tools/doc-budget.sh` 机械判定；每 child 省 ~16k token |
 | **C12** | **宿主读报告只读行区间**：`rg -n` 定位 → `read offset/limit`；**禁止 cat 整份报告**（单份 20–50 KB） | 报告都在 `tmp/reports/`，`tools/session-hygiene.sh` 量 |
 
 **开工前置（一次性）**：`git init` + 干净工作树。managed worktree 隔离、handoff 补丁捕获、可回滚都依赖它。
@@ -91,13 +91,13 @@ clarify → implement → verify(机械) → review(独立上下文) → fix(≤
 **整段（默认）** —— 一次启动跑完六段，宿主只被唤醒一次：
 
 ```js
-subagent({ workflow: "./workflows/sprint.js",
-  args: { sprint: "S1-P0", brief: "docs/briefs/S1-P0.md" },
-  async: true, options: { timeoutMs: 2700000 } })
+subagent({ workflow: "./.pi/workflows/sprint.js",
+  args: { profile, sprint: "S1-P0", brief: "docs/briefs/S1-P0.md" },
+  async: true, options: { timeoutMs: profile.caps.parentTimeoutMs } })
 ```
 
-**逐段（续跑 / 高风险段）**：`workflow: "./workflows/stage.js"`，`args` 加 `stage` 与 `round`；
-返回体带 `next`。**并行评审**：`./workflows/fanout.js`（唯一允许的并行形状）。
+**逐段（续跑 / 高风险段）**：同一个 `./.pi/workflows/sprint.js`，`args` 加 `stage` 与 `round`；
+返回体带 `next`。**并行评审**：`./.pi/workflows/fanout.js`（唯一允许的并行形状）。
 
 - 写者不设 `toolBudget` 硬上限，边界用窄任务 + 外层 `timeoutMs` 表达
 - 父级 `timeoutMs` 必须 > 子级 `CH` + 余量（否则父级期限压死子级，§9.z）
@@ -144,7 +144,7 @@ S1 交付 `verify.sh` + `gen_golden.sh`；S2 加数值比对；S3 加 `assembleD
 | 类型 | 位置 | 入库 |
 |---|---|---|
 | 文档（规格/brief/retro/台账/决策） | `docs/` | ✅ |
-| 工作流脚本与斜杠命令 | `workflows/` `.pi/prompts/` | ✅ |
+| 工作流脚本与斜杠命令 | `.pi/workflows/` `.pi/prompts/` | ✅ |
 | 代码与脚本 | `:core` `:cli` `:app` `tools/` | ✅ |
 | 黄金基准 | `tests/golden/` | ✅ |
 | 中间产物、试打 PDF、child 报告 | **`tmp/`** | ❌ |
@@ -176,31 +176,30 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 | `docs/briefs/TEMPLATE.md` / `S<n>.md` | brief 七节契约 | 主会话 |
 | `docs/decisions.md` | 宿主自决台账 | 宿主每拍一次板加一行 |
 | `docs/paper-budget.md` | 试纸台账 | 授权打印的人 |
-| `workflows/sprint.js` | 六段串行循环（默认入口） | 静态产物 |
-| `workflows/stage.js` | 逐段跑（续跑/高风险段） | 静态产物 |
-| `workflows/fanout.js` | 受限并行（1 本地 + 1 云端） | 静态产物 |
-| `workflows/smoke.js` | **运行时契约冒烟**（真派一个 child） | 静态产物 |
-| `.pi/agents/verify.md` | verify 段的极简 agent（不读协议） | 静态产物 |
-| `.pi/extensions/orchestrator-compact.ts` | 宿主自动压缩 | 静态产物 |
+| `.pi/workflows/sprint.js` | 六段循环；`args.stage` 单段续跑（stage.js 已并入） | 引擎（genwf） |
+| `.pi/workflows/fanout.js` | 受限并行（1 本地 + 1 云端） | 引擎（genwf） |
+| `.pi/workflows/smoke.js` | **运行时契约冒烟**（真派一个 child） | 引擎（genwf） |
+| `.pi/workflow.json` | 项目 profile（模型/窗口/不变式/边界用例） | 项目 |
+| `.pi/agents/verify.md` | verify 段的极简 agent（不读协议） | 引擎（genwf） |
+| `.pi/extensions/orchestrator-compact.ts` | 宿主自动压缩（阈值读 profile.compaction） | 引擎（genwf） |
 | `tools/verify.sh` | 机械验收契约 | worker |
 | `tools/wfcheck.sh` | 脚本可解析性 + 锚点 + 固定输入预算 | 静态产物 |
 | `tools/doc-budget.sh` | 协议文档与 BRIEFING 预算 | 静态产物 |
 | `tools/session-hygiene.sh` | 上下文卫生测厚仪（宿主/child/固定输入） | 静态产物 |
 
-**改完任何 `workflows/*.js` 立刻 `tools/wfcheck.sh`**（§9.s）。文档里写"已通过 X"必须同时给能重跑的命令。
+**引擎文件由 `genwf upgrade` 管理，别手改**（改了会被 lock 校验拒绝）。改引擎请去 `~/workspace/gen-workflow`；项目侧只改 `.pi/workflow.json` 与 `docs/`。
+改完立刻 `tools/wfcheck.sh`（§9.s）。文档里写"已通过 X"必须同时给能重跑的命令。
 
 ### 事故条款索引（正文在 `docs/workflow-lessons.md`）
 
 | 锚点 | 一句话 |
 |---|---|
-| §9.ι | 在 run 里压缩 = 打断会话（`turn_end` 只置 pending，`agent_settled` 才压） |
-| §9.y | 门禁必须真跑：缓存、skipped、回填三种假绿 |
-| §9.x | 负例注入前先提交；禁用 `git checkout` 撤未提交改动 |
+| §9.ι | 在 run 里压缩 = 打断会话（`turn_end` 置 pending，`agent_settled` 才压） |
+| §9.y / §9.x | 门禁必须真跑（三种假绿）；负例注入前先提交，禁用 `git checkout` 撤未提交改动 |
 | §9.s | 脚本不解析 = 静默通过（`sprint.js` 少一个逗号死了一周） |
 | §9.z | 父级超时不等于子级停止；**报告必须边做边写**；stopped run 不可 resume |
 | §9.z 补遗 | 单次模型响应可穿过所有超时（实测 4h24m）；静默挂死不会通知 |
-| §9.w | 引号嵌套事故源；`git commit -F -` 不用 `-m` |
-| §9.w 补遗 | **先算后写**：`open(p,'w')` 会把文件截空 |
+| §9.w | 引号嵌套事故源；`git commit -F -` 不用 `-m`；**先算后写**（`open(p,'w')` 会截空） |
 | §9.v | child 活跃期间宿主禁用 `git add -A` |
 | §9.u | 判据只许扫 `git ls-files` |
 | §9.t | 判据条数与名字是契约；`all()` 挡不住"判据蒸发" |
@@ -212,29 +211,27 @@ implementation-plan.md ──阶段──→ backlog.md ──→ briefs/S<n>.md
 
 ## 10. 上下文预算（C9/C10/C11）：自动，不打断
 
-**问题不只是子代理，是宿主自己**：编排会话跑在 256k 的 token plan 上，逼近上限时 provider 会 429。
-child 是 fresh 上下文、独立额度，但每段结果都落在宿主历史里。
+**问题不只是子代理，是宿主自己**：编排会话跑在 256k 的 plan 上，逼近上限就 429。child 是 fresh 上下文、
+独立额度，但每段结果都落在宿主历史里。
 
 | 闸 | 位置 | 作用 |
 |---|---|---|
-| A 扩展自动压缩（主闸） | `orchestrator-compact.ts` | `turn_end` 到 200k 只置 `pending`，**`agent_settled` 才真压**（§9.ι：在 run 里压 = 打断会话）；撞窗口 95% 才允许当场压 |
+| A 扩展自动压缩（主闸） | `orchestrator-compact.ts` | 到线只置 `pending`，**`agent_settled` 才真压**（§9.ι：run 里压 = 打断会话）；撞 95% 硬上限才当场压 |
 | B pi 内置阈值（兜底） | `settings.json` `reserveTokens=30000` | 按申报窗口 1M 算 = 970k，在本模型上兜不到 → 主闸仍是 A |
 | C 输出纪律 | 脚本内建（C10/C11/C12） | child `file-only`；task ≤ 1.5 KB；宿主只读行区间 |
 
 **保命三条**（扩展里已实现，改它之前先读 `.pi/extensions/orchestrator-compact.ts` 头注释）：
 R1 子进程一律不装钩子；R2 压缩回调不碰 ctx（session 被替换后 stale）；R3 handler 全包 try/catch（扩展崩 = 会话崩）。
 
-**状态靠文件，不靠记忆**：`tmp/reports/<sprint>.<段>.md`（细节）、`<sprint>.ledger.md`（段状态流水，
-宿主每轮追加）、`docs/decisions.md`（决策）。压缩后看到的是摘要，没有 ledger 就只能靠模糊记忆推进。
+**状态靠文件，不靠记忆**：报告在 `tmp/reports/<sprint>.<段>.md`，段状态流水在 `<sprint>.ledger.md`，
+决策在 `docs/decisions.md`。压缩后只有摘要，没有 ledger 就只能靠模糊记忆推进。
 
-**阈值为什么贴上限**：200k 时请求仍正常；曾按 90k 保守压缩是错的（每段都压 = 每段一次额外摘要
-请求，自己制造限流，摘要还越压越糊）。只留 `≥200k` 这条绝对线。
+**阈值为什么贴上限**：压缩自身要发一次摘要请求（输入≈全部上下文），每段都压 = 六次额外请求，
+既慢又自己制造限流。200k 时请求仍正常，曾按 90k 保守压是错的（摘要越压越糊），所以只留绝对线。
+阈值来自 `.pi/workflow.json` 的 `compaction`（`default` + `perModel`），不写死在扩展里。
 
-**为什么不做成"每段都压"**：压缩自身要发一次摘要请求（输入≈全部上下文），六段全压 = 六次额外请求，
-既慢又自己制造限流。贴上限 + 增量触发，一个 sprint 通常压 0–1 次。
-
-**申报窗口是 1M，真实 256k**（踩过的坑）：任何按 `contextWindow` 百分比算的闸门都会静默失效，
-所以扩展里一律 `window = min(申报值, 256000)`。根治要改全局 `models.json`，属 §11 D 级。
+**申报窗口虚高**（踩过的坑）：按 `contextWindow` 百分比算的闸门会静默失效，所以一律
+`window = min(申报值, windowTokens)`。根治要改全局 `models.json`，属 §11 D 级。
 
 ---
 

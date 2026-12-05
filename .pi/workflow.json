@@ -1,0 +1,87 @@
+{
+  "_README": "genwf init --profile android 的预填值。repo / project / models.* 仍必须按项目填写（禁止兜底默认模型）。",
+  "repo": "/home/colin/workspace/printer-android",
+  "project": "NetworkPrint（Android N-up 拼版打印，自用侧载）",
+  "paths": {
+    "verifyCmd": "tools/verify.sh {sprint}",
+    "reportDir": "tmp/reports",
+    "protocolDoc": "docs/workflow.md",
+    "protocolDocs": [
+      "docs/workflow.md",
+      "docs/implementation-plan.md"
+    ]
+  },
+  "docs": [
+    "docs/requirements.md",
+    "docs/implementation-plan.md"
+  ],
+  "boundaryCases": [
+    "末版不满",
+    "混合尺寸",
+    "/Rotate",
+    "加密 PDF",
+    "0 页文档",
+    "超大页"
+  ],
+  "models": {
+    "local": "llama.cpp/qwen4-35b-a3b-ud-iq4_xs",
+    "cloud": "qwen-token-plan-individual-cn/qwen3.8-flash"
+  },
+  "compaction": {
+    "default": {
+      "windowTokens": 256000,
+      "triggerTokens": 200000,
+      "hardLimitPercent": 0.95,
+      "smallWindowPercent": 0.92,
+      "instructions": null
+    },
+    "perModel": {
+      "llama.cpp/qwen4-35b-a3b-ud-iq4_xs": {
+        "windowTokens": 524288,
+        "triggerTokens": 400000
+      },
+      "qwen-token-plan-individual-cn/qwen3.8-flash": {
+        "windowTokens": 256000,
+        "triggerTokens": 200000
+      }
+    }
+  },
+  "_compaction_README": [
+    "供 .pi/extensions/orchestrator-compact.ts 读（扩展跑在 pi 进程里，有 fs，直接读本文件；workflow 脚本吃不到它）。",
+    "triggerTokens 是**绝对阈值**：tokens >= triggerTokens 就压（但只在 run 结束、agent_settled 时真压）。",
+    "smallWindowPercent 只在窗口远小于触发线时兜底（实际取 min(triggerTokens, window*smallWindowPercent)）。",
+    "hardLimitPercent 是硬上限：过线才允许在 run 中间当场压（再涨一轮就 429）。",
+    "instructions 为 null 表示用引擎内置的通用压缩文本（不提任何项目）；填非空字符串则原样用它。",
+    "判定窗口 = min(宿主申报值, windowTokens)；models 里不再另设 contextWindow，同一个数字只留一处真相。",
+    "任填错/缺失：扩展退回内置默认值并在 stderr 告警一行，不会静默不触发。",
+    "triggerTokens >= windowTokens 会被判为永不触发：扩展改用 window*0.88 并告警，不静默失效。"
+  ],
+  "_perModel_README": [
+    "键 = 模型的 \"provider/id\" 或裸 id（例 \"llama.cpp/qwen4-35b-a3b\" 或 \"qwen4-35b-a3b\"，两种都认）；",
+    "**逐字段**覆盖 default，不是整对象覆盖：只写 triggerTokens 时 windowTokens 等仍继承 default。",
+    "查找顺序：perModel[\"provider/id\"] → perModel[\"id\"] → default → 扩展内置默认值。",
+    "为什么需要它：同一台机器上宿主模型窗口差 2–4 倍，共用一个 triggerTokens 必然要么切到本地模型过早压缩、要么切回云端 429。",
+    "没有 perModel 特长的模型走 default；没有 profile 时扩展全部用内置默认值。留空对象 {} 是合法的。"
+  ],
+  "invariantsDoc": "docs/implementation-plan.md §2.2",
+  "invariants": [
+    "I1 输出页尺寸严格等于目标纸张（A4 纵 595.276×841.890pt / 横 841.890×595.276pt），不许「源页尺寸+边距」",
+    "I2 ctm 一次性含四步：平移(-inkRect 原点) → 缩放 → 旋转 → 平移到格子；漏掉第一步裁白边时内容飞出页面",
+    "I3 scale ≤ 1.0，除非 allowUpscale",
+    "I4 目标函数优先级：方向保真 > 缩放最大化",
+    "I5 /Rotate 必须手动乘进矩阵（pypdf/PDFBox 合并不自动应用）",
+    "I6 页序序号 indexInGroup → 物理格号 slot = r*cols + c（row-major）；末版不回填不重排",
+    "I7 4/6 页版在 orientation=AUTO 时自动切横向纸"
+  ],
+  "features": {
+    "paperBudget": true
+  },
+  "_paperBudget_README": "true 时引擎才注入「送打/纸张预算走 brief 预授权 + 台账」那条规则；无此类受配额外部资源的项目填 false（预填样例见 presets/android.json），领域专属规则走 extraRules。",
+  "extraRules": [
+    "纸张台账在 docs/paper-budget.md；送打前核对余额，超预算改渲图核验并在报告写明"
+  ],
+  "caps": {
+    "maxFixRounds": 2,
+    "parentTimeoutMs": 2700000
+  }
+}

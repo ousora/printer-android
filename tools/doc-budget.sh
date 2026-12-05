@@ -7,18 +7,27 @@
 # 光靠人记得"别写太长"是无效制度，所以把它变成退出码。
 #
 # 判据（每一条都按"跳过 ≠ 通过"写，见 workflow-lessons.md §9.y）：
-#   1) docs/workflow.md  ≤ 15 KB（骨架；事故条款在 workflow-lessons.md）
-#   2) 任何带 BRIEFING 的 workflow：能测出固定输入块，且最大块 ≤ 1.6 KB
+#   1) docs/workflow.md  ≤ ${WF_MAX:-15360} B（骨架；事故条款在 lessons 文件）
+#   2) 任何带 BRIEFING 的 workflow：能测出固定输入块，且最大块 ≤ ${BLOCK_MAX:-1638} B
 #      —— 测不出就是 FAIL（2026-12-06 审计 N2：旧版正则匹配不到就打印"无 COMMON"并放行，
 #         改个空格/改名/换模板字符串即可免检）
-#   3) 任何 task 都不得要求整读协议文档（否定语境除外，见 read_whole_docs 的实现说明）
+#   3) 任何 task 都不得要求整读 ${PROTOCOL_DOCS:-"workflow implementation-plan"} 协议文档
+#      （否定语境除外，见 read_whole_docs 的实现说明）
 #
 # 用法：tools/doc-budget.sh       退出码 0 = 过
+# 环境变量（默认值 = 原写死值，行为不变）：
+#   WF_ROOT       项目根（默认脚本所在目录的上一级）
+#   WF_DIR        工作流脚本目录（默认 workflows）
+#   WF_MAX        docs/workflow.md 字节上限（默认 15360）
+#   BLOCK_MAX     固定输入块字节上限（默认 1638）
+#   PROTOCOL_DOCS 禁止整读的协议文档名（空格分隔，默认 "workflow implementation-plan"）
 set -uo pipefail
-cd "$(dirname "$0")/.." || exit 2
+cd "${WF_ROOT:-$(dirname "$0")/..}" || exit 2
 
-WF_MAX=15360
-BLOCK_MAX=1638
+WF_DIR="${WF_DIR:-workflows}"
+WF_MAX="${WF_MAX:-15360}"
+BLOCK_MAX="${BLOCK_MAX:-1638}"
+PROTOCOL_DOCS="${PROTOCOL_DOCS:-workflow implementation-plan}"
 fail=0
 
 size=$(wc -c < docs/workflow.md)
@@ -30,16 +39,34 @@ else
   fail=1
 fi
 
-python3 - workflows/*.js <<'PY' || fail=1
-import re, sys
+# 空 glob 必须在这里挡住：bash 会把未匹配的 `$WF_DIR/*.js` 原样传下去，
+# python 拿它 open() 就 traceback —— 那是崩溃，不是判据（2026-12-05 沙盒 A 格实测）。
+# 判据缺失一律记红（§9.y：跳过 ≠ 通过，崩溃更不是通过）。
+shopt -s nullglob
+JS_FILES=("$WF_DIR"/*.js)
+shopt -u nullglob
+if [ ${#JS_FILES[@]} -eq 0 ]; then
+  echo "FAIL $WF_DIR/*.js 一个都没匹配到：工作流脚本没安装，或 WF_DIR 指错（当前 '$WF_DIR'）"
+  fail=1
+  JS_FILES=()
+fi
 
-BLOCK_MAX = 1638
+if [ ${#JS_FILES[@]} -gt 0 ]; then
+python3 - "$BLOCK_MAX" "$PROTOCOL_DOCS" "$WF_DIR" "${JS_FILES[@]}" <<'PY' || fail=1
+import os, re, sys
+
+BLOCK_MAX = int(sys.argv[1])
+PROTOCOL_DOCS = sys.argv[2].split()
+WF_DIR = sys.argv[3]
+FILES = sys.argv[4:]
 # 顶层 `const XXX = [ ... ].join(...)`。**不能用正则读数组体**：非贪婪 `\[(.*?)\]\.join`
 # 会从 `const history = []` 一路吃到后面某个 `].join`，把整段 task 文本算成"固定输入"
 # （2026-12-06 审计后实跑出来的假红）。所以用括号配对扫描，并识别字符串与转义。
 DECL = re.compile(r'const\s+([A-Za-z_$][\w$]*)\s*=\s*\[')
-# 见 read_whole_docs 的注释：唯一豁免文件（它的探针任务就是"读 workflow.md 第一行"）
-READ_CHECK_SKIP = {'workflows/smoke.js'}
+# 见 read_whole_docs 的注释：唯一豁免文件（它的探针任务就是"读 workflow.md 第一行"）。
+# 必须跟着 WF_DIR 走：写死 'workflows/smoke.js' 时，安装到 .pi/workflows/ 后豁免失效，
+# stock 安装当场红（2026-12-05 沙盒 B 格实测）。
+DOC_BUDGET_SKIP = {os.path.join(WF_DIR, 'smoke.js')}
 NEG = re.compile(r'(不要|禁止|别|勿|不得)')
 
 
@@ -72,10 +99,10 @@ def array_blocks(text):
     return out
 
 
-READ = re.compile(r'读\s*`?docs/(workflow|implementation-plan)\.md')
+READ = re.compile(r'读\s*`?docs/(' + '|'.join(re.escape(d) for d in PROTOCOL_DOCS) + r')\.md')
 
 bad = 0
-for f in sys.argv[1:]:
+for f in FILES:
     text = open(f, encoding='utf-8').read()
     blocks = array_blocks(text)
     if not blocks:
@@ -94,7 +121,7 @@ for f in sys.argv[1:]:
                   % (f, name, biggest, BLOCK_MAX))
             bad = 1
 
-    if f in READ_CHECK_SKIP:
+    if f in DOC_BUDGET_SKIP:
         print('skip %s 的整读检查（smoke.js 的探针任务就是要读 workflow.md 第一行，属运行时契约验证）' % f)
         continue
     for lineno, line in enumerate(text.split('\n'), 1):
@@ -111,6 +138,7 @@ for f in sys.argv[1:]:
 
 sys.exit(1 if bad else 0)
 PY
+fi
 
 [ $fail -eq 0 ] && echo "doc-budget: 通过"
 exit $fail

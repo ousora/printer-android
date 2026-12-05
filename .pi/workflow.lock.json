@@ -1,0 +1,15 @@
+{
+  "genwfVersion": "0.1.0",
+  "installedAt": "2026-12-05T06:28:51Z",
+  "engine": {
+    ".pi/workflows/fanout.js": "sha256:ecdd07bdfd28b81dc9029880eab704d1348fd9893f756e563477263c3c9b25a4",
+    ".pi/workflows/smoke.js": "sha256:bd8e933fde0e9479444348421c9fd3c428eb05128fcf1255d40b89734edafb6b",
+    ".pi/workflows/sprint.js": "sha256:f1fd5a3b66d0a9537249c320a875377cc4f3e8cae6c4dda5d65206ee8af21f76",
+    ".pi/agents/verify.md": "sha256:08e7317ba7bac7972b0378370a206072607017229a8c394e10353faf6e591bd0",
+    ".pi/prompts/sprint.md": "sha256:a34b97570f645ce47dc5d5f8f7fc0a00a25bfc138953ee26591f99d2bc5e9377",
+    ".pi/extensions/orchestrator-compact.ts": "sha256:cd69cf790810bfa51eff4a4fe0529bf76ac729e956b9390d5aec23058c753ad5",
+    "tools/wfcheck.sh": "sha256:a4bd17ab4aa9975ff90e8b73ebd66b271573d4f603eb9501d3f0553dd0bbead3",
+    "tools/doc-budget.sh": "sha256:6278724dec07ce8064cc956122f180973c9ba866bec0e035bb84fbb8a1c29163",
+    "tools/session-hygiene.sh": "sha256:da582b2c63df08fb9c92e58c68b8cc4907e593fff6dcda37444558cc69ff5f3a"
+  }
+}

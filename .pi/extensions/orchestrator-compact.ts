@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /**
@@ -9,9 +11,15 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  *
  * 触发线（2026-12-04 改成**单一绝对阈值**，用户定的 200k）：
  *
- *	  tokens >= min(COMPACT_AT_TOKENS, window * 0.92)
+ *	  tokens >= min(triggerTokens, window * smallWindowPercent)
  *
- * 后面那个 0.92 只在窗口小于 ~217k 的模型上兼价用，免得 200k 永远够不到而上限先撞。
+ * 后面那个比例只在窗口远小于触发线的模型上兼价用，免得绝对阈值永远够不到而上限先撞。
+ *
+ * 四个阈值不是写死的真相：扩展跑在 pi 进程里（**有 fs**，不同于沙箱里的 workflow 脚本），
+ * 所以按 (当前模型, mtime) 缓存读 `.pi/workflow.json` 的 `compaction.default` / `compaction.perModel`
+ * （路径可用 `PI_WF_PROFILE` 覆盖），逐字段回退到下面的默认常量。
+ * 见 docs/implementation-plan.md §5 P2.3：字段缺失或填错 → **退回下面的默认常量 + stderr 告警一行**，
+ * 绝不静默降级（填错不报错、只是永不触发，是本项目最贵的一类 bug，与 §9.y「跳过 ≠ 通过」同源）。
  *
  * 原先还有一条「较上次压缩基线新增 ≥ 60k 就压」的增量闸，**已删除**。原因有实测数据：
  * 摘要本身会逐轮变大（11.7k → 24.4k 字符），压完留下的基线升到 ~50-60k，于是增量闸
@@ -39,10 +47,14 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  *   R3 **任何异常都不许外抛**：整个 handler 包 try/catch。扩展崩 = 会话进程崩。
  */
 
-const PLAN_TOKEN_LIMIT = 256_000; // token plan 的真实上下文上限（目录申报 1M 是假的，2026-12-03 用户订正）
-const COMPACT_AT_TOKENS = 200_000; // 触发线（2026-12-04 用户定）
-const SMALL_WINDOW_FALLBACK_PERCENT = 0.92; // 窗口 < ~217k 时改用比例，不让 200k 够不到
-const HARD_LIMIT_PERCENT = 0.95; // 压缩没能把上下文降下来时的兜底：过线就再开枪，不等装填
+// 下面四个常量是**配置缺失/填错时的默认值**，不是唯一真相：真值在项目的
+// `.pi/workflow.json` → `compaction.{windowTokens,triggerTokens,hardLimitPercent,smallWindowPercent}`。
+// 保留它们 = 「profile 没填时行为等于 P2.3 之前」，所以配置化是纯增量改动。
+const PLAN_TOKEN_LIMIT = 256_000; // 默认窗口：token plan 的真实上下文上限（目录申报 1M 是假的，2026-12-03 用户订正）
+const COMPACT_AT_TOKENS = 200_000; // 默认触发线（2026-12-04 用户定）
+const SMALL_WINDOW_FALLBACK_PERCENT = 0.92; // 默认小窗口比例：窗口远小于触发线时改用比例，不让绝对阈值够不到
+const HARD_LIMIT_PERCENT = 0.95; // 默认硬上限：压缩没能把上下文降下来时的兜底，过线就再开枪，不等装填
+const TRIGGER_WINDOW_RATIO = 0.88; // triggerTokens >= windowTokens 时的救回比例（那是永不触发的静默失效）
 const SKIP_FOR_CHILDREN = true;
 
 const log = (msg: string) => {
@@ -56,14 +68,226 @@ const log = (msg: string) => {
 const isSubagentChild = () =>
 	Boolean(process.env.PI_SUBAGENT_CHILD || process.env.PI_SUBAGENT_RUNNER_PID || process.env.PI_SUBAGENT_PARENT_SESSION);
 
-const INSTRUCTIONS = [
-	"这是 NetworkPrint sprint 编排会话的例行压缩（docs/workflow.md §10）。",
+// ── 阈值配置层（P2.3）────────────────────────────────────────
+// profile 形状：`compaction.default` + `compaction.perModel`（键 = "provider/id" 或裸 id）。
+// **逐字段**回退：perModel["provider/id"] → perModel["id"] → default → 下面的硬编码默认值
+// （所以 perModel 里只写一个 triggerTokens 时，其余字段仍继承 default，不是整对象覆盖）。
+// 为什么必须 perModel：同一台机器上宿主模型窗口差 2–4 倍，共用一个 triggerTokens 必然
+// 要么切到本地模型过早压缩、要么切回云端 429。
+type CompactionConfig = {
+	windowTokens: number;
+	triggerTokens: number;
+	hardLimitPercent: number;
+	smallWindowPercent: number;
+	instructions: string | null; // null = 用下面的引擎内置通用文本
+	project: string | null; // profile.project，只用来给通用文本第一句加项目名
+};
+
+type RawProfile = { section: Record<string, unknown> | null; project: string | null };
+type Source = { label: string; value: unknown };
+
+// 缓存键 = modelKey + profile mtime。profile 会边跑边改，模型也会中途换（/model、恢复会话），
+// 所以不能每次 hook 都读盘、不能只按 mtime 缓存、更不许 import 时解析一次。
+// 注意：**不靠 model_select 事件**刷新 —— 恢复会话不触发它。
+let profileCache: { mtimeMs: number; profile: RawProfile } | null = null;
+let resolvedCache: { key: string; config: CompactionConfig } | null = null;
+const warned = new Set<string>();
+
+const warnOnce = (key: string, message: string) => {
+	if (warned.has(key)) return;
+	warned.add(key);
+	log(message);
+};
+
+const objectAt = (value: unknown) =>
+	value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+const readProfile = (): RawProfile | null => {
+	// R3：读文件与解析全部包起来，任何异常都退回默认值
+	try {
+		const file = process.env.PI_WF_PROFILE || path.join(process.cwd(), ".pi", "workflow.json");
+		let mtimeMs: number;
+		try {
+			mtimeMs = fs.statSync(file).mtimeMs;
+		} catch {
+			warnOnce("profile-file", `读不到 profile（${file}）→ 阈值全用默认值`);
+			return null;
+		}
+		if (profileCache && profileCache.mtimeMs === mtimeMs) return profileCache.profile;
+		warned.clear(); // profile 变了 → 告警重发一轮（每字段每次变更一行，不是每个 turn 一行）
+
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		} catch (error) {
+			warnOnce(
+				"profile-json",
+				`profile 解析失败（${file}）：${(error as Error)?.message ?? String(error)} → 阈值全用默认值`
+			);
+			const empty: RawProfile = { section: null, project: null };
+			profileCache = { mtimeMs, profile: empty };
+			return empty;
+		}
+
+		const raw = objectAt(parsed) ?? {};
+		const section = objectAt(raw.compaction);
+		if (!section) warnOnce("profile-compaction", "profile.compaction 缺失 → 阈值全用默认值");
+		const profile: RawProfile = {
+			section,
+			project: typeof raw.project === "string" && raw.project.trim() ? raw.project.trim() : null
+		};
+		profileCache = { mtimeMs, profile };
+		return profile;
+	} catch (error) {
+		log(`读 profile 配置异常，已退回默认阈值：${(error as Error)?.message ?? String(error)}`);
+		return null;
+	}
+};
+
+// 数字字段：按来源链取第一个"正数"；非法值告警后继续往下一级找，全都没有就退回硬编码默认值。
+// 绝不静默降级 —— 填错不报错、只是永不触发，是本项目最贵的一类 bug（与 §9.y「跳过 ≠ 通过」同源）。
+const pickNumber = (modelKey: string, field: string, chain: Source[], fallback: number) => {
+	let sawInvalid = false;
+	for (const source of chain) {
+		if (source.value === undefined || source.value === null) continue;
+		const parsed = typeof source.value === "number" ? source.value : Number.NaN;
+		if (!Number.isFinite(parsed) || parsed <= 0) {
+			sawInvalid = true;
+			warnOnce(
+				`${modelKey}|${field}|invalid`,
+				`profile.compaction.${source.label} 不是正数（${String(source.value)}）→ 继续往下一级找，最终用默认 ${fallback}`
+			);
+			continue;
+		}
+		return parsed;
+	}
+	// 有非法值时不说"缺失"（字段明明在，只是不能用）—— 文案错会让人去查错的地方
+	warnOnce(
+		`${modelKey}|${field}|missing`,
+		sawInvalid
+			? `profile.compaction 的 ${field} 全链路都没有效值（非法值见上一条），用默认 ${fallback}`
+			: `profile.compaction.default.${field} 缺失，用默认 ${fallback}`
+	);
+	return fallback;
+};
+
+// instructions 的 null 是合法值（= 用引擎内置通用文本），所以不告警
+const pickString = (chain: Source[]) => {
+	for (const source of chain) {
+		if (typeof source.value === "string" && source.value.trim()) return source.value.trim();
+	}
+	return null;
+};
+
+// 当前模型键。pi 的 ctx.model 真实形状是**对象** `{ id, provider, ... }`（见 docs/extensions.md
+// §ctx.modelRegistry / ctx.model），只有部分宿主会给字符串。
+// ⚠ 2026-12-05 实测事故：第一版只取 `id`，于是 perModel 的「provider/id」键永远命不中，
+// 全部静默走 default —— 而单测用的假 ctx.model 恰好是字符串 "provider/id"，所以全绿。
+// 教训：fixture 不像真实调用时，断言会把坏判成好（与 selftest 那次 grep 漏锚点同源）。
+// 所以这里返回两个键：full = "provider/id"（perModel 的首选键），bare = id（跨 provider 的兜底键）。
+const modelKeysOf = (ctx: ExtensionContext) => {
+	try {
+		const model = (ctx as unknown as { model?: unknown }).model;
+		if (typeof model === "string") {
+			const slash = model.lastIndexOf("/");
+			return { full: model, bare: slash >= 0 ? model.slice(slash + 1) : model };
+		}
+		const info = objectAt(model);
+		const id = info ? ["id", "model", "name"].map((k) => info[k]).find((v) => typeof v === "string") : undefined;
+		const provider = info && typeof info.provider === "string" ? info.provider : "";
+		if (typeof id !== "string") return { full: "", bare: "" };
+		return { full: provider ? `${provider}/${id}` : id, bare: id };
+	} catch {
+		/* R3 */
+	}
+	return { full: "", bare: "" };
+};
+
+const resolveConfig = (keys: { full: string; bare: string }): CompactionConfig => {
+	const modelKey = keys.full || keys.bare;
+	try {
+		const profile = readProfile();
+		const cacheKey = `${modelKey}|${profileCache?.mtimeMs ?? "no-profile"}`;
+		if (resolvedCache && resolvedCache.key === cacheKey) return resolvedCache.config;
+
+		const section = profile?.section ?? null;
+		const fallbacks: CompactionConfig = {
+			windowTokens: PLAN_TOKEN_LIMIT,
+			triggerTokens: COMPACT_AT_TOKENS,
+			hardLimitPercent: HARD_LIMIT_PERCENT,
+			smallWindowPercent: SMALL_WINDOW_FALLBACK_PERCENT,
+			instructions: null,
+			project: profile?.project ?? null
+		};
+		// 没有 compaction 段（或整个 profile 读不到）时不 special-case：照样逐字段走一遍链，
+		// 让"整段缺失"也打出 1 行段告警 + 4 行字段告警（计划 §5 P2.3 验收要的就是那 5 行）
+		const def = objectAt(section?.default) ?? {};
+		const perModel = objectAt(section?.perModel) ?? {};
+		const bare = keys.bare;
+		const full = keys.full;
+		// 逐字段回退链：perModel["provider/id"] → perModel["id"] → default → 硬编码默认值。
+		// full === bare 时（模型只有 id）只留一级，避免同一个键查两遍、告警重复。
+		const chain = (field: string): Source[] => {
+			const rows: Source[] = [];
+			if (full) rows.push({ label: `perModel["${full}"].${field}`, value: objectAt(perModel[full])?.[field] });
+			if (bare && bare !== full) rows.push({ label: `perModel["${bare}"].${field}`, value: objectAt(perModel[bare])?.[field] });
+			rows.push({ label: `default.${field}`, value: def[field] });
+			return rows;
+		};
+
+		const config: CompactionConfig = {
+			windowTokens: pickNumber(modelKey, "windowTokens", chain("windowTokens"), fallbacks.windowTokens),
+			triggerTokens: pickNumber(modelKey, "triggerTokens", chain("triggerTokens"), fallbacks.triggerTokens),
+			hardLimitPercent: pickNumber(modelKey, "hardLimitPercent", chain("hardLimitPercent"), fallbacks.hardLimitPercent),
+			smallWindowPercent: pickNumber(
+				modelKey,
+				"smallWindowPercent",
+				chain("smallWindowPercent"),
+				fallbacks.smallWindowPercent
+			),
+			instructions: pickString(chain("instructions")),
+			project: profile?.project ?? null
+		};
+
+		// triggerTokens >= windowTokens ⇒ 永不触发，属于静默失效，必须挡住：退回 window*0.88 并告警一行
+		if (config.triggerTokens >= config.windowTokens) {
+			const rescued = Math.floor(config.windowTokens * TRIGGER_WINDOW_RATIO);
+			warnOnce(
+				`${modelKey}|trigger-vs-window`,
+				`profile.compaction：triggerTokens ${config.triggerTokens.toLocaleString()} ≥ windowTokens ${config.windowTokens.toLocaleString()}（永不触发）→ 改用 window*${TRIGGER_WINDOW_RATIO} = ${rescued.toLocaleString()}`
+			);
+			config.triggerTokens = rescued;
+		}
+
+		resolvedCache = { key: cacheKey, config };
+		return config;
+	} catch (error) {
+		log(`解析 profile.compaction 异常，已退回默认阈值：${(error as Error)?.message ?? String(error)}`);
+		return {
+			windowTokens: PLAN_TOKEN_LIMIT,
+			triggerTokens: COMPACT_AT_TOKENS,
+			hardLimitPercent: HARD_LIMIT_PERCENT,
+			smallWindowPercent: SMALL_WINDOW_FALLBACK_PERCENT,
+			instructions: null,
+			project: null
+		};
+	}
+};
+
+// profile.compaction.instructions 为空时用这段通用文本（不提任何具体项目）；
+// 能拿到 profile.project 时把项目名写进第一句。
+const genericInstructions = (project: string | null) => [
+	project
+		? `这是 ${project} 编排会话的例行压缩（协议见项目的工作流文档）。`
+		: "这是编排会话的例行压缩（协议见项目的工作流文档）。",
 	"必须保留：当前 sprint 号与各阶段进度（recon/impl/verify/review/fix/retro 的 verdict）、",
-	"未处置的 blocker（每条一行）、主会话已做的决策与理由、试纸累计张数、待回填文档条目、git 提交号。",
+	"未处置的 blocker（每条一行）、主会话已做的决策与理由、受配额资源的累计消耗、待回填文档条目、git 提交号。",
 	"可以丢弃：子代理报告原文、diff、构建/测试日志、被否证假设的推导过程。",
 	"细节都在文件里，不要靠摘要保存：tmp/reports/<sprint>.ledger.md（段状态）、",
-	"docs/decisions.md（决策）、docs/paper-budget.md（纸张）。压缩后继续自己推进，不要停下来问人。"
+	"决策台账与资源台账（路径见 .pi/workflow.json）。压缩后继续自己推进，不要停下来问人。"
 ].join(" ");
+
+const compactInstructions = (config: CompactionConfig) => config.instructions ?? genericInstructions(config.project);
 
 export default function (pi: ExtensionAPI) {
 	// R1：后台子进程里彻底不装这个钩子
@@ -101,7 +325,7 @@ export default function (pi: ExtensionAPI) {
 		log(`触发自动压缩：${why}`);
 		try {
 			ctx.compact({
-				customInstructions: `${why}。${INSTRUCTIONS}`,
+				customInstructions: `${why}。${compactInstructions(resolveConfig(modelKeysOf(ctx)))}`,
 				onComplete: () => {
 					inFlight = false;
 					log("压缩完成，继续推进");
@@ -119,13 +343,14 @@ export default function (pi: ExtensionAPI) {
 
 	// 读 token / 窗口 / 触发线；数值未知返回 null（不动）
 	const measure = (ctx: ExtensionContext) => {
+		const config = resolveConfig(modelKeysOf(ctx));
 		const usage = ctx.getContextUsage();
 		const tokens = usage?.tokens ?? null;
 		if (tokens === null) return null;
-		// 目录值可能虚高（本例 1M），一律以计划上限（256k）为准
-		const window = Math.min(usage?.contextWindow ?? PLAN_TOKEN_LIMIT, PLAN_TOKEN_LIMIT);
-		const trigger = Math.min(COMPACT_AT_TOKENS, Math.floor(window * SMALL_WINDOW_FALLBACK_PERCENT));
-		return { tokens, window, trigger, overHard: tokens >= Math.floor(window * HARD_LIMIT_PERCENT) };
+		// 目录申报值可能虚高（本例 1M），一律以 profile.compaction.windowTokens（或默认计划上限）为准
+		const window = Math.min(usage?.contextWindow ?? config.windowTokens, config.windowTokens);
+		const trigger = Math.min(config.triggerTokens, Math.floor(window * config.smallWindowPercent));
+		return { tokens, window, trigger, overHard: tokens >= Math.floor(window * config.hardLimitPercent) };
 	};
 
 	pi.on("turn_end", (_event, ctx) => {

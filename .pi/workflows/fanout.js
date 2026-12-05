@@ -1,23 +1,34 @@
-// NetworkPrint 并行评审 fanout —— 见 docs/workflow.md §0 硬约束 C4/C5
+// 并行评审 fanout —— 见 docs/workflow.md §0 硬约束 C4/C5
 // 用法：
-//   subagent({ workflow: "./workflows/fanout.js",
-//              args: { sprint: "S2-P1", target: "tmp/reports/S2-P1.review.0.md",
+//   subagent({ workflow: "./.pi/workflows/fanout.js",
+//              args: { profile, sprint: "S2-P1", target: "tmp/reports/S2-P1.review.0.md",
 //                      angles: ["correctness", "tests"] }, async: true })
 //
-// 容量约束：本地 llama.cpp 只有 1 个 slot，云端 qwen token plan 只有 1–2 并发。
-// 所以本脚本最多 2 道，且**必须**是 1 本地 + 1 云端；超过 2 个 angle 直接拒绝，
-// 不做排队轮转（那只会让第二道撞限额）。
+// 容量约束：本地推理服务只有有限 slot，云端 plan 并发额度低（具体见项目 profile 与
+// docs/workflow.md C5）。所以本脚本最多 2 道，且**必须**是 1 本地 + 1 云端；
+// 超过 2 个 angle 直接拒绝，不做排队轮转（那只会让第二道撞限额）。
 // 只做只读评审/侦察，不写项目文件——并行写者需要 git worktree 隔离，见 workflow.md §0 C8 前置。
+// 模型与项目信息一律走 args.profile，无云端模型（models.cloud 为 null）即 rejected。
 
-const LOCAL = "llama.cpp/qwen4-35b-a3b-ud-iq4_xs";
-const CLOUD = "qwen-token-plan-individual-cn/qwen3.8-flash";
+const profile = args.profile || {};
+const REQUIRED = ["repo", "project", "paths.verifyCmd", "paths.reportDir", "models.local"];
+const missing = REQUIRED.filter(function (k) {
+  return !k.split(".").reduce(function (o, p) { return o && o[p]; }, profile);
+});
+if (missing.length) return { state: "rejected", reason: "profile 缺字段：" + missing.join(", ") };
+if (!profile.models.cloud) {
+  return { state: "rejected", reason: "profile.models.cloud 缺失或为 null：fanout 必须 1 本地 + 1 云端，无云端请禁用 fanout" };
+}
+
+const LOCAL = profile.models.local;
+const CLOUD = profile.models.cloud;
 
 const sprint = args.sprint;
 const target = args.target;
 if (!sprint || !target) {
   return {
     state: "rejected",
-    reason: "args 缺 sprint 或 target：请传 { sprint, target: \"tmp/reports/<sprint>.<段>.md\", angles }"
+    reason: "args 缺 sprint 或 target：请传 { profile, sprint, target: \"tmp/reports/<sprint>.<段>.md\", angles }"
   };
 }
 // 去重：runs.all 的 child key 必须唯一，重复 angle 会直接撞 key。
@@ -25,7 +36,8 @@ const angles = (args.angles || ["correctness", "simplicity"]).filter(function (a
   return all.indexOf(a) === i;
 });
 // 子级显式超时（workflow.md §9.z 规则 1：父级 deadline 不能是唯一闸门）
-const CH = Math.max(600000, (args.timeoutMs || 1800000) - 300000);
+const caps = profile.caps || {};
+const CH = Math.max(600000, (args.timeoutMs || caps.parentTimeoutMs || 1800000) - 300000);
 
 if (angles.length > 2) {
   return {
@@ -34,6 +46,10 @@ if (angles.length > 2) {
     reason: "并行上限 2 道（本地 1 slot + 云端限额）；收到 " + angles.length + " 个 angle。拆成两轮，或合并角度。"
   };
 }
+
+// 不变式（profile.invariants[]）渲染成一行；invariantsDoc 为 null 时不提锚点。
+const INV_LINE = (profile.invariants || []).map(function (s) { return String(s); }).join("；");
+const INV_DOC = profile.invariantsDoc ? "（" + profile.invariantsDoc + "）" : "";
 
 const CONTRACT = {
   type: "object",
@@ -49,13 +65,12 @@ const CONTRACT = {
 };
 
 const ANGLE_BRIEF = {
-  correctness: "正确性与回归：逻辑是否成立、边界（末版不满/混合尺寸//Rotate/0 页/加密/超大页）是否处理、"
-    + "是否违反 docs/implementation-plan.md §2.2 的 7 条不变式（I2 ctm 含源矩形原点偏移、I3 缩放封顶 100%、"
-    + "I4 方向保真优先于缩放、I5 /Rotate 必须手动乘矩阵、I7 4/6 页版自动切横向）。每条 finding 给源码位置或命令证据。",
+  correctness: "正确性与回归：逻辑是否成立、边界场景是否处理、"
+    + "是否违反声明的不变式" + INV_DOC + "（逐条见 task 中的不变式清单）。每条 finding 给源码位置或命令证据。",
   tests: "测试与验证强度：断言是否真的能因行为改变而失败、有没有为了变绿而放宽期望值、"
-    + "黄金用例是否覆盖了 19 个基准（manifest 为准）场景、机械验收 tools/verify.sh 是否可重复且确定性。",
+    + "黄金用例是否覆盖了基准 manifest 声明的场景、机械验收命令（profile.paths.verifyCmd）是否可重复且确定性。",
   simplicity: "最小实现：有没有超出 brief 的抽象层、依赖、配置项、防御性代码；哪一段可以删掉而不丢正确性。",
-  perf: "真实负载：大文档（100–200 页）下的耗时与内存、有没有整档常驻、预览是否只渲需要的页、主线程是否被阻塞。"
+  perf: "真实负载：大输入下的耗时与内存、有没有整档常驻、预览/渲染是否只处理需要的部分、主线程是否被阻塞。"
 };
 
 emit("fanout：" + sprint + "，" + angles.length + " 道只读评审，模型 1 本地 + 1 云端");
@@ -70,9 +85,10 @@ const results = await runs.all(angles.map(function (angle, index) {
     timeoutMs: CH,
     outputSchema: CONTRACT,
     task: [
-      "项目：NetworkPrint（Android N-up 拼版打印，自用侧载）。sprint：" + sprint,
-      "你是独立评审，**只读**：不得修改项目文件，不得派 subagent，不得自行送打打印机。",
+      "项目：" + profile.project + "。sprint：" + sprint,
+      "你是独立评审，**只读**：不得修改项目文件，不得派 subagent，不得自行消耗受配额资源。",
       "评审对象（先完整读它，再按其中的证据入口去读源码/产物）：" + target,
+      INV_LINE ? "逐条核对不变式" + INV_DOC + "：" + INV_LINE : "本项目未声明不变式（profile.invariants 为空）。",
       "若这个文件不存在或为空（上游段没落盘）：直接 verdict=block，blockers 写「评审对象缺失：" + target + "」，不要凭想象评审。",
       "你的角度是 **" + angle + "**，只管这个角度，别越界复述其他问题。",
       ANGLE_BRIEF[angle] || "自行从评审对象里找出该角度最要紧的三条契约，逐条给证据。",

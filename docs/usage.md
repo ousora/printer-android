@@ -10,6 +10,8 @@ cp tools/env.local.sh.example tools/env.local.sh
 仓库是公开的，所以**局域网地址与无线 adb 端口不入库**（`tools/env.local.sh` 已 gitignore）。
 不配会怎样：`tools/verify.sh` 里设备相关判据拿到占位地址 `127.0.0.1:1` ⇒ `device_online` 记红；
 `tools/print_ipp.sh` 直接拒打。两个都是**故意响**，不是拿占位值冒充通过。
+仓库文档里残留的 `203.0.113.x` / `198.51.100.x` 是 RFC 5737 保留的示例地址（改写历史时统一替过来的），
+不是你能直接用的真值，也不指向任何真实主机。
 
 ## 装
 

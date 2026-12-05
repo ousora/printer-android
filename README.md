@@ -52,6 +52,8 @@ bash tools/doc-budget.sh        # 文档固定块体积上限（防上下文膨�
 
 ## 真机
 
+> 本节与 `docs/` 里出现的 `203.0.113.x` / `198.51.100.x` 是 RFC 5737 保留的**示例地址**（本仓库公开，内网真值不入库）。要在自己的网络上跑 `tools/verify.sh` 与 `tools/print_ipp.sh`，见 `docs/usage.md` 的 `tools/env.local.sh.example`。
+
 - 设备：荣耀 GT80（AGT-AN00，Android 15 / API 35），`adb connect <ip>:<port>`（无线调试端口会变）。
 - 打印机：Lenovo LJ2268W @ `203.0.113.100`，经 **MagicOS 自带打印服务**（`com.hihonor.printservice`）发现并 **IPP 直连**。app 不自己发 IPP，也不需要 CUPS——CUPS（`203.0.113.120`）只是早期桌面直连实验的遗留。
 - 装机注意：Honor「监控 ADB 安装应用」必须关闭，否则 `INSTALL_FAILED_ABORTED`。

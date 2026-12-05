@@ -84,3 +84,14 @@ bash tools/doc-budget.sh        # 文档固定块体积上限（防上下文膨�
 3. **真打纸只有人能触发**，每张纸要记账（`docs/paper-budget.md`）。
 4. 改动前先查**谁在按字节对账**（`plan.json` 已被 `paper_log` 的 sha256 绑死）。
 5. 还原注入源码后**立刻重编**，别让旧二进制冒充新产物。
+
+## 许可
+
+MIT（见 `LICENSE`），© 2026 colin。三方依赖各自保留其许可证，随构建产物分发时须一并保留其声明：
+
+| 依赖 | 许可证 | 怎么用 |
+|---|---|---|
+| Apache PDFBox 2.0.31 | Apache-2.0 | 桌面端 PDF 读写（`:pdfbox`） |
+| pdfbox-android 2.0.27.0（`com.tom_roush.*`） | Apache-2.0 | 手机端 PDF 读写镜像实现 |
+| Kotlin / Compose / AndroidX | Apache-2.0 | 语言与运行时 |
+| Ghostscript | AGPLv3 或商业 | **仅作为外部命令调用**（`gs`/`pdftoppm` 渲图、裁白边），不链接、不随本仓库分发——因此不改变本仓库源码的许可，但你若二次分发含 gs 的成品需自行遵守其条款 |

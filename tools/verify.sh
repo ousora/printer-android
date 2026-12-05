@@ -32,6 +32,12 @@ if [ -z "$sprint" ]; then usage; exit 2; fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 
+# 机器相关的本地值（打印机内网地址、无线 adb 的 ip:port）不入库，见 tools/env.local.sh.example。
+# 没配 tools/env.local.sh 时**不猜默认值**：下面三处 device 落到占位地址 127.0.0.1:1，
+# `device_online` 一类判据会因为对不上 `adb devices` 而记红（红着交付比绿着撒谎安全）。
+[ -f tools/env.local.sh ] && . tools/env.local.sh
+printer_ip="${PRINTER_IP:-}"
+
 spec=docs/layout-spec.md
 golden_dir=tests/golden
 regen_dir=tmp/golden.regen          # gate 专用的隔离重生成目录（tmp/ 不入库，见 .gitignore）
@@ -4255,7 +4261,7 @@ if [ "$sprint" = "S3-P2a" ]; then
   pkg=com.networkprint.app
   # brief §7 H5：无线 adb 的端口会变（30000–50000）。默认写死在这里，S3A_DEVICE 覆盖；
   # 「端口变了」不是失败，但**必须现形**（注入格 c 改这个常量，期望 device_online 与它下面的都红）。
-  device=${S3A_DEVICE:-203.0.113.110:38813}
+  device=${S3A_DEVICE:-127.0.0.1:1}          # 真值在 tools/env.local.sh（未配 ⇒ 占位地址 ⇒ device_online 记红）
   input_pdf=tmp/a4doc.pdf                    # 判据 5 的「同一输入」：两侧同一个文件（入库 fixture）
   task_up=9
   task_order=across
@@ -5003,7 +5009,7 @@ if [ "$sprint" = "S3-P2b" ]; then
   apk=app/build/outputs/apk/debug/app-debug.apk
   pkg=com.networkprint.app
   # brief §7 H5「端口会变」：默认写死在这里，S3P2B_DEVICE 覆盖；端口变了不是失败，但必须现形
-  device=${S3P2B_DEVICE:-203.0.113.110:38813}
+  device=${S3P2B_DEVICE:-${S3A_DEVICE:-127.0.0.1:1}}   # 真值在 tools/env.local.sh
   input_pdf=tmp/a4doc.pdf                        # 与 S3-P2a 同一个输入（判据 1 的子 gate 量的也是它）：6 页 A4 竖版 × up 4 ⇒ 2 版
   task_up=4
   task_order=across
@@ -5681,10 +5687,11 @@ PY
   # 真打印机是否存在由纸面证据（已出的 6 张）承担，不由 gate 证。D7 的另一半仍成立：job 块里的
   # `local_id=PDF printer` 指对话框宿主，不当判据。
   discover_note="本轮不开任何界面（D10 撤回：屏幕状态不是机械证据）；打印机信息只从本轮 dumpsys 的 discovery_service 块尽力抄，抄不到只写文案、不判红"
-  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" "$discover_note" <<'PYEOF' >> "$checks_file"
+  python3 - "$print_log" "$sample_list" "$dumpsys_print" "$dumpsys_rc" "$adb_ok" "$device" "$discover_note" "$printer_ip" <<'PYEOF' >> "$checks_file"
 import json, os, sys
 
-log_path, list_path, dump_path, dump_rc_raw, adb_ok, device, discover_note = sys.argv[1:8]   # adb_ok/device 只写进文案
+# printer_ip 来自 tools/env.local.sh（不入库）；空 ⇒ 打印机比对只写文案，不拿占位值冒充证据
+log_path, list_path, dump_path, dump_rc_raw, adb_ok, device, discover_note, printer_ip = sys.argv[1:9]   # adb_ok/device 只写进文案
 MIN_DETAIL_LINES = 3          # 每个 job 至少递出 label / print_job_id / state 三行原文
 PAPER_WORDS = ("true", "false")   # 宿主裁定 D9：只这两个字面，不许 yes/no/0/1
 
@@ -5758,8 +5765,10 @@ for i, l in enumerate(dump_lines):
 printer_lines = [s for s in disc_block if s.startswith(("name=", "description=", "status="))]
 # 宿主裁定 **D10 撤回**（2026-12-06）：打印机存在性不进判据 —— 有 `discovery_service` 块就把三行抄进 detail，
 # 没有（或里面的名字/地址对不上）也只写文案、**不判红**。判据 4 的红只能来自上面三条对账条件。
-DISC_DESC = "description=203.0.113.100"
-if disc_block:
+DISC_DESC = f"description={printer_ip}" if printer_ip else ""
+if disc_block and not DISC_DESC:
+    evidence.append("打印机信息：未配 tools/env.local.sh 里的 PRINTER_IP ⇒ 无法比对（照 D10 撤回只记文案、不判红）；discovery_service 块：" + " ｜ ".join(printer_lines))
+elif disc_block:
     note = "对得上目的打印机" if DISC_DESC in disc_block else "与目的打印机对不上（照 D10 撤回只记文案、不判红）"
     evidence.append(f"打印机信息（尽力记，不判红）：discovery_service 块 {note}：{' ｜ '.join(printer_lines) or '（块里没有 name/description/status 行）'}")
 else:
@@ -6669,7 +6678,7 @@ if [ "$sprint" = "S5-P4" ]; then
   nupcli_bin=cli/build/install/nupcli/bin/nupcli
   apk=app/build/outputs/apk/debug/app-debug.apk
   pkg=com.networkprint.app
-  device=${S3A_DEVICE:-203.0.113.110:38813}   # brief §0：端口会变，S3A_DEVICE 覆盖
+  device=${S3A_DEVICE:-127.0.0.1:1}           # 真值在 tools/env.local.sh；brief §0：端口会变，S3A_DEVICE 覆盖
   samples_dir=tmp/S4-P3/samples               # 样本唯一来源 = tools/samples/build.sh 的落点（S5 不另开一份）
   s4p3_log1=tmp/S5-P4.s4p3.gate.out
   s4p3_log2=tmp/S5-P4.s4p3.gate2.out

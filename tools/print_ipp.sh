@@ -3,7 +3,16 @@
 # 用法: print_ipp.sh [-f] file.pdf [media-keyword]
 #   -f 跳过打印前校验（默认必校验，见下）
 set -euo pipefail
-HOST="${PRINTER_HOST:-203.0.113.100}"
+# 打印机地址不入库（内网地址 / 设备型号画像）。真值写在 tools/env.local.sh（已 gitignore）。
+# 宁可拒打，也不拿占位地址猜一台打印机 —— 猜错就是白烧一张纸。
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[ -f "$here/env.local.sh" ] && . "$here/env.local.sh"
+HOST="${PRINTER_HOST:-${PRINTER_IP:-}}"
+if [ -z "$HOST" ]; then
+  echo "拒绝：PRINTER_HOST / PRINTER_IP 未设置。" >&2
+  echo "  cp tools/env.local.sh.example tools/env.local.sh 并填上你的打印机地址（该文件不入库）。" >&2
+  exit 1
+fi
 FORCE=0
 if [ "${1:-}" = "-f" ]; then FORCE=1; shift; fi
 MEDIA="${2:-iso_a4_210x297mm}"

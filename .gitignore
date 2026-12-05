@@ -25,3 +25,7 @@ captures/
 __pycache__/
 *.pyc
 .kotlin/
+
+# 机器相关的本地值（内网地址、无线 adb 端口）：只在本机存在，不入库
+# 模板见 tools/env.local.sh.example
+tools/env.local.sh

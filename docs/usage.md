@@ -1,5 +1,16 @@
 # NetworkPrint 用法（自用笔记，2026-12-06）
 
+## 本机环境值（新克隆必读）
+
+```bash
+cp tools/env.local.sh.example tools/env.local.sh
+# 填 PRINTER_IP（目的打印机）、S3A_DEVICE（`adb devices` 里那串 ip:port）
+```
+
+仓库是公开的，所以**局域网地址与无线 adb 端口不入库**（`tools/env.local.sh` 已 gitignore）。
+不配会怎样：`tools/verify.sh` 里设备相关判据拿到占位地址 `127.0.0.1:1` ⇒ `device_online` 记红；
+`tools/print_ipp.sh` 直接拒打。两个都是**故意响**，不是拿占位值冒充通过。
+
 ## 装
 
 - APK：`app/build/outputs/apk/debug/app-debug.apk`。手机连着 adb 就 `adb install -r <apk>`；不连就拷进手机点安装（debug 签名，覆盖装不用卸载）。
